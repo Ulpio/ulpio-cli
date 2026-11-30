@@ -1,5 +1,44 @@
 //! Binário `ulpio`: ponto de entrada fino que usa a biblioteca `ulpio`.
 
+use clap::Parser;
+
+use ulpio::catalog::CatalogSource;
+use ulpio::cli::{Cli, Command};
+use ulpio::commands::install::{RealSystem, install};
+use ulpio::paths::Paths;
+use ulpio::resolve::{Chooser, NeverChooser, TerminalChooser};
+use ulpio::ui::RealUi;
+
 fn main() {
-    println!("ulpio {}", env!("CARGO_PKG_VERSION"));
+    let cli = Cli::parse();
+    let code = match run(cli) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("erro: {e:#}");
+            1
+        }
+    };
+    std::process::exit(code);
+}
+
+fn run(cli: Cli) -> anyhow::Result<i32> {
+    let rt = tokio::runtime::Runtime::new()?;
+    match cli.command {
+        None => {
+            println!("ulpio {}: update chega no próximo plano", env!("CARGO_PKG_VERSION"));
+            Ok(0)
+        }
+        Some(Command::Elevated { pipe, root }) => {
+            rt.block_on(ulpio::elevate::run_elevated_helper(&pipe, root))?;
+            Ok(0)
+        }
+        Some(Command::Install(args)) => {
+            let paths = Paths::from_env()?;
+            let src = CatalogSource::from_env();
+            let chooser: Box<dyn Chooser> =
+                if args.yes { Box::new(NeverChooser) } else { Box::new(TerminalChooser) };
+            let ui = RealUi::new();
+            rt.block_on(install(&paths, &src, args, chooser.as_ref(), &ui, &RealSystem))
+        }
+    }
 }
