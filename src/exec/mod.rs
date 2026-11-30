@@ -37,18 +37,48 @@ pub fn run_job(paths: &Paths, job: &InstallJob, file: &Path) -> InstallOutcome {
         }
         JobAction::Run { via_msiexec, raw_args } => {
             let log = log_path(paths, id);
-            if *via_msiexec {
-                let args = format!(
-                    "/i \"{}\" {} /l*v \"{}\"",
-                    file.display(),
-                    raw_args,
-                    msi_log_path(paths, id).display()
-                );
-                run_installer_logged(Path::new("msiexec.exe"), &args, &job.success_codes, log.as_deref())
+            // Log que o usuário deve consultar numa falha: o do msiexec (`/l*v`) ou a saída capturada.
+            let (outcome, shown_log) = if *via_msiexec {
+                let msi_log = msi_log_path(paths, id);
+                let args = msiexec_args(file, raw_args, &msi_log);
+                (
+                    run_installer_logged(Path::new("msiexec.exe"), &args, &job.success_codes, log.as_deref()),
+                    Some(msi_log),
+                )
             } else {
-                run_installer_logged(file, raw_args, &job.success_codes, log.as_deref())
+                // Inno não escreve em stdout: pede o log por `/LOG=`.
+                let args = match &log {
+                    Some(l) => inno_log_args(raw_args, l),
+                    None => raw_args.clone(),
+                };
+                (run_installer_logged(file, &args, &job.success_codes, log.as_deref()), log.clone())
+            };
+            match (outcome, shown_log) {
+                (InstallOutcome::Failed { code, reason }, Some(l)) => {
+                    InstallOutcome::Failed { code, reason: format!("{reason} (log: {})", l.display()) }
+                }
+                (o, _) => o,
             }
         }
+    }
+}
+
+/// Argumentos do `msiexec` para instalar `file` com log verboso em `log`.
+pub fn msiexec_args(file: &Path, raw_args: &str, log: &Path) -> String {
+    format!("/i \"{}\" {} /l*v \"{}\"", file.display(), raw_args, log.display())
+}
+
+/// Instaladores Inno (reconhecidos pelo switch `/SILENT` ou `/VERYSILENT`) ganham `/LOG="..."`
+/// quando ainda não têm um; os demais ficam intactos.
+pub fn inno_log_args(raw_args: &str, log: &Path) -> String {
+    let is_inno = raw_args
+        .split_whitespace()
+        .any(|a| a.eq_ignore_ascii_case("/VERYSILENT") || a.eq_ignore_ascii_case("/SILENT"));
+    let has_log = raw_args.split_whitespace().any(|a| a.to_ascii_uppercase().starts_with("/LOG"));
+    if is_inno && !has_log {
+        format!("{raw_args} /LOG=\"{}\"", log.display())
+    } else {
+        raw_args.to_string()
     }
 }
 
@@ -107,7 +137,9 @@ fn run_installer_logged(
     };
     let code = raw as u32 as i64;
     let reboot = matches!(code, 3010 | 1641);
-    if !reboot && !success_codes.contains(&code) && code != 0 {
+    // O manifest pode trazer códigos negativos (i32); compara os dois lados como u32.
+    let listed = success_codes.iter().any(|c| *c as u32 == raw as u32);
+    if !reboot && !listed && code != 0 {
         return InstallOutcome::Failed { code: Some(code), reason: format!("instalador retornou código {code}") };
     }
     if reboot {

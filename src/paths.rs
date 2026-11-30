@@ -13,7 +13,10 @@ impl Paths {
     /// Usa `ULPIO_HOME` se definida; senão `%LOCALAPPDATA%\ulpio`.
     pub fn from_env() -> Result<Paths> {
         if let Some(home) = std::env::var_os("ULPIO_HOME") {
-            return Ok(Paths::with_root(PathBuf::from(home)));
+            // Absoluta: o helper elevado roda com outro diretório de trabalho.
+            let home = PathBuf::from(home);
+            let home = std::path::absolute(&home).unwrap_or(home);
+            return Ok(Paths::with_root(home));
         }
         let local = std::env::var_os("LOCALAPPDATA")
             .context("LOCALAPPDATA não definida e ULPIO_HOME ausente")?;
@@ -112,5 +115,11 @@ mod tests {
         let p = Paths::from_env().unwrap();
         assert_eq!(p.index_db(), d.path().join("catalog").join("index.db"));
         assert_eq!(p.bin_dir(), d.path().join("bin"));
+
+        // Raiz relativa vira absoluta (o helper elevado roda em outro diretório).
+        unsafe { std::env::set_var("ULPIO_HOME", "rel_home") };
+        let p = Paths::from_env().unwrap();
+        assert!(p.root.is_absolute(), "{:?}", p.root);
+        assert!(p.root.ends_with("rel_home"));
     }
 }

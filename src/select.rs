@@ -183,8 +183,9 @@ pub fn build_job(m: &Manifest, inst: &EffectiveInstaller) -> Result<InstallJob, 
     };
 
     let clearly_user = inst.scope == Some(Scope::User) || is_portable || is_zip;
-    let elevated = !(clearly_user
-        && !matches!(inst.elevation, Some(Elevation::ElevationRequired | Elevation::ElevatesSelf)));
+    // `elevationProhibited` nunca vai ao helper elevado, mesmo sem Scope.
+    let elevated = inst.elevation != Some(Elevation::ElevationProhibited)
+        && !(clearly_user && !matches!(inst.elevation, Some(Elevation::ElevationRequired | Elevation::ElevatesSelf)));
     let msi_lane = matches!(t, InstallerType::Msi | InstallerType::Wix | InstallerType::Burn);
 
     let mut success_codes = vec![0, 3010, 1641];
