@@ -1,0 +1,64 @@
+use ulpio::catalog::manifest::{Arch, InstallerType, parse_manifest};
+use ulpio::select::*;
+
+fn load(n: &str) -> ulpio::catalog::manifest::Manifest {
+    let p = format!("{}/tests/fixtures/manifests/{n}.yaml", env!("CARGO_MANIFEST_DIR"));
+    parse_manifest(&std::fs::read_to_string(p).unwrap()).unwrap()
+}
+fn job(n: &str) -> InstallJob {
+    let m = load(n);
+    let i = select_installer(&m, Arch::X64).unwrap();
+    build_job(&m, &i).unwrap()
+}
+fn args(j: &InstallJob) -> &str {
+    match &j.action { JobAction::Run { raw_args, .. } => raw_args, _ => panic!("not run") }
+}
+
+#[test] fn discord_user_exe_unelevated() { let j = job("discord"); assert!(!j.elevated); assert!(!j.msi_lane); assert!(j.auto_pin); assert_eq!(args(&j), ""); }
+#[test] fn git_prefers_user_scope_but_elevates_because_elevates_self() {
+    let j = job("git");
+    assert!(matches!(&j.action, JobAction::Run{ raw_args, .. } if raw_args == "/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER"));
+    assert!(j.elevated);
+}
+#[test] fn go_is_msi_lane_elevated_machine() { let j = job("go"); assert!(j.msi_lane && j.elevated); assert_eq!(j.file_ext, "msi"); }
+#[test] fn zen_nullsoft_uses_manifest_silent_plus_custom() {
+    let j = job("zen");
+    assert_eq!(args(&j), "/S /PreventRebootRequired=true /DesktopShortcut=false");
+    assert!(j.elevated);
+}
+#[test] fn claude_prefers_exe_over_msix() {
+    let m = load("claude");
+    let i = select_installer(&m, Arch::X64).unwrap();
+    assert_eq!(i.installer_type, InstallerType::Exe);
+    let j = build_job(&m, &i).unwrap();
+    assert_eq!(args(&j), "--silent");
+    assert!(!j.elevated);
+}
+#[test] fn sqlite_zip_portable_files() {
+    let j = job("sqlite");
+    match &j.action {
+        JobAction::Portable { from_zip: true, files } => assert!(files.iter().any(|f| f.alias == "sqlite3")),
+        a => panic!("{a:?}"),
+    }
+    assert!(!j.elevated);
+}
+#[test] fn steam_x86_on_x64_host_elevated() {
+    let m = load("steam");
+    let i = select_installer(&m, Arch::X64).unwrap();
+    assert_eq!(i.arch, Arch::X86);
+    assert!(build_job(&m, &i).unwrap().elevated);
+}
+#[test] fn msix_only_manifest_is_unsupported() {
+    let m = parse_manifest("PackageIdentifier: A.B\nPackageVersion: '1'\nInstallers:\n- Architecture: x64\n  InstallerType: msix\n  InstallerUrl: https://x/a.msix\n  InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000\n").unwrap();
+    assert!(matches!(select_installer(&m, Arch::X64), Err(SelectError::Unsupported(t)) if t == "Msix"));
+}
+#[test] fn no_installer_lists_skip_reasons() {
+    let m = parse_manifest("PackageIdentifier: A.B\nPackageVersion: '1'\nInstallers:\n- Architecture: riscv64\n  InstallerType: exe\n  InstallerUrl: https://x/a.exe\n  InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000\n").unwrap();
+    let e = select_installer(&m, Arch::X64).unwrap_err().to_string();
+    assert!(e.contains("x64") && e.contains("riscv64"), "{e}");
+}
+#[test] fn exe_without_silent_or_install_modes_errors() {
+    let m = parse_manifest("PackageIdentifier: A.B\nPackageVersion: '1'\nInstallers:\n- Architecture: x64\n  InstallerType: exe\n  InstallerUrl: https://x/a.exe\n  InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000\n").unwrap();
+    let i = select_installer(&m, Arch::X64).unwrap();
+    assert!(matches!(build_job(&m, &i), Err(SelectError::NoSilentSwitch)));
+}
