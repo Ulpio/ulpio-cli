@@ -163,7 +163,8 @@ fn lint() -> Pkg {
     Pkg { id: "Foo.GolangCILint", prefix: "07070707", version: "1.0.0", kind: Kind::Elevated, body: b"lint-installer".to_vec(), declared: None, expect_downloads: None }
 }
 
-async fn mount(srv: &MockServer, p: &Pkg) {
+async fn mount(e: &Env, p: &Pkg) {
+    let srv = &e.srv;
     let base = srv.uri();
     let sha = p.declared.unwrap_or_else(|| Sha256::digest(&p.body).into());
     let url = format!("{base}/dl/{}.bin", p.id);
@@ -188,9 +189,16 @@ async fn mount(srv: &MockServer, p: &Pkg) {
         rel,
         hex::encode(Sha256::digest(manifest.as_bytes()))
     );
+    // O índice guarda o SHA256 do versionData bruto: grava o hash real no índice de teste.
+    let vd_bytes = mszip(version_data.as_bytes());
+    let vd_hash = Sha256::digest(&vd_bytes);
+    rusqlite::Connection::open(e.paths.index_db())
+        .unwrap()
+        .execute("UPDATE packages SET hash=?1 WHERE id=?2", rusqlite::params![vd_hash.to_vec(), p.id])
+        .unwrap();
     Mock::given(method("GET"))
-        .and(path(format!("/packages/{}/{}/versionData.mszyml", p.id, p.prefix)))
-        .respond_with(ResponseTemplate::new(200).set_body_bytes(mszip(version_data.as_bytes())))
+        .and(path(format!("/packages/{}/{}/versionData.mszyml", p.id, hex::encode(&vd_hash[..4]))))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(vd_bytes))
         .mount(srv)
         .await;
     Mock::given(method("GET"))
@@ -231,7 +239,7 @@ fn args(pkgs: &[&str]) -> InstallArgs {
 #[tokio::test]
 async fn installs_portable_and_records_without_version() {
     let e = env().await;
-    mount(&e.srv, &sqlite(portable_zip())).await;
+    mount(&e, &sqlite(portable_zip())).await;
     let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
     let code = install(&e.paths, &e.src, args(&["SQLite.SQLite"]), &NeverChooser, &ui, &sys).await.unwrap();
     assert_eq!(code, 0, "{}", ui.text());
@@ -247,7 +255,7 @@ async fn installs_portable_and_records_without_version() {
 #[tokio::test]
 async fn not_found_does_not_block_others() {
     let e = env().await;
-    mount(&e.srv, &sqlite(portable_zip())).await;
+    mount(&e, &sqlite(portable_zip())).await;
     let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
     let code = install(&e.paths, &e.src, args(&["SQLite.SQLite", "naoexiste"]), &NeverChooser, &ui, &sys).await.unwrap();
     assert_eq!(code, 1);
@@ -262,7 +270,7 @@ async fn already_managed_is_skipped() {
     let e = env().await;
     let mut p = sqlite(portable_zip());
     p.expect_downloads = Some(0);
-    mount(&e.srv, &p).await;
+    mount(&e, &p).await;
     let mut db = PackageDb::default();
     db.upsert(ManagedPackage { id: "SQLite.SQLite".into(), source: "winget".into(), alias: None, pinned: false, auto_pinned: false });
     db.save(&e.paths.packages_file()).unwrap();
@@ -279,7 +287,7 @@ async fn hash_mismatch_suggests_flag_and_exit_1() {
     let e = env().await;
     let mut p = sqlite(portable_zip());
     p.declared = Some([9; 32]);
-    mount(&e.srv, &p).await;
+    mount(&e, &p).await;
     let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
     let code = install(&e.paths, &e.src, args(&["SQLite.SQLite"]), &NeverChooser, &ui, &sys).await.unwrap();
     assert_eq!(code, 1);
@@ -293,7 +301,7 @@ async fn ignore_hash_without_values_installs_and_notes_it() {
     let e = env().await;
     let mut p = sqlite(portable_zip());
     p.declared = Some([9; 32]);
-    mount(&e.srv, &p).await;
+    mount(&e, &p).await;
     let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
     let mut a = args(&["SQLite.SQLite"]);
     a.ignore_hash = Some(vec![]);
@@ -308,7 +316,7 @@ async fn dry_run_downloads_nothing() {
     let e = env().await;
     let mut p = sqlite(portable_zip());
     p.expect_downloads = Some(0);
-    mount(&e.srv, &p).await;
+    mount(&e, &p).await;
     let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
     let mut a = args(&["SQLite.SQLite"]);
     a.dry_run = true;
@@ -323,7 +331,7 @@ async fn declined_confirmation_installs_nothing() {
     let e = env().await;
     let mut p = sqlite(portable_zip());
     p.expect_downloads = Some(0);
-    mount(&e.srv, &p).await;
+    mount(&e, &p).await;
     let (ui, sys) = (MemUi::default(), FakeSys::new(false)); // responde "não"
     let mut a = args(&["SQLite.SQLite"]);
     a.yes = false;
@@ -335,8 +343,8 @@ async fn declined_confirmation_installs_nothing() {
 #[tokio::test]
 async fn elevated_jobs_share_one_elevation() {
     let e = env().await;
-    mount(&e.srv, &go()).await;
-    mount(&e.srv, &lint()).await;
+    mount(&e, &go()).await;
+    mount(&e, &lint()).await;
     let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
     let code = install(&e.paths, &e.src, args(&["GoLang.Go", "Foo.GolangCILint"]), &NeverChooser, &ui, &sys).await.unwrap();
     assert_eq!(code, 0, "{}", ui.text());
@@ -351,8 +359,8 @@ async fn elevated_jobs_share_one_elevation() {
 #[tokio::test]
 async fn elevation_denied_fails_only_elevated_job() {
     let e = env().await;
-    mount(&e.srv, &go()).await;
-    mount(&e.srv, &sqlite(portable_zip())).await;
+    mount(&e, &go()).await;
+    mount(&e, &sqlite(portable_zip())).await;
     let (ui, sys) = (MemUi::yes(), FakeSys::new(true));
     let code = install(&e.paths, &e.src, args(&["GoLang.Go", "SQLite.SQLite"]), &NeverChooser, &ui, &sys).await.unwrap();
     assert_eq!(code, 1);

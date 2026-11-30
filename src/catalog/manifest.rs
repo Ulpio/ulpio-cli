@@ -26,7 +26,6 @@ struct VersionData {
 
 #[derive(Deserialize)]
 struct RawEntry {
-    #[serde(deserialize_with = "stringish")]
     v: String,
     #[serde(rename = "rP")]
     rp: String,
@@ -43,8 +42,21 @@ pub async fn fetch_version_entry(
 ) -> Result<VersionEntry> {
     let url = pkg.version_data_url(&src.base_url);
     let bytes = get_bytes(client, &url).await?;
+    // `packages.hash` do índice é o SHA256 do arquivo versionData bruto.
+    let got = Sha256::digest(&bytes);
+    if got.as_slice() != pkg.hash {
+        bail!(
+            "SHA256 do versionData diverge do índice: esperado {}, obtido {}",
+            hex::encode(pkg.hash),
+            hex::encode(got)
+        );
+    }
     let yaml = mszip::decompress(&bytes).with_context(|| format!("decodificando {url}"))?;
-    let vd: VersionData = serde_yaml::from_slice(&yaml).context("versionData inválido")?;
+    find_entry(&yaml, pkg)
+}
+
+fn find_entry(yaml: &[u8], pkg: &CatalogPackage) -> Result<VersionEntry> {
+    let vd: VersionData = serde_yaml::from_slice(yaml).context("versionData inválido")?;
     let e = vd
         .entries
         .into_iter()
@@ -191,25 +203,6 @@ where
     Ok(v.and_then(|v| serde_yaml::from_value(v).ok()))
 }
 
-/// Aceita escalares YAML (`1.0` sem aspas vira número) e os devolve como texto.
-fn stringish<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-    use serde::de::Error;
-    match serde_yaml::Value::deserialize(d)? {
-        serde_yaml::Value::String(s) => Ok(s),
-        serde_yaml::Value::Number(n) => Ok(n.to_string()),
-        serde_yaml::Value::Bool(b) => Ok(b.to_string()),
-        other => Err(D::Error::custom(format!("esperava escalar, veio {other:?}"))),
-    }
-}
-
-fn stringish_opt<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    Ok(match Option::<serde_yaml::Value>::deserialize(d)? {
-        Some(serde_yaml::Value::String(s)) => Some(s),
-        Some(serde_yaml::Value::Number(n)) => Some(n.to_string()),
-        _ => None,
-    })
-}
-
 impl Arch {
     fn parse(s: &str) -> Option<Arch> {
         Some(match s.to_ascii_lowercase().as_str() {
@@ -241,7 +234,7 @@ pub struct NestedFile {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct Installer {
-    #[serde(default, deserialize_with = "stringish_opt")]
+    #[serde(default)]
     pub architecture: Option<String>,
     pub installer_type: Option<InstallerType>,
     pub nested_installer_type: Option<InstallerType>,
@@ -264,7 +257,6 @@ pub struct Installer {
 #[serde(rename_all = "PascalCase")]
 pub struct Manifest {
     pub package_identifier: String,
-    #[serde(deserialize_with = "stringish")]
     pub package_version: String,
     pub installer_type: Option<InstallerType>,
     pub nested_installer_type: Option<InstallerType>,
@@ -368,5 +360,29 @@ impl Manifest {
             install_modes: i.install_modes.clone().or_else(|| self.install_modes.clone()).unwrap_or_default(),
             require_explicit_upgrade: i.require_explicit_upgrade.or(self.require_explicit_upgrade).unwrap_or(false),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pkg(latest: &str) -> CatalogPackage {
+        CatalogPackage { id: "A.B".into(), name: "AB".into(), moniker: None, latest_version: latest.into(), hash: [0; 32] }
+    }
+
+    #[test]
+    fn version_data_versions_keep_original_text() {
+        let y = format!("vD:
+- v: 1.10
+  rP: m/a
+  s256H: {0}
+- v: 25.00
+  rP: m/b
+  s256H: {0}
+", "00".repeat(32));
+        assert_eq!(find_entry(y.as_bytes(), &pkg("1.10")).unwrap().rel_path, "m/a");
+        let e = find_entry(y.as_bytes(), &pkg("25.00")).unwrap();
+        assert_eq!((e.version.as_str(), e.rel_path.as_str()), ("25.00", "m/b"));
     }
 }
