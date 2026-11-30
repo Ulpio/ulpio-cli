@@ -279,11 +279,25 @@ where
     Ok(())
 }
 
-/// Ponto de entrada do subcomando oculto `__elevated --pipe <nome>`.
-pub async fn run_elevated_helper(pipe_name: &str) -> anyhow::Result<()> {
+/// Raiz de dados repassada ao helper: precisa ser absoluta e existir como diretório.
+pub fn validate_root(root: &Path) -> anyhow::Result<()> {
+    if !root.is_absolute() {
+        bail!("raiz de dados não é um caminho absoluto: {}", root.display());
+    }
+    if !root.is_dir() {
+        bail!("raiz de dados não existe: {}", root.display());
+    }
+    Ok(())
+}
+
+/// Ponto de entrada do subcomando oculto `__elevated --pipe <nome> --root <dir>`.
+/// `root` vem do processo pai porque o processo elevado não herda o ambiente dele
+/// (`ULPIO_HOME`) e, com elevação por outra conta, nem o mesmo `%LOCALAPPDATA%`.
+pub async fn run_elevated_helper(pipe_name: &str, root: PathBuf) -> anyhow::Result<()> {
     if !pipe_name.starts_with(PIPE_PREFIX) {
         bail!("nome de pipe inválido");
     }
+    validate_root(&root)?;
     let client = ClientOptions::new()
         .security_qos_flags(SECURITY_IDENTIFICATION)
         .open(pipe_name)
@@ -295,8 +309,7 @@ pub async fn run_elevated_helper(pipe_name: &str) -> anyhow::Result<()> {
     if server_pid != parent {
         bail!("o servidor do pipe não é o processo pai; encerrando sem executar nada");
     }
-    let paths = Paths::from_env()?;
-    serve_requests(client, Arc::new(LocalExecutor::new(paths))).await
+    serve_requests(client, Arc::new(LocalExecutor::new(Paths::with_root(root)))).await
 }
 
 struct OwnedHandle(HANDLE);
@@ -357,10 +370,47 @@ fn launch_runas(exe: &Path, params: &str) -> Result<OwnedHandle, ElevationError>
     }
 }
 
-/// Cria o pipe, abre o helper elevado (um UAC) e espera ele conectar.
-pub async fn start_elevated() -> Result<ElevatedExecutor, ElevationError> {
+/// Cita um argumento segundo as regras de `CommandLineToArgvW` (as mesmas do parser de
+/// argumentos do Rust): barras invertidas antes de `"` e no fim são dobradas.
+pub fn quote_arg(arg: &str) -> String {
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for c in arg.chars() {
+        match c {
+            '\\' => backslashes += 1,
+            '"' => {
+                out.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                out.extend(std::iter::repeat_n('\\', backslashes));
+                out.push(c);
+                backslashes = 0;
+            }
+        }
+    }
+    out.extend(std::iter::repeat_n('\\', backslashes * 2));
+    out.push('"');
+    out
+}
+
+/// Parâmetros da linha de comando do helper elevado.
+pub fn helper_params(pipe_name: &str, root: &Path) -> Result<String, ElevationError> {
+    validate_root(root).map_err(|e| ElevationError::Failed(e.to_string()))?;
+    let root = root
+        .to_str()
+        .ok_or_else(|| ElevationError::Failed("raiz de dados com caracteres não Unicode".into()))?;
+    Ok(format!("__elevated --pipe {} --root {}", quote_arg(pipe_name), quote_arg(root)))
+}
+
+/// Cria o pipe, abre o helper elevado (um UAC) e espera ele conectar. `root` é a raiz de
+/// dados do Ulpio (`Paths::root`), repassada ao helper.
+pub async fn start_elevated(root: &Path) -> Result<ElevatedExecutor, ElevationError> {
     let fail = |m: String| ElevationError::Failed(m);
     let name = format!("{PIPE_PREFIX}{}", uuid::Uuid::new_v4());
+    let params = helper_params(&name, root)?; // valida a raiz antes de criar o pipe
     // Primeira e única instância: ninguém mais consegue criar um servidor com esse nome.
     let server = ServerOptions::new()
         .first_pipe_instance(true)
@@ -369,7 +419,6 @@ pub async fn start_elevated() -> Result<ElevatedExecutor, ElevationError> {
         .create(&name)
         .map_err(|e| fail(format!("não foi possível criar o pipe: {e}")))?;
     let exe = std::env::current_exe().map_err(|e| fail(format!("executável atual desconhecido: {e}")))?;
-    let params = format!("__elevated --pipe {name}");
     let proc = tokio::task::spawn_blocking(move || launch_runas(&exe, &params))
         .await
         .map_err(|e| fail(format!("falha interna: {e}")))??;
