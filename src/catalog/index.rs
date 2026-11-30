@@ -128,10 +128,48 @@ impl Catalog {
                 all.push((n, r?.1));
             }
         }
-        let full: Vec<_> = all.iter().filter(|(n, _)| *n == tokens.len()).cloned().collect();
-        let mut chosen = if full.is_empty() { std::mem::take(&mut all) } else { full };
-        chosen.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
-        Ok(chosen.into_iter().take(limit).map(|(_, p)| p).collect())
+        // Candidatos: qualquer token. Pacotes que casam todos os tokens ganham mais pontos (10 por
+        // token), e um token que é exatamente um segmento do id/nome/moniker ganha bônus; assim
+        // `claude-desktop` ainda acha `Anthropic.Claude` mesmo havendo pacotes com ambos os tokens.
+        let chosen = std::mem::take(&mut all);
+        let norm = |s: &str| s.to_lowercase().replace('-', "");
+        let whole = norm(term.trim());
+        let first = &tokens[0];
+        let mut scored: Vec<(i64, CatalogPackage)> = chosen
+            .into_iter()
+            .map(|(n, p)| {
+                let mut score = 10 * n as i64;
+                if p.id.split('.').any(|seg| norm(seg) == whole) {
+                    score += 100;
+                }
+                if norm(&p.name) == whole {
+                    score += 80;
+                }
+                if p.moniker.as_deref().is_some_and(|m| norm(m) == whole) {
+                    score += 60;
+                }
+                if tokens.len() > 1 {
+                    let exact = tokens.iter().any(|t| {
+                        p.id.split('.').any(|seg| norm(seg) == *t)
+                            || norm(&p.name) == *t
+                            || p.moniker.as_deref().is_some_and(|m| norm(m) == *t)
+                    });
+                    if exact {
+                        score += 30;
+                    }
+                }
+                if p.name.to_lowercase().starts_with(first.as_str()) {
+                    score += 5;
+                }
+                (score, p)
+            })
+            .collect();
+        scored.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| a.1.name.len().cmp(&b.1.name.len()))
+                .then_with(|| a.1.id.cmp(&b.1.id))
+        });
+        Ok(scored.into_iter().take(limit).map(|(_, p)| p).collect())
     }
 }
 
