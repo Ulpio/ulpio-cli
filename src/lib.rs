@@ -8,3 +8,5 @@ pub mod resolve;
 pub mod select;
 pub mod download;
 pub mod exec;
+pub mod elevate;
+pub mod scheduler;
