@@ -62,3 +62,24 @@ fn args(j: &InstallJob) -> &str {
     let i = select_installer(&m, Arch::X64).unwrap();
     assert!(matches!(build_job(&m, &i), Err(SelectError::NoSilentSwitch)));
 }
+
+fn synth(items: &[(&str, &str, &str, &str)]) -> ulpio::catalog::manifest::Manifest {
+    let mut y = String::from("PackageIdentifier: A.B\nPackageVersion: '1'\nInstallers:\n");
+    for (arch, ty, scope, extra) in items {
+        y += &format!("- Architecture: {arch}\n  InstallerType: {ty}\n  Scope: {scope}\n  InstallerUrl: https://x/a.{ty}\n  InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000\n{extra}");
+    }
+    parse_manifest(&y).unwrap()
+}
+#[test] fn supported_machine_exe_beats_user_msix() {
+    let m = synth(&[("x64", "msix", "user", ""), ("x64", "exe", "machine", "  InstallerSwitches:\n    Silent: /s\n")]);
+    assert_eq!(select_installer(&m, Arch::X64).unwrap().installer_type, InstallerType::Exe);
+}
+#[test] fn falls_through_to_x86_nullsoft_when_x64_only_msix() {
+    let m = synth(&[("x64", "msix", "user", ""), ("x86", "nullsoft", "user", "")]);
+    let i = select_installer(&m, Arch::X64).unwrap();
+    assert_eq!((i.arch, i.installer_type), (Arch::X86, InstallerType::Nullsoft));
+}
+#[test] fn x64_msix_only_is_unsupported() {
+    let m = synth(&[("x64", "msix", "user", "")]);
+    assert!(matches!(select_installer(&m, Arch::X64), Err(SelectError::Unsupported(_))));
+}

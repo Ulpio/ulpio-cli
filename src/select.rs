@@ -92,19 +92,19 @@ fn scope_rank(s: Option<Scope>) -> u8 {
 
 pub fn select_installer(m: &Manifest, host: Arch) -> Result<EffectiveInstaller, SelectError> {
     let all = m.effective_installers();
-    for arch in arch_order(host) {
-        let best = all
-            .iter()
-            .filter(|i| i.arch == arch)
-            .min_by_key(|i| (scope_rank(i.scope), !is_supported(i)));
-        if let Some(i) = best {
-            if !is_supported(i) {
-                return Err(SelectError::Unsupported(type_name(&i.installer_type)));
-            }
-            return Ok(i.clone());
-        }
+    let order = arch_order(host);
+    let best = all
+        .iter()
+        .filter_map(|i| order.iter().position(|a| *a == i.arch).map(|r| (i, r)))
+        .min_by_key(|(i, r)| (!is_supported(i), *r, scope_rank(i.scope)));
+    match best {
+        Some((i, _)) if is_supported(i) => Ok(i.clone()),
+        Some((i, _)) => Err(SelectError::Unsupported(type_name(&i.installer_type))),
+        None => Err(SelectError::NoInstaller {
+            arch: format!("{host:?}").to_lowercase(),
+            reasons: m.skipped_installers(),
+        }),
     }
-    Err(SelectError::NoInstaller { arch: format!("{host:?}").to_lowercase(), reasons: m.skipped_installers() })
 }
 
 fn default_silent(t: &InstallerType) -> Option<&'static str> {
