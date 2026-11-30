@@ -20,6 +20,42 @@ fn rel_to_path(base: &Path, rel: &str) -> Result<PathBuf> {
     Ok(p)
 }
 
+/// Identidade de um arquivo no volume (serial do volume + índice): dois hardlinks do mesmo
+/// arquivo têm a mesma identidade.
+fn file_identity(path: &Path) -> Option<(u32, u64)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
+    let f = std::fs::File::open(path).ok()?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    unsafe { GetFileInformationByHandle(HANDLE(f.as_raw_handle()), &mut info) }.ok()?;
+    Some((info.dwVolumeSerialNumber, (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow)))
+}
+
+fn collect_identities(dir: &Path, out: &mut Vec<(u32, u64)>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        match e.file_type() {
+            Ok(t) if t.is_dir() => collect_identities(&p, out),
+            Ok(t) if t.is_file() => out.extend(file_identity(&p)),
+            _ => {}
+        }
+    }
+}
+
+/// Um link em `bin/` só pode ser substituído se for hardlink de um arquivo em `apps/{id}`
+/// (a instalação anterior deste mesmo pacote); qualquer outro arquivo pertence a outro programa.
+fn check_alias_free(link: &Path, alias: &str, owned: &[(u32, u64)]) -> Result<()> {
+    if !link.exists() {
+        return Ok(());
+    }
+    match file_identity(link) {
+        Some(id) if owned.contains(&id) => Ok(()),
+        _ => bail!("o comando '{alias}' já pertence a outro programa"),
+    }
+}
+
 pub fn install(paths: &Paths, job_id: &str, files: &[PortableFile], src: &Path, from_zip: bool) -> Result<()> {
     let id = safe_segment(job_id)?;
     // Valida tudo antes de tocar no disco.
@@ -27,6 +63,9 @@ pub fn install(paths: &Paths, job_id: &str, files: &[PortableFile], src: &Path, 
     let dest = paths.apps_dir().join(id);
     for f in files {
         let alias = safe_segment(&f.alias)?;
+        if alias.eq_ignore_ascii_case("ulpio") {
+            bail!("o comando 'ulpio' é reservado e não pode ser usado como alias");
+        }
         let target = if from_zip {
             let rel = f.rel_path.as_deref().context("caminho do executável dentro do zip não informado")?;
             rel_to_path(&dest, rel)?
@@ -34,6 +73,12 @@ pub fn install(paths: &Paths, job_id: &str, files: &[PortableFile], src: &Path, 
             dest.join(format!("{alias}.exe"))
         };
         targets.push((alias, target));
+    }
+
+    let mut owned = Vec::new();
+    collect_identities(&dest, &mut owned);
+    for (alias, _) in &targets {
+        check_alias_free(&paths.bin_dir().join(format!("{alias}.exe")), alias, &owned)?;
     }
 
     if dest.exists() {

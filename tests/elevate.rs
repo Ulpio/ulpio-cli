@@ -184,3 +184,16 @@ async fn helper_refuses_invalid_root_before_touching_pipe() {
     let err = run_elevated_helper(&pipe, PathBuf::from(r"C:\nao\existe\ulpio-raiz")).await.unwrap_err();
     assert!(err.to_string().contains("raiz de dados"), "{err:#}");
 }
+
+#[tokio::test]
+async fn local_executor_runs_real_exe_while_hash_lock_is_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::with_root(dir.path().join("root"));
+    let file = dir.path().join("inst.exe");
+    std::fs::copy(r"C:\Windows\System32\cmd.exe", &file).unwrap();
+    let mut j = job("inst");
+    j.sha256 = Sha256::digest(std::fs::read(&file).unwrap()).into();
+    j.action = JobAction::Run { via_msiexec: false, raw_args: "/c exit 0".into() };
+    let out = LocalExecutor::new(paths).execute(j, file, true).await;
+    assert_eq!(out, InstallOutcome::Success);
+}

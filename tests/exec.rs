@@ -2,9 +2,9 @@ use std::io::Write;
 use std::path::Path;
 
 use ulpio::exec::env_path::path_with_dir;
-use ulpio::exec::{portable, run_installer, InstallOutcome};
+use ulpio::exec::{inno_log_args, msiexec_args, portable, run_installer, run_job, InstallOutcome};
 use ulpio::paths::Paths;
-use ulpio::select::PortableFile;
+use ulpio::select::{InstallJob, JobAction, PortableFile};
 
 const CMD: &str = r"C:\Windows\System32\cmd.exe";
 
@@ -107,4 +107,88 @@ fn path_with_dir_logic() {
 fn reboot_codes_succeed_even_if_not_listed() {
     assert_eq!(run_installer(Path::new(CMD), "/c exit 3010", &[0]), InstallOutcome::SuccessRebootRequired);
     assert_eq!(run_installer(Path::new(CMD), "/c exit 1641", &[0]), InstallOutcome::SuccessRebootRequired);
+}
+
+fn run_job_for(action: JobAction, codes: Vec<i64>) -> InstallJob {
+    InstallJob {
+        package_id: "Pub.Tool".into(),
+        version: "1".into(),
+        url: "https://example.invalid/x".into(),
+        sha256: [0; 32],
+        file_ext: "exe".into(),
+        action,
+        elevated: false,
+        msi_lane: false,
+        success_codes: codes,
+        auto_pin: false,
+    }
+}
+
+#[test]
+fn failed_run_job_reason_mentions_log_path() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = Paths::with_root(d.path().join("root"));
+    let j = run_job_for(JobAction::Run { via_msiexec: false, raw_args: "/c exit 7".into() }, vec![0]);
+    match run_job(&paths, &j, Path::new(CMD)) {
+        InstallOutcome::Failed { code: Some(7), reason } => {
+            assert!(reason.contains("(log: "), "{reason}");
+            assert!(reason.contains(&paths.logs_dir().display().to_string()), "{reason}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn negative_manifest_success_code_matches() {
+    // 0x80070005 como i32 negativo no manifest; o processo sai com o mesmo valor sem sinal.
+    assert_eq!(run_installer(Path::new(CMD), "/c exit 2147942405", &[0, -2147024891]), InstallOutcome::Success);
+}
+
+#[test]
+fn inno_installers_get_a_log_switch_only_when_inno() {
+    let log = Path::new(r"C:\u s\a.log");
+    assert_eq!(inno_log_args("/VERYSILENT /NORESTART", log), r#"/VERYSILENT /NORESTART /LOG="C:\u s\a.log""#);
+    assert_eq!(inno_log_args("/S", log), "/S");
+    assert_eq!(inno_log_args("/VERYSILENT /LOG=x", log), "/VERYSILENT /LOG=x");
+}
+
+#[test]
+fn msiexec_args_quotes_paths_with_spaces() {
+    let s = msiexec_args(Path::new(r"C:\a b\x.msi"), "/qn /norestart", Path::new(r"C:\l l\x.log"));
+    assert_eq!(s, r#"/i "C:\a b\x.msi" /qn /norestart /l*v "C:\l l\x.log""#);
+}
+
+#[test]
+fn portable_rejects_ulpio_alias_any_case() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = Paths::with_root(d.path().join("root"));
+    paths.ensure_dirs().unwrap();
+    let src = d.path().join("dl.exe");
+    std::fs::write(&src, b"bin").unwrap();
+    for a in ["ulpio", "ULPIO", "Ulpio"] {
+        let files = [PortableFile { rel_path: None, alias: a.into() }];
+        assert!(portable::install(&paths, "P.X", &files, &src, false).is_err(), "{a}");
+    }
+    assert!(!paths.bin_dir().join("ulpio.exe").exists());
+}
+
+#[test]
+fn portable_alias_owned_by_other_package_is_rejected() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = Paths::with_root(d.path().join("root"));
+    paths.ensure_dirs().unwrap();
+    let src = d.path().join("dl.exe");
+    std::fs::write(&src, b"bin").unwrap();
+    let files = [PortableFile { rel_path: None, alias: "tool".into() }];
+    portable::install(&paths, "P.A", &files, &src, false).unwrap();
+    // reinstalar o mesmo pacote é permitido
+    portable::install(&paths, "P.A", &files, &src, false).unwrap();
+    // outro pacote com o mesmo alias não
+    let err = portable::install(&paths, "P.B", &files, &src, false).unwrap_err();
+    assert!(format!("{err:#}").contains("o comando 'tool' já pertence a outro programa"), "{err:#}");
+    assert!(!paths.apps_dir().join("P.B").exists(), "nada deve ser tocado");
+    // arquivo solto em bin/ (não é link de nenhum pacote) também é protegido
+    std::fs::write(paths.bin_dir().join("stray.exe"), b"x").unwrap();
+    let files = [PortableFile { rel_path: None, alias: "stray".into() }];
+    assert!(portable::install(&paths, "P.A", &files, &src, false).is_err());
 }

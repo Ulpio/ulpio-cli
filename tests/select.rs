@@ -83,3 +83,11 @@ fn synth(items: &[(&str, &str, &str, &str)]) -> ulpio::catalog::manifest::Manife
     let m = synth(&[("x64", "msix", "user", "")]);
     assert!(matches!(select_installer(&m, Arch::X64), Err(SelectError::Unsupported(_))));
 }
+
+#[test] fn elevation_prohibited_never_elevates() {
+    let extra = "  ElevationRequirement: elevationProhibited\n  InstallerSwitches:\n    Silent: /s\n";
+    for scope in ["", "machine"] {
+        let m = synth(&[("x64", "exe", scope, extra)]);
+        assert!(!build_job(&m, &select_installer(&m, Arch::X64).unwrap()).unwrap().elevated, "scope={scope:?}");
+    }
+}
