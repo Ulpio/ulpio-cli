@@ -169,3 +169,32 @@ fn real_index_sanity() {
     assert_eq!(r[0].id, "SQLite.SQLite");
     assert!(cat.find_by_moniker("claude-code").unwrap().iter().any(|p| p.id == "Anthropic.ClaudeCode"));
 }
+
+#[tokio::test]
+async fn ensure_index_keeps_old_index_when_download_is_garbage() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = Paths::with_root(root.path().to_path_buf());
+    let db = common::build_index_db(&paths.catalog_dir());
+    let before = std::fs::read(&db).unwrap();
+    let mtime = std::fs::metadata(&db).unwrap().modified().unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/source2.msix"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(make_msix(b"this is not a sqlite database at all")))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let src = CatalogSource { base_url: server.uri() };
+    let p = ensure_index(&reqwest::Client::new(), &paths, &src, Duration::ZERO).await.unwrap();
+    assert_eq!(p, db);
+    assert_eq!(std::fs::read(&db).unwrap(), before);
+    assert_eq!(std::fs::metadata(&db).unwrap().modified().unwrap(), mtime);
+    assert!(!paths.catalog_dir().join("index.db.tmp").exists());
+    Catalog::open(&db).unwrap();
+
+    // sem índice anterior: erro
+    let root2 = tempfile::tempdir().unwrap();
+    let paths2 = Paths::with_root(root2.path().to_path_buf());
+    assert!(ensure_index(&reqwest::Client::new(), &paths2, &CatalogSource { base_url: server.uri() }, Duration::ZERO).await.is_err());
+    assert!(!paths2.catalog_dir().join("index.db.tmp").exists());
+}

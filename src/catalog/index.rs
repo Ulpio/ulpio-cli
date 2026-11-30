@@ -223,6 +223,11 @@ async fn download_index(client: &reqwest::Client, paths: &Paths, src: &CatalogSo
         let mut out = std::fs::File::create(&tmp)?;
         std::io::copy(&mut entry.by_ref(), &mut out)?;
     }
+    // Valida o arquivo extraído antes de substituir o índice bom; o handle é fechado ao sair do bloco.
+    if let Err(e) = Catalog::open(&tmp).map(drop) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.context("índice baixado é inválido"));
+    }
     std::fs::rename(&tmp, paths.index_db()).context("substituindo index.db")?;
     Ok(())
 }
