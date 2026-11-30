@@ -62,7 +62,8 @@ impl SystemOps for RealSystem {
 pub fn http_client() -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
         .user_agent(concat!("ulpio/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(Duration::from_secs(20))
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(60))
         .build()?)
 }
 
@@ -97,11 +98,11 @@ async fn plan_one(
     paths: &Paths,
     src: &CatalogSource,
     pkg: &CatalogPackage,
-) -> Result<InstallJob> {
+) -> Result<(InstallJob, bool)> {
     let entry = fetch_version_entry(client, paths, src, pkg).await?;
     let manifest = fetch_manifest(client, paths, src, &entry).await?;
     let inst = select_installer(&manifest, host_arch())?;
-    Ok(build_job(&manifest, &inst)?)
+    Ok((build_job(&manifest, &inst)?, manifest.declares_package_dependencies()))
 }
 
 fn stage_name(s: Stage) -> &'static str {
@@ -146,7 +147,7 @@ pub async fn install(
     let mut to_plan = Vec::new();
     for (input, pkg) in resolved {
         if db.get(&pkg.id).is_some() {
-            skipped.push(format!("{}: já gerenciado pelo Ulpio — use `ulpio update`", pkg.id));
+            skipped.push(format!("{}: já gerenciado pelo Ulpio", pkg.id));
         } else {
             to_plan.push((input, pkg));
         }
@@ -160,7 +161,15 @@ pub async fn install(
     let mut planned: Vec<Planned> = Vec::new();
     for ((input, pkg), r) in to_plan.into_iter().zip(results) {
         match r {
-            Ok(job) => planned.push(Planned { input, job }),
+            Ok((job, has_deps)) => {
+                if has_deps {
+                    ui.line(&format!(
+                        "aviso: {} declara dependências que o Ulpio ainda não instala automaticamente",
+                        job.package_id
+                    ));
+                }
+                planned.push(Planned { input, job })
+            }
             Err(e) => failures.push((pkg.id, format!("{e:#}"), None)),
         }
     }
@@ -246,12 +255,24 @@ pub async fn install(
                 }
             }
         }
+        // Falha ao gravar o estado não impede o resumo: vira uma linha de falha (exit 1).
         if installed_count > 0 {
-            db.save(&paths.packages_file())?;
+            if let Err(e) = db.save(&paths.packages_file()) {
+                failures.push((
+                    "packages.toml".into(),
+                    format!("não foi possível gravar {}: {e:#}", paths.packages_file().display()),
+                    None,
+                ));
+            }
         }
         if portable_installed {
-            if let Err(e) = sys.ensure_on_path(&paths.bin_dir()) {
-                ui.line(&format!("aviso: não foi possível adicionar {} ao PATH: {e:#}", paths.bin_dir().display()));
+            match sys.ensure_on_path(&paths.bin_dir()) {
+                Ok(true) => ui.line("PATH atualizado: abra um novo terminal para usar os comandos instalados."),
+                Ok(false) => {}
+                Err(e) => ui.line(&format!(
+                    "aviso: não foi possível adicionar {} ao PATH: {e:#}",
+                    paths.bin_dir().display()
+                )),
             }
         }
     }

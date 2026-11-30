@@ -251,6 +251,7 @@ pub struct Installer {
     pub install_modes: Option<Vec<String>>,
     pub installer_url: Option<String>,
     pub installer_sha256: Option<String>,
+    pub dependencies: Option<serde_yaml::Value>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -273,6 +274,23 @@ pub struct Manifest {
     pub install_modes: Option<Vec<String>>,
     #[serde(default)]
     pub installers: Vec<Installer>,
+    /// Valor opaco; só interessa saber se declara `PackageDependencies`.
+    pub dependencies: Option<serde_yaml::Value>,
+}
+
+fn has_package_dependencies(v: &Option<serde_yaml::Value>) -> bool {
+    v.as_ref()
+        .and_then(|v| v.get("PackageDependencies"))
+        .and_then(|v| v.as_sequence())
+        .is_some_and(|s| !s.is_empty())
+}
+
+impl Manifest {
+    /// O manifest (raiz ou algum instalador) declara `Dependencies.PackageDependencies`.
+    pub fn declares_package_dependencies(&self) -> bool {
+        has_package_dependencies(&self.dependencies)
+            || self.installers.iter().any(|i| has_package_dependencies(&i.dependencies))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
