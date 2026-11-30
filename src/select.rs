@@ -1,0 +1,209 @@
+//! Seleção do instalador adequado ao host e montagem do job de instalação.
+
+use serde::{Deserialize, Serialize};
+
+use crate::autopin::should_auto_pin;
+use crate::catalog::manifest::{Arch, Elevation, EffectiveInstaller, InstallerType, Manifest, Scope};
+
+#[derive(Debug, thiserror::Error)]
+pub enum SelectError {
+    #[error("tipo de instalador não suportado: {0}")]
+    Unsupported(String),
+    #[error("instalador exe sem switch silencioso (Silent) no manifest")]
+    NoSilentSwitch,
+    #[error("nenhum instalador compatível com {arch}{}", fmt_reasons(.reasons))]
+    NoInstaller { arch: String, reasons: Vec<String> },
+}
+
+fn fmt_reasons(r: &[String]) -> String {
+    if r.is_empty() { String::new() } else { format!(": {}", r.join("; ")) }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PortableFile {
+    pub rel_path: Option<String>,
+    pub alias: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum JobAction {
+    Run { via_msiexec: bool, raw_args: String },
+    Portable { from_zip: bool, files: Vec<PortableFile> },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct InstallJob {
+    pub package_id: String,
+    pub version: String,
+    pub url: String,
+    pub sha256: [u8; 32],
+    pub file_ext: String,
+    pub action: JobAction,
+    pub elevated: bool,
+    pub msi_lane: bool,
+    pub success_codes: Vec<i64>,
+    pub auto_pin: bool,
+}
+
+pub fn host_arch() -> Arch {
+    match std::env::consts::ARCH {
+        "aarch64" => Arch::Arm64,
+        "x86" => Arch::X86,
+        _ => Arch::X64,
+    }
+}
+
+fn arch_order(host: Arch) -> Vec<Arch> {
+    match host {
+        Arch::Arm64 => vec![Arch::Arm64, Arch::X64, Arch::X86, Arch::Neutral],
+        Arch::X86 => vec![Arch::X86, Arch::Neutral],
+        _ => vec![Arch::X64, Arch::X86, Arch::Neutral],
+    }
+}
+
+fn type_name(t: &InstallerType) -> String {
+    match t {
+        InstallerType::Unknown(s) => s.clone(),
+        other => format!("{other:?}"),
+    }
+}
+
+fn is_supported(i: &EffectiveInstaller) -> bool {
+    match &i.installer_type {
+        InstallerType::Msi
+        | InstallerType::Wix
+        | InstallerType::Burn
+        | InstallerType::Inno
+        | InstallerType::Nullsoft
+        | InstallerType::Exe
+        | InstallerType::Portable => true,
+        InstallerType::Zip => i.nested_type == Some(InstallerType::Portable),
+        _ => false,
+    }
+}
+
+fn scope_rank(s: Option<Scope>) -> u8 {
+    match s {
+        Some(Scope::User) => 0,
+        None => 1,
+        Some(Scope::Machine) => 2,
+    }
+}
+
+pub fn select_installer(m: &Manifest, host: Arch) -> Result<EffectiveInstaller, SelectError> {
+    let all = m.effective_installers();
+    for arch in arch_order(host) {
+        let best = all
+            .iter()
+            .filter(|i| i.arch == arch)
+            .min_by_key(|i| (scope_rank(i.scope), !is_supported(i)));
+        if let Some(i) = best {
+            if !is_supported(i) {
+                return Err(SelectError::Unsupported(type_name(&i.installer_type)));
+            }
+            return Ok(i.clone());
+        }
+    }
+    Err(SelectError::NoInstaller { arch: format!("{host:?}").to_lowercase(), reasons: m.skipped_installers() })
+}
+
+fn default_silent(t: &InstallerType) -> Option<&'static str> {
+    match t {
+        InstallerType::Inno => Some("/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART"),
+        InstallerType::Nullsoft => Some("/S"),
+        InstallerType::Msi | InstallerType::Wix | InstallerType::Burn => Some("/quiet /norestart"),
+        _ => None,
+    }
+}
+
+fn file_stem_of_url(url: &str) -> String {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let name = path.rsplit('/').next().unwrap_or(path);
+    strip_ext(name)
+}
+
+fn strip_ext(name: &str) -> String {
+    let name = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    match name.rfind('.') {
+        Some(p) if p > 0 => name[..p].to_string(),
+        _ => name.to_string(),
+    }
+}
+
+pub fn build_job(m: &Manifest, inst: &EffectiveInstaller) -> Result<InstallJob, SelectError> {
+    let t = &inst.installer_type;
+    let is_zip = *t == InstallerType::Zip;
+    let is_portable = *t == InstallerType::Portable;
+    if !is_supported(inst) {
+        return Err(SelectError::Unsupported(type_name(t)));
+    }
+    let via_msiexec = matches!(t, InstallerType::Msi | InstallerType::Wix);
+    let file_ext = if via_msiexec { "msi" } else if is_zip { "zip" } else { "exe" };
+
+    let action = if is_zip {
+        let files = inst
+            .nested_files
+            .iter()
+            .map(|f| PortableFile {
+                rel_path: Some(f.relative_file_path.clone()),
+                alias: f.portable_command_alias.clone().unwrap_or_else(|| strip_ext(&f.relative_file_path)),
+            })
+            .collect();
+        JobAction::Portable { from_zip: true, files }
+    } else if is_portable {
+        let alias = inst.commands.first().cloned().unwrap_or_else(|| file_stem_of_url(&inst.url));
+        JobAction::Portable { from_zip: false, files: vec![PortableFile { rel_path: None, alias }] }
+    } else {
+        let silent = match inst.silent.clone().filter(|s| !s.trim().is_empty()) {
+            Some(s) => s,
+            None => match default_silent(t) {
+                Some(d) => d.to_string(),
+                // Semântica do winget: InstallModes com `silent` => o instalador já é silencioso.
+                None if *t == InstallerType::Exe
+                    && inst.install_modes.iter().any(|m| m.eq_ignore_ascii_case("silent")) =>
+                {
+                    String::new()
+                }
+                None => return Err(SelectError::NoSilentSwitch),
+            },
+        };
+        let scope_flag = match (t, inst.scope) {
+            (InstallerType::Inno, Some(Scope::User)) => "/CURRENTUSER",
+            (InstallerType::Inno, Some(Scope::Machine)) => "/ALLUSERS",
+            _ => "",
+        };
+        let custom = inst.custom.clone().unwrap_or_default();
+        let raw_args = [silent.as_str(), scope_flag, custom.as_str()]
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        JobAction::Run { via_msiexec, raw_args }
+    };
+
+    let clearly_user = inst.scope == Some(Scope::User) || is_portable || is_zip;
+    let elevated = !(clearly_user
+        && !matches!(inst.elevation, Some(Elevation::ElevationRequired | Elevation::ElevatesSelf)));
+    let msi_lane = matches!(t, InstallerType::Msi | InstallerType::Wix | InstallerType::Burn);
+
+    let mut success_codes = vec![0, 3010, 1641];
+    for c in &inst.success_codes {
+        if !success_codes.contains(c) {
+            success_codes.push(*c);
+        }
+    }
+
+    Ok(InstallJob {
+        package_id: m.package_identifier.clone(),
+        version: m.package_version.clone(),
+        url: inst.url.clone(),
+        sha256: inst.sha256,
+        file_ext: file_ext.to_string(),
+        action,
+        elevated,
+        msi_lane,
+        success_codes,
+        auto_pin: should_auto_pin(&m.package_identifier, inst),
+    })
+}

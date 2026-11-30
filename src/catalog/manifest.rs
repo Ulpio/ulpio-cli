@@ -255,6 +255,7 @@ pub struct Installer {
     pub installer_success_codes: Option<Vec<i64>>,
     pub product_code: Option<String>,
     pub commands: Option<Vec<String>>,
+    pub install_modes: Option<Vec<String>>,
     pub installer_url: Option<String>,
     pub installer_sha256: Option<String>,
 }
@@ -277,6 +278,7 @@ pub struct Manifest {
     pub installer_success_codes: Option<Vec<i64>>,
     pub product_code: Option<String>,
     pub commands: Option<Vec<String>>,
+    pub install_modes: Option<Vec<String>>,
     #[serde(default)]
     pub installers: Vec<Installer>,
 }
@@ -295,6 +297,7 @@ pub struct EffectiveInstaller {
     pub elevation: Option<Elevation>,
     pub success_codes: Vec<i64>,
     pub commands: Vec<String>,
+    pub install_modes: Vec<String>,
     pub require_explicit_upgrade: bool,
 }
 
@@ -362,6 +365,7 @@ impl Manifest {
                 .or_else(|| self.installer_success_codes.clone())
                 .unwrap_or_default(),
             commands: i.commands.clone().or_else(|| self.commands.clone()).unwrap_or_default(),
+            install_modes: i.install_modes.clone().or_else(|| self.install_modes.clone()).unwrap_or_default(),
             require_explicit_upgrade: i.require_explicit_upgrade.or(self.require_explicit_upgrade).unwrap_or(false),
         })
     }
