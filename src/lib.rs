@@ -10,3 +10,6 @@ pub mod download;
 pub mod exec;
 pub mod elevate;
 pub mod scheduler;
+pub mod ui;
+pub mod commands;
+pub mod cli;
