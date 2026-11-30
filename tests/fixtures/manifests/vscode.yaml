@@ -1,0 +1,50 @@
+Commands:
+- code
+Icons:
+- IconFileType: ico
+  IconResolution: custom
+  IconSha256: 73a4a141be5cca1b2fdbd621bc841c7f592a80052cc1946474b6f071968a390a
+  IconTheme: default
+  IconUrl: https://cdn.winget.microsoft.com/icons/73a4a141be5cca1b2fdbd621bc841c7f592a80052cc1946474b6f071968a390a.ico
+InstallerLocale: en-US
+InstallerSwitches:
+  Custom: /mergetasks=!runcode
+InstallerType: inno
+Installers:
+- Architecture: x64
+  InstallerSha256: 45eaa6c8e032d0899ae0df14f65803287f682db3c306e0d9e8f66663a5d549b6
+  InstallerUrl: https://vscode.download.prss.microsoft.com/dbazure/download/stable/661626d0e72f97806550790a98fb87116c9db825/VSCodeUserSetup-x64-1.148.0.exe
+  Scope: user
+- Architecture: x64
+  InstallerSha256: 80e3c1814125f141afd5e196c22a831abfc5fdf4ee4087cf6b08c692e649f79c
+  InstallerUrl: https://vscode.download.prss.microsoft.com/dbazure/download/stable/661626d0e72f97806550790a98fb87116c9db825/VSCodeSetup-x64-1.148.0.exe
+  Scope: machine
+- Architecture: arm64
+  InstallerSha256: 4121299e7f1e1a0878187f034b9874e3c52b46b4fa4c7c8987dccde20ea4f2da
+  InstallerUrl: https://vscode.download.prss.microsoft.com/dbazure/download/stable/661626d0e72f97806550790a98fb87116c9db825/VSCodeUserSetup-arm64-1.148.0.exe
+  Scope: user
+- Architecture: arm64
+  InstallerSha256: 26cee28e9fa24e90d7c287875ba34f5ea1f598dffe2cf99945bd5074ebe2b233
+  InstallerUrl: https://vscode.download.prss.microsoft.com/dbazure/download/stable/661626d0e72f97806550790a98fb87116c9db825/VSCodeSetup-arm64-1.148.0.exe
+  Scope: machine
+License: Microsoft Software License
+LicenseUrl: https://code.visualstudio.com/license
+ManifestType: merged
+ManifestVersion: 1.28.0
+Moniker: vscode
+PackageIdentifier: Microsoft.VisualStudioCode
+PackageLocale: en-US
+PackageName: Microsoft Visual Studio Code
+PackageUrl: https://code.visualstudio.com/
+PackageVersion: 1.148.0
+PrivacyUrl: https://privacy.microsoft.com/
+Publisher: Microsoft Corporation
+PublisherUrl: https://www.microsoft.com/
+ReleaseDate: 2026-11-24
+ReleaseNotesUrl: https://code.visualstudio.com/updates/v1_146
+ShortDescription: Microsoft Visual Studio Code is a code editor redefined and optimized
+  for building and debugging modern web and cloud applications. Microsoft Visual Studio
+  Code is free and available on your favorite platform - Linux, macOS, and Windows.
+Tags:
+- developer-tools
+- editor

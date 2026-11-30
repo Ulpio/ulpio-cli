@@ -1,0 +1,93 @@
+Author: Anthropic PBC
+Copyright: "\xA9 2026 Anthropic PBC"
+Icons:
+- IconFileType: ico
+  IconResolution: custom
+  IconSha256: 525d5c063365f7656ba0fe8b9165742c4874e70852d9bed7153b6faca8663a02
+  IconTheme: default
+  IconUrl: https://cdn.winget.microsoft.com/icons/525d5c063365f7656ba0fe8b9165742c4874e70852d9bed7153b6faca8663a02.ico
+Installers:
+- Architecture: x64
+  Capabilities:
+  - internetClient
+  InstallerSha256: D95045A5354F2058FC380B5F1400AD3B66C841692644CB4C0C70CA3D4B6CCD5A
+  InstallerType: msix
+  InstallerUrl: https://downloads.claude.ai/releases/win32/x64/6.28899.6/Claude-2f5fc59b2d1c672dd9dced86720c50f48cca0cf9.msix
+  MinimumOSVersion: 10.0.19041.0
+  PackageFamilyName: Claude_pzs8sxrjxfjjc
+  Platform:
+  - Windows.Desktop
+  RestrictedCapabilities:
+  - localSystemServices
+  - packagedServices
+  - runFullTrust
+  - unvirtualizedResources
+  SignatureSha256: 4B48E79D6C2E22B29A3C8ED5731B7E8EFC676FCB6C24E32FA56BCD6C0759B9C0
+- Architecture: arm64
+  Capabilities:
+  - internetClient
+  InstallerSha256: DA56CBEF97FD93AEB1DA338F7820FCD281380F696FA020B86D9489232EA9D3CC
+  InstallerType: msix
+  InstallerUrl: https://downloads.claude.ai/releases/win32/arm64/6.28899.6/Claude-2f5fc59b2d1c672dd9dced86720c50f48cca0cf9.msix
+  MinimumOSVersion: 10.0.19041.0
+  PackageFamilyName: Claude_pzs8sxrjxfjjc
+  Platform:
+  - Windows.Desktop
+  RestrictedCapabilities:
+  - localSystemServices
+  - packagedServices
+  - runFullTrust
+  - unvirtualizedResources
+  SignatureSha256: A93CFF49B082B3A667E5251B42C72B53E22E010A06171A91EE1632E727CDD52B
+- Architecture: x64
+  InstallerSha256: 8DC26A3418D84959A831255EBBFB0FBB5DDAF2D908021A9433AE46F1222A6057
+  InstallerSwitches:
+    Silent: --silent
+    SilentWithProgress: --silent
+  InstallerType: exe
+  InstallerUrl: https://downloads.claude.ai/releases/win32/x64/6.28899.6/Claude-2f5fc59b2d1c672dd9dced86720c50f48cca0cf9.exe
+  ProductCode: AnthropicClaude
+  Scope: user
+  UpgradeBehavior: install
+- Architecture: arm64
+  InstallerSha256: 95F33B4569F379D27F1B19D9B2A5408423947794F7FBDA870914C2899FF40710
+  InstallerSwitches:
+    Silent: --silent
+    SilentWithProgress: --silent
+  InstallerType: exe
+  InstallerUrl: https://downloads.claude.ai/releases/win32/arm64/6.28899.6/Claude-2f5fc59b2d1c672dd9dced86720c50f48cca0cf9.exe
+  ProductCode: AnthropicClaude
+  Scope: user
+  UpgradeBehavior: install
+License: Proprietary
+Localization:
+- License: "\u4E13\u6709\u8F6F\u4EF6"
+  PackageLocale: zh-CN
+  ShortDescription: "\u60A8\u7535\u8111\u4E0A\u7684 AI \u4F19\u4F34\u3002\u5FEB\u901F\u3001\u4E13\u6CE8\uFF0C\u4E13\u4E3A\u6DF1\u5EA6\u5DE5\u4F5C\u800C\u8BBE\u8BA1\u3002"
+  Tags:
+  - llm
+  - "\u4EBA\u5DE5\u667A\u80FD"
+  - "\u5927\u8BED\u8A00\u6A21\u578B"
+  - "\u804A\u5929\u673A\u5668\u4EBA"
+ManifestType: merged
+ManifestVersion: 1.28.0
+Moniker: claude
+PackageIdentifier: Anthropic.Claude
+PackageLocale: en-US
+PackageName: Claude
+PackageVersion: 6.28899.6
+Protocols:
+- claude
+Publisher: Anthropic, PBC
+PublisherSupportUrl: https://docs.google.com/document/d/11rLWQYaReoZrRaoyPU3_gbgmDgLOKBVjEa-lvPDiWXE/edit
+PurchaseUrl: https://www.anthropic.com/pricing
+ReleaseDate: 2026-11-20
+ShortDescription: Your AI partner on desktop. Fast, focused, and designed for deep
+  work.
+Tags:
+- ai
+- artificial-intelligence
+- artificialintelligence
+- chatbot
+- large-language-model
+- llm

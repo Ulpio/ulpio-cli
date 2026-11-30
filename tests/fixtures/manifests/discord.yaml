@@ -1,0 +1,70 @@
+Author: Discord Inc.
+Copyright: Copyright (c) 2026 Discord Inc. All rights reserved.
+Description: 'Discord is the easiest way to talk over voice, video, and text.
+
+  Talk, chat, hang out, and stay close with your friends and communities.'
+InstallModes:
+- interactive
+- silent
+InstallationMetadata:
+  DefaultInstallLocation: '%LocalAppData%\Discord'
+InstallerType: exe
+Installers:
+- Architecture: x64
+  InstallerSha256: 0D03D3B67A2C41335F65BE94A0F7814AF28E1C5D5DAC3F1D525A7F28A63DF856
+  InstallerUrl: https://stable.dl2.discordapp.net/distro/app/stable/win/x64/1.0.9270/DiscordSetup.exe
+License: Proprietary
+LicenseUrl: https://discord.com/terms
+Localization:
+- Description: "O Discord \xE9 a forma mais f\xE1cil de falar por voz, v\xEDdeo e
+    texto.\nFale, converse, saia e mantenha-se pr\xF3ximo dos seus amigos e comunidades."
+  License: Privativo
+  PackageLocale: pt-BR
+  ShortDescription: Seu Lugar para Papear e Ficar De Boa
+  Tags:
+  - conversa
+  - "conversa\xE7\xE3o-por-voz"
+  - conversar
+  - jogos
+  - voz
+- Description: "Discord \u662F\u6700\u7B80\u5355\u6613\u7528\u7684\u901A\u8BAF\u5DE5\u5177\uFF0C\u517C\u5177\u8BED\u97F3\u3001\u89C6\u9891\u4EE5\u53CA\u6587\u5B57\u4FE1\u606F\u529F\u80FD\u3002\n\u60A8\u53EF\u4EE5\u804A\u804A\u5929\uFF0C\u62C9\u62C9\u5BB6\u5E38\uFF0C\u4E00\u8D77\u73A9\u800D\uFF0C\u4E0E\u597D\u53CB\u548C\u793E\u533A\u4FDD\u6301\u7D27\u5BC6\u8054\u7CFB\u3002"
+  License: "\u4E13\u6709\u8F6F\u4EF6"
+  PackageLocale: zh-CN
+  ShortDescription: "\u73A9\u800D\u804A\u5929\u7684\u5730\u65B9"
+  Tags:
+  - "\u5F00\u9ED1"
+  - "\u6E38\u620F"
+  - "\u804A\u5929"
+  - "\u8BED\u97F3"
+  - "\u8BED\u97F3\u804A\u5929"
+ManifestType: merged
+ManifestVersion: 1.28.0
+Moniker: discord
+PackageIdentifier: Discord.Discord
+PackageLocale: en-US
+PackageName: Discord
+PackageUrl: https://discord.com/download
+PackageVersion: 1.0.9270
+PrivacyUrl: https://discord.com/privacy
+ProductCode: Discord
+Protocols:
+- discord
+Publisher: Discord Inc.
+PublisherSupportUrl: https://support.discord.com/
+PublisherUrl: https://discord.com/
+PurchaseUrl: https://discord.com/nitro
+ReleaseDate: 2026-11-23
+RequireExplicitUpgrade: true
+Scope: user
+ShortDescription: Your Place to Talk and Hang Out
+Tags:
+- chat
+- community
+- gaming
+- hang-out
+- talk
+- video
+- voice
+- voice-chat
+- xpdc2rh70k22mn
+UpgradeBehavior: install
