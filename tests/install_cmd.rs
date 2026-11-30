@@ -132,7 +132,6 @@ enum Kind {
 
 struct Pkg {
     id: &'static str,
-    prefix: &'static str,
     version: &'static str,
     kind: Kind,
     /// Corpo servido para o instalador.
@@ -141,26 +140,29 @@ struct Pkg {
     declared: Option<[u8; 32]>,
     /// Número esperado de requisições ao instalador.
     expect_downloads: Option<u64>,
+    /// Manifest declara `Dependencies.PackageDependencies`.
+    deps: bool,
 }
 
 fn sqlite(kind_body: Vec<u8>) -> Pkg {
     Pkg {
         id: "SQLite.SQLite",
-        prefix: "05050505",
+       
         version: "3.45.0",
         kind: Kind::Portable,
         body: kind_body,
         declared: None,
         expect_downloads: None,
+        deps: false,
     }
 }
 
 fn go() -> Pkg {
-    Pkg { id: "GoLang.Go", prefix: "04040404", version: "1.22.0", kind: Kind::Elevated, body: b"go-installer".to_vec(), declared: None, expect_downloads: None }
+    Pkg { id: "GoLang.Go", version: "1.22.0", kind: Kind::Elevated, body: b"go-installer".to_vec(), declared: None, expect_downloads: None, deps: false }
 }
 
 fn lint() -> Pkg {
-    Pkg { id: "Foo.GolangCILint", prefix: "07070707", version: "1.0.0", kind: Kind::Elevated, body: b"lint-installer".to_vec(), declared: None, expect_downloads: None }
+    Pkg { id: "Foo.GolangCILint", version: "1.0.0", kind: Kind::Elevated, body: b"lint-installer".to_vec(), declared: None, expect_downloads: None, deps: false }
 }
 
 async fn mount(e: &Env, p: &Pkg) {
@@ -181,6 +183,14 @@ async fn mount(e: &Env, p: &Pkg) {
              Installers:\n- Architecture: neutral\n  InstallerUrl: {url}\n  InstallerSha256: {sha}\n",
             id = p.id, v = p.version, sha = hex::encode(sha)
         ),
+    };
+    let manifest = if p.deps {
+        manifest + "Dependencies:
+  PackageDependencies:
+  - PackageIdentifier: Microsoft.VCRedist.2015+.x64
+"
+    } else {
+        manifest
     };
     let rel = format!("manifests/{}/{}.yaml", p.id, p.version);
     let version_data = format!(
@@ -278,7 +288,7 @@ async fn already_managed_is_skipped() {
     let code = install(&e.paths, &e.src, args(&["SQLite.SQLite"]), &NeverChooser, &ui, &sys).await.unwrap();
     assert_eq!(code, 0);
     let t = ui.text();
-    assert!(t.contains("já gerenciado pelo Ulpio — use `ulpio update`"), "{t}");
+    assert!(t.contains("já gerenciado pelo Ulpio") && !t.contains("ulpio update"), "{t}");
     assert!(t.contains("1 pulados"), "{t}");
 }
 
@@ -368,4 +378,39 @@ async fn elevation_denied_fails_only_elevated_job() {
     let toml = std::fs::read_to_string(e.paths.packages_file()).unwrap();
     assert!(toml.contains("SQLite.SQLite") && !toml.contains("GoLang.Go"), "{toml}");
     assert!(sys.exec.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn save_failure_still_prints_summary_and_exits_1() {
+    let e = env().await;
+    mount(&e, &sqlite(portable_zip())).await;
+    // `packages.toml.tmp` como diretório faz a gravação atômica falhar.
+    std::fs::create_dir_all(e.paths.root.join("packages.toml.tmp")).unwrap();
+    let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
+    let code = install(&e.paths, &e.src, args(&["SQLite.SQLite"]), &NeverChooser, &ui, &sys).await.unwrap();
+    assert_eq!(code, 1);
+    let t = ui.text();
+    assert!(t.contains("Pronto: 1 instalados, 1 falhas"), "{t}");
+    assert!(t.contains("packages.toml"), "{t}");
+}
+
+#[tokio::test]
+async fn path_update_is_announced() {
+    let e = env().await;
+    mount(&e, &sqlite(portable_zip())).await;
+    let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
+    install(&e.paths, &e.src, args(&["SQLite.SQLite"]), &NeverChooser, &ui, &sys).await.unwrap();
+    assert!(ui.text().contains("PATH atualizado: abra um novo terminal para usar os comandos instalados."), "{}", ui.text());
+}
+
+#[tokio::test]
+async fn declared_package_dependencies_produce_a_warning() {
+    let e = env().await;
+    let mut p = sqlite(portable_zip());
+    p.deps = true;
+    mount(&e, &p).await;
+    let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
+    let code = install(&e.paths, &e.src, args(&["SQLite.SQLite"]), &NeverChooser, &ui, &sys).await.unwrap();
+    assert_eq!(code, 0);
+    assert!(ui.text().contains("SQLite.SQLite declara dependências que o Ulpio ainda não instala automaticamente"), "{}", ui.text());
 }
