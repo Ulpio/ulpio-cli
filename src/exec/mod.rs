@@ -106,10 +106,11 @@ fn run_installer_logged(
         return InstallOutcome::Failed { code: None, reason: "instalador encerrado sem código de saída".into() };
     };
     let code = raw as u32 as i64;
-    if !success_codes.contains(&code) && code != 0 {
+    let reboot = matches!(code, 3010 | 1641);
+    if !reboot && !success_codes.contains(&code) && code != 0 {
         return InstallOutcome::Failed { code: Some(code), reason: format!("instalador retornou código {code}") };
     }
-    if matches!(code, 3010 | 1641) && success_codes.contains(&code) {
+    if reboot {
         InstallOutcome::SuccessRebootRequired
     } else {
         InstallOutcome::Success

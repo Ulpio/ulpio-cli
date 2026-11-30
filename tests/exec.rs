@@ -102,3 +102,9 @@ fn path_with_dir_logic() {
     assert_eq!(path_with_dir("", r"C:\x").as_deref(), Some(r"C:\x"));
     assert_eq!(path_with_dir(r"C:\a;C:\ULPIO\Bin\", r"c:\ulpio\bin"), None);
 }
+
+#[test]
+fn reboot_codes_succeed_even_if_not_listed() {
+    assert_eq!(run_installer(Path::new(CMD), "/c exit 3010", &[0]), InstallOutcome::SuccessRebootRequired);
+    assert_eq!(run_installer(Path::new(CMD), "/c exit 1641", &[0]), InstallOutcome::SuccessRebootRequired);
+}
