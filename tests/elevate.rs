@@ -1,8 +1,9 @@
 //! Protocolo do helper elevado sem UAC: o laço de requisições (`serve_requests`) roda no
 //! mesmo processo contra um `ElevatedExecutor`, por um named pipe real e por um duplex.
-//! A checagem de processo pai fica fora (só existe em `run_elevated_helper`).
+//! A checagem de processo pai fica fora (só existe em `run_elevated_helper`); a linha de
+//! comando do helper (`--root` com aspas) é conferida com `CommandLineToArgvW`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,7 +11,10 @@ use async_trait::async_trait;
 use sha2::{Digest, Sha256};
 use tokio::net::windows::named_pipe::{ClientOptions, ServerOptions};
 
-use ulpio::elevate::{serve_requests, ElevatedExecutor, Executor, LocalExecutor};
+use ulpio::elevate::{
+    helper_params, quote_arg, run_elevated_helper, serve_requests, ElevatedExecutor, ElevationError, Executor,
+    LocalExecutor,
+};
 use ulpio::exec::InstallOutcome;
 use ulpio::paths::Paths;
 use ulpio::select::{InstallJob, JobAction, PortableFile};
@@ -124,4 +128,59 @@ async fn local_executor_rejects_file_changed_after_download() {
     j.sha256 = Sha256::digest(b"conteudo original").into();
     assert_eq!(exec.execute(j, file, true).await, InstallOutcome::Success);
     assert!(paths.bin_dir().join("tool.exe").is_file());
+}
+
+/// Divide uma linha de comando como o processo filho fará (`CommandLineToArgvW`).
+fn split_cmdline(line: &str) -> Vec<String> {
+    use windows::Win32::UI::Shell::CommandLineToArgvW;
+    use windows::core::PCWSTR;
+    let wide: Vec<u16> = line.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut n = 0i32;
+    let argv = unsafe { CommandLineToArgvW(PCWSTR(wide.as_ptr()), &mut n) };
+    assert!(!argv.is_null());
+    // O bloco devolvido vaza de propósito (teste).
+    (0..n as usize).map(|i| unsafe { (*argv.add(i)).to_string().unwrap() }).collect()
+}
+
+#[test]
+fn quote_arg_follows_argv_rules() {
+    assert_eq!(quote_arg(r"C:\Program Files\ulpio"), r#""C:\Program Files\ulpio""#);
+    assert_eq!(quote_arg(r"C:\a b\"), r#""C:\a b\\""#);
+    assert_eq!(quote_arg(r#"a"b"#), r#""a\"b""#);
+    assert_eq!(quote_arg(r#"a\"b"#), r#""a\\\"b""#);
+    for s in [r"C:\Program Files\ulpio", r"C:\a b\", r"C:\x\\", r#"a"b"#, r#"a\"b"#, "", "sem espaço"] {
+        assert_eq!(split_cmdline(&format!("x.exe {}", quote_arg(s))), vec!["x.exe".to_string(), s.to_string()]);
+    }
+}
+
+#[test]
+fn helper_params_round_trip_root_with_spaces() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("dados do ulpio");
+    std::fs::create_dir_all(&root).unwrap();
+    let name = r"\\.\pipe\ulpio-1234";
+    let params = helper_params(name, &root).unwrap();
+    assert_eq!(
+        split_cmdline(&format!("ulpio.exe {params}")),
+        vec!["ulpio.exe", "__elevated", "--pipe", name, "--root", root.to_str().unwrap()]
+    );
+}
+
+#[test]
+fn helper_params_rejects_bad_root() {
+    assert!(matches!(helper_params(r"\\.\pipe\ulpio-x", Path::new(r"relativo\raiz")), Err(ElevationError::Failed(_))));
+    assert!(matches!(
+        helper_params(r"\\.\pipe\ulpio-x", Path::new(r"C:\nao\existe\ulpio-raiz")),
+        Err(ElevationError::Failed(_))
+    ));
+}
+
+#[tokio::test]
+async fn helper_refuses_invalid_root_before_touching_pipe() {
+    // O pipe não existe: se a raiz fosse aceita, o erro seria de conexão, não de raiz.
+    let pipe = format!(r"\\.\pipe\ulpio-{}", uuid::Uuid::new_v4());
+    let err = run_elevated_helper(&pipe, PathBuf::from(r"relativo\raiz")).await.unwrap_err();
+    assert!(err.to_string().contains("raiz de dados"), "{err:#}");
+    let err = run_elevated_helper(&pipe, PathBuf::from(r"C:\nao\existe\ulpio-raiz")).await.unwrap_err();
+    assert!(err.to_string().contains("raiz de dados"), "{err:#}");
 }
