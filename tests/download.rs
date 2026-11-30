@@ -1,0 +1,214 @@
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use sha2::{Digest, Sha256};
+use tempfile::tempdir;
+use ulpio::download::{DownloadEvent, DownloadFailure, DownloadOptions, spawn_downloads};
+use ulpio::paths::Paths;
+use ulpio::select::{InstallJob, JobAction};
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
+
+fn sha(b: &[u8]) -> [u8; 32] {
+    Sha256::digest(b).into()
+}
+
+fn job(id: &str, url: String, body: &[u8]) -> InstallJob {
+    InstallJob {
+        package_id: id.to_string(),
+        version: "1.0".to_string(),
+        url,
+        sha256: sha(body),
+        file_ext: "exe".to_string(),
+        action: JobAction::Run { via_msiexec: false, raw_args: String::new() },
+        elevated: false,
+        msi_lane: false,
+        success_codes: vec![0],
+        auto_pin: false,
+    }
+}
+
+fn opts(concurrency: usize, ignore: &[&str]) -> DownloadOptions {
+    DownloadOptions {
+        concurrency,
+        ignore_hash: ignore.iter().map(|s| s.to_string()).collect::<HashSet<_>>(),
+    }
+}
+
+async fn collect(mut rx: tokio::sync::mpsc::Receiver<DownloadEvent>) -> Vec<DownloadEvent> {
+    let mut v = vec![];
+    while let Some(e) = rx.recv().await {
+        v.push(e);
+    }
+    v
+}
+
+fn terminal(events: &[DownloadEvent]) -> Vec<&DownloadEvent> {
+    events.iter().filter(|e| !matches!(e, DownloadEvent::Progress { .. })).collect()
+}
+
+fn final_path(paths: &Paths, id: &str) -> std::path::PathBuf {
+    paths.download_cache().join(id).join("1.0").join("installer.exe")
+}
+
+#[tokio::test]
+async fn hash_mismatch_never_leaves_file() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET")).and(path("/a.exe"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"evil".to_vec()))
+        .mount(&server).await;
+    let dir = tempdir().unwrap();
+    let paths = Paths::with_root(dir.path().to_path_buf());
+    let j = job("Acme.App", format!("{}/a.exe", server.uri()), b"good");
+    let events = collect(spawn_downloads(reqwest::Client::new(), &paths, vec![j], opts(2, &[]))).await;
+    let t = terminal(&events);
+    assert_eq!(t.len(), 1);
+    match t[0] {
+        DownloadEvent::Failed { reason: DownloadFailure::HashMismatch { expected, actual }, .. } => {
+            assert_eq!(expected, &hex::encode(sha(b"good")));
+            assert_eq!(actual, &hex::encode(sha(b"evil")));
+        }
+        other => panic!("inesperado: {other:?}"),
+    }
+    let fp = final_path(&paths, "Acme.App");
+    assert!(!fp.exists());
+    assert!(!fp.with_extension("exe.part").exists());
+}
+
+#[tokio::test]
+async fn ignore_hash_keeps_file_and_flags_it() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET")).and(path("/a.exe"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"other".to_vec()))
+        .mount(&server).await;
+    let dir = tempdir().unwrap();
+    let paths = Paths::with_root(dir.path().to_path_buf());
+    let j = job("Acme.App", format!("{}/a.exe", server.uri()), b"good");
+    let events = collect(spawn_downloads(reqwest::Client::new(), &paths, vec![j], opts(2, &["acme.app"]))).await;
+    let t = terminal(&events);
+    assert_eq!(t.len(), 1);
+    match t[0] {
+        DownloadEvent::Done { path, hash_ignored, .. } => {
+            assert!(*hash_ignored);
+            assert_eq!(std::fs::read(path).unwrap(), b"other");
+            assert_eq!(path, &final_path(&paths, "Acme.App"));
+        }
+        other => panic!("inesperado: {other:?}"),
+    }
+    assert!(!final_path(&paths, "Acme.App").with_extension("exe.part").exists());
+}
+
+#[tokio::test]
+async fn cached_valid_file_skips_network() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET")).respond_with(ResponseTemplate::new(200)).expect(0).mount(&server).await;
+    let dir = tempdir().unwrap();
+    let paths = Paths::with_root(dir.path().to_path_buf());
+    let fp = final_path(&paths, "Acme.App");
+    std::fs::create_dir_all(fp.parent().unwrap()).unwrap();
+    std::fs::write(&fp, b"good").unwrap();
+    let j = job("Acme.App", format!("{}/a.exe", server.uri()), b"good");
+    let events = collect(spawn_downloads(reqwest::Client::new(), &paths, vec![j], opts(2, &[]))).await;
+    let t = terminal(&events);
+    assert_eq!(t.len(), 1);
+    assert!(matches!(t[0], DownloadEvent::Done { hash_ignored: false, .. }));
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn corrupted_cache_is_redownloaded() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET")).and(path("/a.exe"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"good".to_vec()))
+        .expect(1).mount(&server).await;
+    let dir = tempdir().unwrap();
+    let paths = Paths::with_root(dir.path().to_path_buf());
+    let fp = final_path(&paths, "Acme.App");
+    std::fs::create_dir_all(fp.parent().unwrap()).unwrap();
+    std::fs::write(&fp, b"corrupt").unwrap();
+    std::fs::write(fp.with_extension("exe.part"), b"stale").unwrap();
+    let j = job("Acme.App", format!("{}/a.exe", server.uri()), b"good");
+    let events = collect(spawn_downloads(reqwest::Client::new(), &paths, vec![j], opts(2, &[]))).await;
+    assert!(matches!(terminal(&events)[0], DownloadEvent::Done { hash_ignored: false, .. }));
+    assert_eq!(std::fs::read(&fp).unwrap(), b"good");
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn corrupted_cache_with_ignore_is_redownloaded_then_accepted() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET")).and(path("/a.exe"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"fresh".to_vec()))
+        .expect(1).mount(&server).await;
+    let dir = tempdir().unwrap();
+    let paths = Paths::with_root(dir.path().to_path_buf());
+    let fp = final_path(&paths, "Acme.App");
+    std::fs::create_dir_all(fp.parent().unwrap()).unwrap();
+    std::fs::write(&fp, b"corrupt").unwrap();
+    let j = job("Acme.App", format!("{}/a.exe", server.uri()), b"good");
+    let events = collect(spawn_downloads(reqwest::Client::new(), &paths, vec![j], opts(2, &["acme.app"]))).await;
+    assert!(matches!(terminal(&events)[0], DownloadEvent::Done { hash_ignored: true, .. }));
+    assert_eq!(std::fs::read(&fp).unwrap(), b"fresh");
+    server.verify().await;
+}
+
+struct Tracking {
+    cur: Arc<AtomicUsize>,
+    max: Arc<AtomicUsize>,
+    body: Vec<u8>,
+}
+
+impl Respond for Tracking {
+    fn respond(&self, _r: &Request) -> ResponseTemplate {
+        let n = self.cur.fetch_add(1, Ordering::SeqCst) + 1;
+        self.max.fetch_max(n, Ordering::SeqCst);
+        // O decremento ocorre em outra tarefa após o atraso, antes da resposta final.
+        let cur = self.cur.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            cur.fetch_sub(1, Ordering::SeqCst);
+        });
+        ResponseTemplate::new(200).set_body_bytes(self.body.clone()).set_delay(Duration::from_millis(400))
+    }
+}
+
+#[tokio::test]
+async fn concurrency_is_capped() {
+    let server = MockServer::start().await;
+    let (cur, max) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    Mock::given(method("GET"))
+        .respond_with(Tracking { cur: cur.clone(), max: max.clone(), body: b"data".to_vec() })
+        .mount(&server).await;
+    let dir = tempdir().unwrap();
+    let paths = Paths::with_root(dir.path().to_path_buf());
+    let jobs: Vec<_> = (0..5)
+        .map(|i| job(&format!("Acme.P{i}"), format!("{}/f{i}.exe", server.uri()), b"data"))
+        .collect();
+    let events = collect(spawn_downloads(reqwest::Client::new(), &paths, jobs, opts(2, &[]))).await;
+    let t = terminal(&events);
+    assert_eq!(t.len(), 5);
+    assert!(t.iter().all(|e| matches!(e, DownloadEvent::Done { .. })));
+    assert_eq!(max.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn retries_once_then_fails() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET")).and(path("/a.exe"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(2).mount(&server).await;
+    let dir = tempdir().unwrap();
+    let paths = Paths::with_root(dir.path().to_path_buf());
+    let j = job("Acme.App", format!("{}/a.exe", server.uri()), b"good");
+    let events = collect(spawn_downloads(reqwest::Client::new(), &paths, vec![j], opts(2, &[]))).await;
+    let t = terminal(&events);
+    assert_eq!(t.len(), 1);
+    match t[0] {
+        DownloadEvent::Failed { reason: DownloadFailure::Network(m), .. } => assert!(m.contains("500"), "{m}"),
+        other => panic!("inesperado: {other:?}"),
+    }
+    server.verify().await;
+    assert!(!final_path(&paths, "Acme.App").exists());
+}
