@@ -32,13 +32,14 @@ pub fn build_index_db(dir: &Path) -> PathBuf {
          INSERT INTO metadata VALUES('majorVersion','2'),('minorVersion','0');",
     )
     .unwrap();
-    let pkgs: [(&str, &str, Option<&str>, &str); 6] = [
+    let pkgs: [(&str, &str, Option<&str>, &str); 7] = [
         ("Discord.Discord", "Discord", Some("discord"), "1.0.9"),
         ("Anthropic.ClaudeCode", "Claude Code", Some("claudecode"), "2.0.0"),
         ("Anthropic.Claude", "Claude", Some("claude"), "1.5.0"),
         ("GoLang.Go", "Go", Some("go"), "1.22.0"),
         ("SQLite.SQLite", "SQLite", None, "3.45.0"),
         ("DBBrowserForSQLite.DBBrowserForSQLite", "DB Browser for SQLite", None, "3.12.2"),
+        ("Foo.GolangCILint", "Golang CI Lint", Some("golangci-lint"), "1.0.0"),
     ];
     for (i, (id, name, mon, ver)) in pkgs.iter().enumerate() {
         let n = (i + 1) as u8;

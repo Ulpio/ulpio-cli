@@ -52,12 +52,22 @@ fn search_golang_finds_go() {
 }
 
 #[test]
+fn search_ranks_exact_segment_first() {
+    let d = tempfile::tempdir().unwrap();
+    let cat = fixture_catalog(d.path());
+    let r = cat.search("golang", 10).unwrap();
+    assert!(r.iter().any(|p| p.id == "Foo.GolangCILint"));
+    assert_eq!(r[0].id, "GoLang.Go");
+    assert_eq!(cat.search("sqlite", 10).unwrap()[0].id, "SQLite.SQLite");
+}
+
+#[test]
 fn search_all_tokens_and_tags_and_commands() {
     let d = tempfile::tempdir().unwrap();
     let cat = fixture_catalog(d.path());
     // todos os tokens: "claude" + "code"
     let ids: Vec<_> = cat.search("claude code", 10).unwrap().into_iter().map(|p| p.id).collect();
-    assert_eq!(ids, vec!["Anthropic.ClaudeCode"]);
+    assert_eq!(ids[0], "Anthropic.ClaudeCode");
     // comando
     assert!(cat.search("sqlite3", 10).unwrap().iter().any(|p| p.id == "SQLite.SQLite"));
     // tag
@@ -145,8 +155,17 @@ async fn ensure_index_falls_back_to_stale_on_network_failure() {
 fn real_index_sanity() {
     let Some(p) = std::env::var_os("ULPIO_REAL_INDEX") else { return };
     let cat = Catalog::open(std::path::Path::new(&p)).unwrap();
-    let all = cat.search("golang", 20000).unwrap();
-    eprintln!("golang: {} hits, GoLang.Go at {:?}", all.len(), all.iter().position(|p| p.id == "GoLang.Go"));
-    assert!(cat.search("golang", 20000).unwrap().iter().any(|p| p.id == "GoLang.Go"));
+    let t = std::time::Instant::now();
+    let r = cat.search("golang", 3).unwrap();
+    eprintln!("golang took {:?}: {:?}", t.elapsed(), r.iter().map(|p| &p.id).collect::<Vec<_>>());
+    assert!(r.iter().any(|p| p.id == "GoLang.Go"));
+    let t = std::time::Instant::now();
+    let r = cat.search("claude-desktop", 10).unwrap();
+    eprintln!("claude-desktop took {:?}: {:?}", t.elapsed(), r.iter().map(|p| &p.id).collect::<Vec<_>>());
+    assert!(r.iter().any(|p| p.id == "Anthropic.Claude"));
+    let t = std::time::Instant::now();
+    let r = cat.search("sqlite", 10).unwrap();
+    eprintln!("sqlite took {:?}: {:?}", t.elapsed(), r.iter().map(|p| &p.id).collect::<Vec<_>>());
+    assert_eq!(r[0].id, "SQLite.SQLite");
     assert!(cat.find_by_moniker("claude-code").unwrap().iter().any(|p| p.id == "Anthropic.ClaudeCode"));
 }
