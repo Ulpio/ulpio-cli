@@ -77,9 +77,33 @@ impl Paths {
     }
 }
 
+/// Valida um segmento de caminho vindo do catálogo (id, versão, extensão) antes de usá-lo em `join`.
+pub fn safe_segment(s: &str) -> Result<&str> {
+    let bad = s.is_empty()
+        || s == "."
+        || s == ".."
+        || s.ends_with('.')
+        || s.ends_with(' ')
+        || s.chars().any(|c| matches!(c, '/' | '\\' | ':') || c.is_control());
+    if bad {
+        anyhow::bail!("Valor inválido para uso em caminho: {s:?}");
+    }
+    Ok(s)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn safe_segment_accepts_and_rejects() {
+        for ok in ["Discord.Discord", "1.0.9270", "exe"] {
+            assert_eq!(safe_segment(ok).unwrap(), ok);
+        }
+        for bad in ["..", ".", "a/b", "a\\b", "C:", "", "x.", "x ", "a\nb"] {
+            assert!(safe_segment(bad).is_err(), "{bad:?}");
+        }
+    }
 
     #[test]
     fn ulpio_home_overrides_root() {
