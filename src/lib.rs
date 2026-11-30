@@ -7,3 +7,4 @@ pub mod autopin;
 pub mod resolve;
 pub mod select;
 pub mod download;
+pub mod exec;
