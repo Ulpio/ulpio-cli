@@ -26,15 +26,7 @@ pub fn ensure_user_path_contains(dir: &Path) -> Result<bool> {
     let key = RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey_with_flags("Environment", KEY_READ | KEY_WRITE)
         .context("abrindo HKCU\\Environment")?;
-    let (existing, vtype) = match key.get_raw_value("Path") {
-        Ok(v) => {
-            let s = String::from_utf16_lossy(
-                &v.bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>(),
-            );
-            (s.trim_end_matches('\0').to_string(), v.vtype)
-        }
-        Err(_) => (String::new(), REG_EXPAND_SZ),
-    };
+    let (existing, vtype) = existing_path(key.get_raw_value("Path"))?;
     let Some(new) = path_with_dir(&existing, &dir.to_string_lossy()) else {
         return Ok(false);
     };
@@ -63,5 +55,35 @@ fn broadcast_environment_change() {
             5000,
             None,
         );
+    }
+}
+
+/// Interpreta a leitura do valor `Path`: só "não encontrado" vale como PATH vazio;
+/// qualquer outro erro aborta para nunca sobrescrever o PATH do usuário.
+fn existing_path(r: std::io::Result<RegValue<'static>>) -> Result<(String, winreg::enums::RegType)> {
+    match r {
+        Ok(v) => {
+            let s = String::from_utf16_lossy(
+                &v.bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>(),
+            );
+            Ok((s.trim_end_matches('\0').to_string(), v.vtype))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((String::new(), REG_EXPAND_SZ)),
+        Err(e) => Err(e).context("lendo PATH do usuário"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn not_found_is_empty_other_errors_abort() {
+        let (s, t) = existing_path(Err(Error::from(ErrorKind::NotFound))).unwrap();
+        assert!(s.is_empty() && t == REG_EXPAND_SZ);
+        assert!(existing_path(Err(Error::from(ErrorKind::PermissionDenied))).is_err());
+        let v = RegValue { bytes: "abc".encode_utf16().chain(std::iter::once(0)).flat_map(|u| u.to_le_bytes()).collect::<Vec<u8>>().into(), vtype: REG_SZ };
+        assert_eq!(existing_path(Ok(v)).unwrap().0, "abc");
     }
 }
