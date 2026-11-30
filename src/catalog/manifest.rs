@@ -202,6 +202,27 @@ fn stringish<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     }
 }
 
+fn stringish_opt<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(match Option::<serde_yaml::Value>::deserialize(d)? {
+        Some(serde_yaml::Value::String(s)) => Some(s),
+        Some(serde_yaml::Value::Number(n)) => Some(n.to_string()),
+        _ => None,
+    })
+}
+
+impl Arch {
+    fn parse(s: &str) -> Option<Arch> {
+        Some(match s.to_ascii_lowercase().as_str() {
+            "x86" => Arch::X86,
+            "x64" => Arch::X64,
+            "arm" => Arch::Arm,
+            "arm64" => Arch::Arm64,
+            "neutral" => Arch::Neutral,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct InstallerSwitches {
@@ -220,8 +241,8 @@ pub struct NestedFile {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct Installer {
-    #[serde(default, deserialize_with = "lenient")]
-    pub architecture: Option<Arch>,
+    #[serde(default, deserialize_with = "stringish_opt")]
+    pub architecture: Option<String>,
     pub installer_type: Option<InstallerType>,
     pub nested_installer_type: Option<InstallerType>,
     pub nested_installer_files: Option<Vec<NestedFile>>,
@@ -279,25 +300,48 @@ pub struct EffectiveInstaller {
 
 impl Manifest {
     /// Resolve cada item de `Installers` com fallback para a raiz (switches campo a campo).
-    /// Itens sem arquitetura reconhecida, sem URL ou com `InstallerSha256` inválido são ignorados
-    /// (não há como baixá-los/verificá-los com segurança); itens sem `InstallerType` em lugar
-    /// algum também.
+    /// Itens inutilizáveis (arquitetura desconhecida, sem URL, `InstallerSha256` inválido, sem
+    /// `InstallerType`) são omitidos aqui; `skipped_installers` explica cada omissão.
     pub fn effective_installers(&self) -> Vec<EffectiveInstaller> {
-        self.installers.iter().filter_map(|i| self.resolve(i)).collect()
+        self.resolve_all().into_iter().filter_map(Result::ok).collect()
     }
 
-    fn resolve(&self, i: &Installer) -> Option<EffectiveInstaller> {
-        let arch = i.architecture?;
-        let installer_type = i.installer_type.clone().or_else(|| self.installer_type.clone())?;
-        let url = i.installer_url.clone()?;
-        let sha256 = parse_sha(i.installer_sha256.as_deref()?).ok()?;
+    /// Um motivo (pt-BR) por instalador omitido de `effective_installers`; `#n` é a posição (1-based).
+    pub fn skipped_installers(&self) -> Vec<String> {
+        self.resolve_all().into_iter().filter_map(Result::err).collect()
+    }
+
+    fn resolve_all(&self) -> Vec<Result<EffectiveInstaller, String>> {
+        self.installers
+            .iter()
+            .enumerate()
+            .map(|(n, i)| self.resolve(i).map_err(|r| format!("instalador #{}: {r}", n + 1)))
+            .collect()
+    }
+
+    fn resolve(&self, i: &Installer) -> Result<EffectiveInstaller, String> {
+        let arch = match i.architecture.as_deref() {
+            None => return Err("sem Architecture".into()),
+            Some(a) => Arch::parse(a).ok_or_else(|| format!("arquitetura desconhecida '{a}'"))?,
+        };
+        let installer_type = i
+            .installer_type
+            .clone()
+            .or_else(|| self.installer_type.clone())
+            .ok_or("sem InstallerType")?;
+        let url = i.installer_url.clone().ok_or("sem InstallerUrl")?;
+        let sha256 = i
+            .installer_sha256
+            .as_deref()
+            .and_then(|s| parse_sha(s).ok())
+            .ok_or("InstallerSha256 inválido")?;
         let sw = |f: fn(&InstallerSwitches) -> &Option<String>| {
             i.installer_switches
                 .as_ref()
                 .and_then(|s| f(s).clone())
                 .or_else(|| self.installer_switches.as_ref().and_then(|s| f(s).clone()))
         };
-        Some(EffectiveInstaller {
+        Ok(EffectiveInstaller {
             arch,
             installer_type,
             nested_type: i.nested_installer_type.clone().or_else(|| self.nested_installer_type.clone()),
