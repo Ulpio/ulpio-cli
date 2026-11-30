@@ -1,0 +1,324 @@
+//! Manifests do winget: busca (`versionData` → `rP`), verificação de SHA256, cache e parse.
+
+use std::path::{Component, Path};
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Deserializer};
+use sha2::{Digest, Sha256};
+
+use super::CatalogSource;
+use super::index::CatalogPackage;
+use super::mszip;
+use crate::paths::Paths;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionEntry {
+    pub version: String,
+    pub rel_path: String,
+    pub sha256: [u8; 32],
+}
+
+#[derive(Deserialize)]
+struct VersionData {
+    #[serde(rename = "vD", default)]
+    entries: Vec<RawEntry>,
+}
+
+#[derive(Deserialize)]
+struct RawEntry {
+    #[serde(deserialize_with = "stringish")]
+    v: String,
+    #[serde(rename = "rP")]
+    rp: String,
+    #[serde(rename = "s256H")]
+    s256h: String,
+}
+
+/// Baixa e decodifica o `versionData` (sem cache; é pequeno) e devolve a entrada de `pkg.latest_version`.
+pub async fn fetch_version_entry(
+    client: &reqwest::Client,
+    _paths: &Paths,
+    src: &CatalogSource,
+    pkg: &CatalogPackage,
+) -> Result<VersionEntry> {
+    let url = pkg.version_data_url(&src.base_url);
+    let bytes = get_bytes(client, &url).await?;
+    let yaml = mszip::decompress(&bytes).with_context(|| format!("decodificando {url}"))?;
+    let vd: VersionData = serde_yaml::from_slice(&yaml).context("versionData inválido")?;
+    let e = vd
+        .entries
+        .into_iter()
+        .find(|e| e.v == pkg.latest_version)
+        .with_context(|| format!("versão {} de {} ausente no versionData", pkg.latest_version, pkg.id))?;
+    Ok(VersionEntry { version: e.v, rel_path: e.rp, sha256: parse_sha(&e.s256h).context("s256H inválido")? })
+}
+
+/// Baixa o manifest (`{base}/{rel_path}`), confere o SHA256 e guarda em `manifest_cache()/{rel_path}`.
+/// Um arquivo em cache com SHA256 correto é reusado sem rede; com SHA divergente é ignorado.
+/// Em divergência de hash nada é gravado no cache.
+pub async fn fetch_manifest(
+    client: &reqwest::Client,
+    paths: &Paths,
+    src: &CatalogSource,
+    e: &VersionEntry,
+) -> Result<Manifest> {
+    check_rel_path(&e.rel_path)?;
+    let cached = paths.manifest_cache().join(&e.rel_path);
+    if let Ok(bytes) = std::fs::read(&cached) {
+        if Sha256::digest(&bytes).as_slice() == e.sha256 {
+            return parse_bytes(&bytes);
+        }
+    }
+    let url = format!("{}/{}", src.base_url.trim_end_matches('/'), e.rel_path);
+    let bytes = get_bytes(client, &url).await?;
+    let got = Sha256::digest(&bytes);
+    if got.as_slice() != e.sha256 {
+        bail!("SHA256 do manifest diverge: esperado {}, obtido {}", hex::encode(e.sha256), hex::encode(got));
+    }
+    let m = parse_bytes(&bytes)?;
+    if let Some(dir) = cached.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = cached.with_extension("tmp");
+    std::fs::write(&tmp, &bytes)?;
+    std::fs::rename(&tmp, &cached)?;
+    Ok(m)
+}
+
+async fn get_bytes(client: &reqwest::Client, url: &str) -> Result<Vec<u8>> {
+    let r = client.get(url).send().await.with_context(|| format!("GET {url}"))?;
+    let r = r.error_for_status().with_context(|| format!("GET {url}"))?;
+    Ok(r.bytes().await?.to_vec())
+}
+
+/// `rP` vem da rede: só aceita caminhos relativos sem `..`, para não escapar do cache.
+fn check_rel_path(p: &str) -> Result<()> {
+    let ok = !p.is_empty() && Path::new(p).components().all(|c| matches!(c, Component::Normal(_)));
+    if !ok || p.contains('\\') || p.contains(':') {
+        bail!("caminho de manifest inválido: {p}");
+    }
+    Ok(())
+}
+
+fn parse_sha(s: &str) -> Result<[u8; 32]> {
+    let v = hex::decode(s.trim()).context("hex inválido")?;
+    v.try_into().map_err(|_| anyhow::anyhow!("SHA256 deve ter 32 bytes"))
+}
+
+fn parse_bytes(b: &[u8]) -> Result<Manifest> {
+    parse_manifest(std::str::from_utf8(b).context("manifest não é UTF-8")?)
+}
+
+pub fn parse_manifest(yaml: &str) -> Result<Manifest> {
+    serde_yaml::from_str(yaml).context("manifest inválido")
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tipos
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstallerType {
+    Msi,
+    Wix,
+    Burn,
+    Inno,
+    Nullsoft,
+    Exe,
+    Msix,
+    Appx,
+    Zip,
+    Portable,
+    Pwa,
+    Font,
+    /// Tipo não reconhecido; a seleção o trata como não suportado.
+    Unknown(String),
+}
+
+impl<'de> Deserialize<'de> for InstallerType {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        Ok(match s.to_ascii_lowercase().as_str() {
+            "msi" => Self::Msi,
+            "wix" => Self::Wix,
+            "burn" => Self::Burn,
+            "inno" => Self::Inno,
+            "nullsoft" => Self::Nullsoft,
+            "exe" => Self::Exe,
+            "msix" => Self::Msix,
+            "appx" => Self::Appx,
+            "zip" => Self::Zip,
+            "portable" => Self::Portable,
+            "pwa" => Self::Pwa,
+            "font" => Self::Font,
+            _ => Self::Unknown(s),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Arch {
+    X86,
+    X64,
+    Arm,
+    Arm64,
+    Neutral,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Scope {
+    User,
+    Machine,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Elevation {
+    ElevationRequired,
+    ElevationProhibited,
+    ElevatesSelf,
+}
+
+/// Valor desconhecido/ inválido vira `None` em vez de derrubar o parse do manifest inteiro.
+fn lenient<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let v = Option::<serde_yaml::Value>::deserialize(d)?;
+    Ok(v.and_then(|v| serde_yaml::from_value(v).ok()))
+}
+
+/// Aceita escalares YAML (`1.0` sem aspas vira número) e os devolve como texto.
+fn stringish<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    use serde::de::Error;
+    match serde_yaml::Value::deserialize(d)? {
+        serde_yaml::Value::String(s) => Ok(s),
+        serde_yaml::Value::Number(n) => Ok(n.to_string()),
+        serde_yaml::Value::Bool(b) => Ok(b.to_string()),
+        other => Err(D::Error::custom(format!("esperava escalar, veio {other:?}"))),
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct InstallerSwitches {
+    pub silent: Option<String>,
+    pub silent_with_progress: Option<String>,
+    pub custom: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct NestedFile {
+    pub relative_file_path: String,
+    pub portable_command_alias: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct Installer {
+    #[serde(default, deserialize_with = "lenient")]
+    pub architecture: Option<Arch>,
+    pub installer_type: Option<InstallerType>,
+    pub nested_installer_type: Option<InstallerType>,
+    pub nested_installer_files: Option<Vec<NestedFile>>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub scope: Option<Scope>,
+    pub installer_switches: Option<InstallerSwitches>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub elevation_requirement: Option<Elevation>,
+    pub require_explicit_upgrade: Option<bool>,
+    pub installer_success_codes: Option<Vec<i64>>,
+    pub product_code: Option<String>,
+    pub commands: Option<Vec<String>>,
+    pub installer_url: Option<String>,
+    pub installer_sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct Manifest {
+    pub package_identifier: String,
+    #[serde(deserialize_with = "stringish")]
+    pub package_version: String,
+    pub installer_type: Option<InstallerType>,
+    pub nested_installer_type: Option<InstallerType>,
+    pub nested_installer_files: Option<Vec<NestedFile>>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub scope: Option<Scope>,
+    pub installer_switches: Option<InstallerSwitches>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub elevation_requirement: Option<Elevation>,
+    pub require_explicit_upgrade: Option<bool>,
+    pub installer_success_codes: Option<Vec<i64>>,
+    pub product_code: Option<String>,
+    pub commands: Option<Vec<String>>,
+    #[serde(default)]
+    pub installers: Vec<Installer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectiveInstaller {
+    pub arch: Arch,
+    pub installer_type: InstallerType,
+    pub nested_type: Option<InstallerType>,
+    pub nested_files: Vec<NestedFile>,
+    pub scope: Option<Scope>,
+    pub url: String,
+    pub sha256: [u8; 32],
+    pub silent: Option<String>,
+    pub custom: Option<String>,
+    pub elevation: Option<Elevation>,
+    pub success_codes: Vec<i64>,
+    pub commands: Vec<String>,
+    pub require_explicit_upgrade: bool,
+}
+
+impl Manifest {
+    /// Resolve cada item de `Installers` com fallback para a raiz (switches campo a campo).
+    /// Itens sem arquitetura reconhecida, sem URL ou com `InstallerSha256` inválido são ignorados
+    /// (não há como baixá-los/verificá-los com segurança); itens sem `InstallerType` em lugar
+    /// algum também.
+    pub fn effective_installers(&self) -> Vec<EffectiveInstaller> {
+        self.installers.iter().filter_map(|i| self.resolve(i)).collect()
+    }
+
+    fn resolve(&self, i: &Installer) -> Option<EffectiveInstaller> {
+        let arch = i.architecture?;
+        let installer_type = i.installer_type.clone().or_else(|| self.installer_type.clone())?;
+        let url = i.installer_url.clone()?;
+        let sha256 = parse_sha(i.installer_sha256.as_deref()?).ok()?;
+        let sw = |f: fn(&InstallerSwitches) -> &Option<String>| {
+            i.installer_switches
+                .as_ref()
+                .and_then(|s| f(s).clone())
+                .or_else(|| self.installer_switches.as_ref().and_then(|s| f(s).clone()))
+        };
+        Some(EffectiveInstaller {
+            arch,
+            installer_type,
+            nested_type: i.nested_installer_type.clone().or_else(|| self.nested_installer_type.clone()),
+            nested_files: i
+                .nested_installer_files
+                .clone()
+                .or_else(|| self.nested_installer_files.clone())
+                .unwrap_or_default(),
+            scope: i.scope.or(self.scope),
+            url,
+            sha256,
+            silent: sw(|s| &s.silent),
+            custom: sw(|s| &s.custom),
+            elevation: i.elevation_requirement.or(self.elevation_requirement),
+            success_codes: i
+                .installer_success_codes
+                .clone()
+                .or_else(|| self.installer_success_codes.clone())
+                .unwrap_or_default(),
+            commands: i.commands.clone().or_else(|| self.commands.clone()).unwrap_or_default(),
+            require_explicit_upgrade: i.require_explicit_upgrade.or(self.require_explicit_upgrade).unwrap_or(false),
+        })
+    }
+}

@@ -1,4 +1,5 @@
 pub mod index;
+pub mod manifest;
 pub mod mszip;
 
 /// URL base padrão do cache CDN do winget.
