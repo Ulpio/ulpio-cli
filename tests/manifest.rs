@@ -241,3 +241,62 @@ async fn rel_path_traversal_is_rejected() {
     let e = VersionEntry { version: "1".into(), rel_path: "../../evil".into(), sha256: [0; 32] };
     assert!(fetch_manifest(&client(), &paths, &src, &e).await.is_err());
 }
+
+#[test]
+fn skipped_installers_explains_each_drop() {
+    let y = r#"
+PackageIdentifier: A.B
+PackageVersion: 1
+InstallerType: exe
+Installers:
+- Architecture: x64
+  InstallerUrl: https://e.com/a.exe
+  InstallerSha256: 0D03D3B67A2C41335F65BE94A0F7814AF28E1C5D5DAC3F1D525A7F28A63DF856
+- Architecture: riscv64
+  InstallerUrl: https://e.com/b.exe
+  InstallerSha256: 0D03D3B67A2C41335F65BE94A0F7814AF28E1C5D5DAC3F1D525A7F28A63DF856
+- Architecture: x86
+  InstallerUrl: https://e.com/c.exe
+  InstallerSha256: nothex
+- Architecture: arm64
+  InstallerSha256: 0D03D3B67A2C41335F65BE94A0F7814AF28E1C5D5DAC3F1D525A7F28A63DF856
+"#;
+    let m = parse_manifest(y).unwrap();
+    assert_eq!(m.effective_installers().len(), 1);
+    assert_eq!(
+        m.skipped_installers(),
+        vec![
+            "instalador #2: arquitetura desconhecida 'riscv64'".to_string(),
+            "instalador #3: InstallerSha256 inválido".to_string(),
+            "instalador #4: sem InstallerUrl".to_string(),
+        ]
+    );
+    let n = parse_manifest(&y.replace("InstallerType: exe\n", "")).unwrap();
+    assert!(n.skipped_installers().contains(&"instalador #1: sem InstallerType".to_string()));
+}
+
+#[tokio::test]
+async fn corrupt_cache_is_refetched_and_replaced() {
+    use sha2::{Digest, Sha256};
+    let srv = MockServer::start().await;
+    let yaml = include_bytes!("fixtures/manifests/discord.yaml");
+    Mock::given(method("GET"))
+        .and(path("/manifests/d/Discord/Discord/1.0.9270/6469"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(&yaml[..]))
+        .expect(1)
+        .mount(&srv)
+        .await;
+    let src = CatalogSource { base_url: srv.uri() };
+    let d = tempfile::tempdir().unwrap();
+    let paths = Paths::with_root(d.path().to_path_buf());
+    let e = VersionEntry {
+        version: "1.0.9270".into(),
+        rel_path: "manifests/d/Discord/Discord/1.0.9270/6469".into(),
+        sha256: Sha256::digest(&yaml[..]).into(),
+    };
+    let f = paths.manifest_cache().join(&e.rel_path);
+    std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+    std::fs::write(&f, b"garbage").unwrap();
+    fetch_manifest(&client(), &paths, &src, &e).await.unwrap();
+    assert_eq!(Sha256::digest(std::fs::read(&f).unwrap()).as_slice(), e.sha256);
+}
