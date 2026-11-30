@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Semaphore, mpsc};
 
-use crate::paths::Paths;
+use crate::paths::{Paths, safe_segment};
 use crate::select::InstallJob;
 
 const CHANNEL_CAPACITY: usize = 256;
@@ -37,6 +37,8 @@ impl Default for DownloadOptions {
 pub enum DownloadFailure {
     Network(String),
     HashMismatch { expected: String, actual: String },
+    /// Id, versão ou extensão do catálogo não pode virar segmento de caminho.
+    InvalidPath(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,9 +66,17 @@ pub fn spawn_downloads(
         tokio::spawn(async move {
             let id = job.package_id.clone();
             let ignored = ignore.contains(&id.to_lowercase());
-            let result = match sem.acquire_owned().await {
-                Ok(_permit) => run_job(&client, &cache, &job, ignored, &tx).await,
-                Err(e) => Err(DownloadFailure::Network(format!("Falha interna: {e}"))),
+            let tx2 = tx.clone();
+            // Supervisão: um pânico na tarefa interna ainda gera o evento terminal.
+            let inner = tokio::spawn(async move {
+                match sem.acquire_owned().await {
+                    Ok(_permit) => run_job(&client, &cache, &job, ignored, &tx2).await,
+                    Err(e) => Err(DownloadFailure::Network(format!("Falha interna: {e}"))),
+                }
+            });
+            let result = match inner.await {
+                Ok(r) => r,
+                Err(e) => Err(DownloadFailure::Network(format!("Falha interna na tarefa de download: {e}"))),
             };
             let ev = match result {
                 Ok((path, hash_ignored)) => DownloadEvent::Done { package_id: id, path, hash_ignored },
@@ -89,8 +99,12 @@ async fn run_job(
     ignored: bool,
     tx: &mpsc::Sender<DownloadEvent>,
 ) -> Result<(PathBuf, bool), DownloadFailure> {
-    let dir = cache.join(&job.package_id).join(&job.version);
-    let final_path = dir.join(format!("installer.{}", job.file_ext));
+    let inv = |e: anyhow::Error| DownloadFailure::InvalidPath(e.to_string());
+    let id = safe_segment(&job.package_id).map_err(inv)?;
+    let version = safe_segment(&job.version).map_err(inv)?;
+    let ext = safe_segment(&job.file_ext).map_err(inv)?;
+    let dir = cache.join(id).join(version);
+    let final_path = dir.join(format!("installer.{ext}"));
     let mut part_name: OsString = final_path.clone().into_os_string();
     part_name.push(".part");
     let part_path = PathBuf::from(part_name);

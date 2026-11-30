@@ -212,3 +212,23 @@ async fn retries_once_then_fails() {
     server.verify().await;
     assert!(!final_path(&paths, "Acme.App").exists());
 }
+
+#[tokio::test]
+async fn invalid_path_segments_are_rejected() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("root");
+    let paths = Paths::with_root(root.clone());
+    let mut j = job("../evil", "http://127.0.0.1:1/a.exe".into(), b"x");
+    let mut j2 = job("Acme.App", "http://127.0.0.1:1/a.exe".into(), b"x");
+    j2.file_ext = "exe/../../x".into();
+    j.version = "1.0".into();
+    let events = collect(spawn_downloads(reqwest::Client::new(), &paths, vec![j, j2], opts(2, &[]))).await;
+    let t = terminal(&events);
+    assert_eq!(t.len(), 2);
+    assert!(t.iter().all(|e| matches!(e, DownloadEvent::Failed { reason: DownloadFailure::InvalidPath(_), .. })));
+    // Nada criado fora do cache (nem o diretório "evil" ao lado da raiz).
+    assert!(!root.join("evil").exists());
+    assert!(!dir.path().join("evil").exists());
+    let entries: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+    assert!(entries.len() <= 1);
+}
