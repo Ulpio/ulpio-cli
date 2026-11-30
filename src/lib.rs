@@ -2,3 +2,5 @@
 
 pub mod paths;
 pub mod catalog;
+pub mod state;
+pub mod autopin;
