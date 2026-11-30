@@ -141,7 +141,7 @@ fn installer_with_invalid_sha_or_arch_is_skipped() {
 
 fn discord_pkg() -> CatalogPackage {
     let mut hash = [0u8; 32];
-    hash[..4].copy_from_slice(&[0xa4, 0x5c, 0x99, 0xea]);
+    hash.copy_from_slice(&hex::decode("a45c99ea8ccee69cb43c38907519a8bc16c2e9959cd9e9bffae9920b2a9123cd").unwrap());
     CatalogPackage {
         id: "Discord.Discord".into(),
         name: "Discord".into(),
@@ -299,4 +299,39 @@ async fn corrupt_cache_is_refetched_and_replaced() {
     std::fs::write(&f, b"garbage").unwrap();
     fetch_manifest(&client(), &paths, &src, &e).await.unwrap();
     assert_eq!(Sha256::digest(std::fs::read(&f).unwrap()).as_slice(), e.sha256);
+}
+
+#[test]
+fn numeric_looking_versions_keep_original_text() {
+    for v in ["2.50", "1.10", "25.00", "1e3"] {
+        let m = parse_manifest(&format!("PackageIdentifier: A.B\nPackageVersion: {v}\n")).unwrap();
+        assert_eq!(m.package_version, v);
+    }
+}
+
+#[test]
+fn architecture_scalar_text_is_preserved() {
+    let m = parse_manifest(
+        "PackageIdentifier: A.B\nPackageVersion: 1\nInstallers:\n- Architecture: x64\n  InstallerUrl: https://x/a.exe\n",
+    )
+    .unwrap();
+    assert_eq!(m.installers[0].architecture.as_deref(), Some("x64"));
+}
+
+#[tokio::test]
+async fn version_data_with_wrong_hash_is_rejected() {
+    let srv = MockServer::start().await;
+    let mut altered = include_bytes!("fixtures/discord.versionData.mszyml").to_vec();
+    let n = altered.len();
+    altered[n - 1] ^= 0xff;
+    Mock::given(method("GET"))
+        .and(path("/packages/Discord.Discord/a45c99ea/versionData.mszyml"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(altered))
+        .mount(&srv)
+        .await;
+    let src = CatalogSource { base_url: srv.uri() };
+    let d = tempfile::tempdir().unwrap();
+    let paths = Paths::with_root(d.path().to_path_buf());
+    let err = fetch_version_entry(&client(), &paths, &src, &discord_pkg()).await.unwrap_err();
+    assert!(format!("{err:#}").contains("SHA256 do versionData diverge"), "{err:#}");
 }
