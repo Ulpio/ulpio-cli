@@ -146,8 +146,30 @@ fn strip_ext(name: &str) -> String {
     }
 }
 
+/// `args` já contém `flag` (comparação sem caixa; `CHAVE=valor` casa pela chave).
+fn has_flag(args: &str, flag: &str) -> bool {
+    let key = flag.split_once('=').map(|(k, _)| format!("{k}="));
+    args.split_whitespace().any(|t| match &key {
+        Some(k) => t.len() >= k.len() && t[..k.len()].eq_ignore_ascii_case(k),
+        None => t.eq_ignore_ascii_case(flag),
+    })
+}
+
 pub fn build_job(m: &Manifest, inst: &EffectiveInstaller) -> Result<InstallJob, SelectError> {
+    build_job_for_scope(m, inst, None)
+}
+
+/// Como [`build_job`], forçando o escopo efetivo (o da instalação existente, no `update`).
+/// `None` usa o `Scope` do instalador. Escopo `User` pede a instalação por usuário (Inno
+/// `/CURRENTUSER`, MSI `ALLUSERS=2 MSIINSTALLPERUSER=1`) e só eleva se o manifest exigir.
+pub fn build_job_for_scope(
+    m: &Manifest,
+    inst: &EffectiveInstaller,
+    scope: Option<Scope>,
+) -> Result<InstallJob, SelectError> {
     let t = &inst.installer_type;
+    let forced = scope;
+    let scope = forced.or(inst.scope);
     let is_zip = *t == InstallerType::Zip;
     let is_portable = *t == InstallerType::Portable;
     if !is_supported(inst) {
@@ -183,13 +205,19 @@ pub fn build_job(m: &Manifest, inst: &EffectiveInstaller) -> Result<InstallJob, 
                 None => return Err(SelectError::NoSilentSwitch),
             },
         };
-        let scope_flag = match (t, inst.scope) {
-            (InstallerType::Inno, Some(Scope::User)) => "/CURRENTUSER",
-            (InstallerType::Inno, Some(Scope::Machine)) => "/ALLUSERS",
-            _ => "",
+        let scope_flags: &[&str] = match (t, scope) {
+            (InstallerType::Inno, Some(Scope::User)) => &["/CURRENTUSER"],
+            (InstallerType::Inno, Some(Scope::Machine)) => &["/ALLUSERS"],
+            (InstallerType::Msi | InstallerType::Wix, Some(Scope::User)) if forced == Some(Scope::User) => {
+                &["ALLUSERS=2", "MSIINSTALLPERUSER=1"]
+            }
+            _ => &[],
         };
         let custom = inst.custom.clone().unwrap_or_default();
-        let raw_args = [silent.as_str(), scope_flag, custom.as_str()]
+        let given = format!("{silent} {custom}");
+        let scope_flag =
+            scope_flags.iter().filter(|f| !has_flag(&given, f)).copied().collect::<Vec<_>>().join(" ");
+        let raw_args = [silent.as_str(), scope_flag.as_str(), custom.as_str()]
             .iter()
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
@@ -198,7 +226,7 @@ pub fn build_job(m: &Manifest, inst: &EffectiveInstaller) -> Result<InstallJob, 
         JobAction::Run { via_msiexec, raw_args }
     };
 
-    let clearly_user = inst.scope == Some(Scope::User) || is_portable || is_zip;
+    let clearly_user = scope == Some(Scope::User) || is_portable || is_zip;
     // `elevationProhibited` nunca vai ao helper elevado, mesmo sem Scope.
     let elevated = inst.elevation != Some(Elevation::ElevationProhibited)
         && !(clearly_user && !matches!(inst.elevation, Some(Elevation::ElevationRequired | Elevation::ElevatesSelf)));
