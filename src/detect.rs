@@ -105,6 +105,7 @@ pub fn legacy_portable(paths: &Paths, id: &str) -> Option<Detected> {
         display_icon: None,
         scope: Scope::User,
         ulpio_id: Some(id.to_string()),
+        msi: false,
     };
     Some(Detected { id: id.to_string(), version: None, entry })
 }

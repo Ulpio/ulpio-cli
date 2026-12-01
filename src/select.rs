@@ -15,6 +15,8 @@ pub enum SelectError {
     NoInstaller { arch: String, reasons: Vec<String> },
     #[error("nenhum instalador para o escopo {0}")]
     NoInstallerForScope(String),
+    #[error("sem instalador compatível com a instalação atual ({0})")]
+    NoInstallerForTech(String),
 }
 
 fn fmt_reasons(r: &[String]) -> String {
@@ -92,24 +94,65 @@ fn scope_rank(s: Option<Scope>) -> u8 {
     }
 }
 
+/// Tecnologia da instalação existente. Como no winget, o update a mantém: uma instalação MSI
+/// só aceita MSI/WiX (Burn registra outra entrada, a do bundle) e uma não-MSI não aceita
+/// MSI/WiX; do contrário o app fica duplicado em Apps & Features.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tech {
+    Msi,
+    NonMsi,
+}
+
+impl Tech {
+    pub fn of_msi(msi: bool) -> Tech {
+        if msi { Tech::Msi } else { Tech::NonMsi }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Tech::Msi => "msi",
+            Tech::NonMsi => "exe",
+        }
+    }
+    fn accepts(self, i: &EffectiveInstaller) -> bool {
+        matches!(i.installer_type, InstallerType::Msi | InstallerType::Wix) == (self == Tech::Msi)
+    }
+}
+
 /// Com `want`, descarta instaladores de escopo oposto e prefere o escopo pedido ao não declarado.
 pub fn select_installer(m: &Manifest, host: Arch, want: Option<Scope>) -> Result<EffectiveInstaller, SelectError> {
+    select_installer_for(m, host, want, None)
+}
+
+/// Como [`select_installer`]; com `tech`, descarta também os instaladores de outra tecnologia
+/// (a da instalação existente, no `update`).
+pub fn select_installer_for(
+    m: &Manifest,
+    host: Arch,
+    want: Option<Scope>,
+    tech: Option<Tech>,
+) -> Result<EffectiveInstaller, SelectError> {
     let all = m.effective_installers();
     let rank = |s: Option<Scope>| match want {
         Some(w) => u8::from(s != Some(w)),
         None => scope_rank(s),
     };
     let order = arch_order(host);
-    let fits = |i: &&EffectiveInstaller| want.is_none_or(|w| i.scope.is_none_or(|s| s == w));
+    let in_arch = |i: &&EffectiveInstaller| order.contains(&i.arch);
+    let in_scope = |i: &&EffectiveInstaller| want.is_none_or(|w| i.scope.is_none_or(|s| s == w));
+    let in_tech = |i: &&EffectiveInstaller| tech.is_none_or(|t| t.accepts(i));
     let best = all
         .iter()
-        .filter(fits)
+        .filter(in_scope)
+        .filter(in_tech)
         .filter_map(|i| order.iter().position(|a| *a == i.arch).map(|r| (i, r)))
         .min_by_key(|(i, r)| (!is_supported(i), *r, rank(i.scope)));
     match best {
         Some((i, _)) if is_supported(i) => Ok(i.clone()),
         Some((i, _)) => Err(SelectError::Unsupported(type_name(&i.installer_type))),
-        None if want.is_some() && all.iter().any(|i| order.contains(&i.arch)) => {
+        None if tech.is_some() && all.iter().filter(in_arch).any(|i| in_scope(&i)) => {
+            Err(SelectError::NoInstallerForTech(tech.map_or("", Tech::label).into()))
+        }
+        None if want.is_some() && all.iter().any(|i| in_arch(&i)) => {
             Err(SelectError::NoInstallerForScope(match want {
                 Some(Scope::Machine) => "machine",
                 _ => "user",

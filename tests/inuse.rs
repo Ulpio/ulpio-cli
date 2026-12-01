@@ -14,6 +14,7 @@ fn entry(location: Option<&str>, icon: Option<&str>) -> ArpEntry {
         display_icon: icon.map(PathBuf::from),
         scope: Scope::User,
         ulpio_id: None,
+        msi: false,
     }
 }
 

@@ -23,6 +23,8 @@ pub struct ArpEntry {
     pub scope: Scope,
     /// Id do pacote, quando a entrada foi gravada pelo Ulpio (apps portáteis).
     pub ulpio_id: Option<String>,
+    /// Instalação do Windows Installer (valor `WindowsInstaller` = 1): o update só usa MSI/WiX.
+    pub msi: bool,
 }
 
 fn str_value(k: &RegKey, name: &str) -> Option<String> {
@@ -67,6 +69,7 @@ pub fn read_entries(base: &RegKey, scope: Scope) -> Vec<ArpEntry> {
             display_icon: str_value(&k, "DisplayIcon").map(|s| parse_icon(&s)),
             scope,
             ulpio_id: str_value(&k, "UlpioPackageId"),
+            msi: k.get_value::<u32, _>("WindowsInstaller").ok() == Some(1),
         });
     }
     out

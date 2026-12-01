@@ -164,3 +164,39 @@ fn scoped_job(m: &ulpio::catalog::manifest::Manifest, s: Scope) -> InstallJob {
     let j = scoped_job(&unscoped("inno", "ElevationRequirement: elevationRequired\n"), Scope::User);
     assert!(j.elevated);
 }
+
+fn msi_and_nullsoft() -> ulpio::catalog::manifest::Manifest {
+    synth(&[("x64", "msi", "machine", ""), ("x64", "nullsoft", "machine", "")])
+}
+#[test] fn msi_installation_keeps_msi_installer() {
+    let m = msi_and_nullsoft();
+    let i = select_installer_for(&m, Arch::X64, Some(Scope::Machine), Some(Tech::Msi)).unwrap();
+    assert_eq!(i.installer_type, InstallerType::Msi);
+}
+#[test] fn non_msi_installation_keeps_non_msi_installer() {
+    let m = msi_and_nullsoft();
+    let i = select_installer_for(&m, Arch::X64, Some(Scope::Machine), Some(Tech::NonMsi)).unwrap();
+    assert_eq!(i.installer_type, InstallerType::Nullsoft);
+}
+#[test] fn msi_installation_rejects_burn_bundle() {
+    let m = synth(&[("x64", "burn", "machine", "")]);
+    let e = select_installer_for(&m, Arch::X64, Some(Scope::Machine), Some(Tech::Msi)).unwrap_err();
+    assert!(matches!(&e, SelectError::NoInstallerForTech(t) if t == "msi"), "{e:?}");
+}
+#[test] fn tech_constraint_falls_back_across_arch() {
+    let m = synth(&[("x64", "nullsoft", "machine", ""), ("x86", "msi", "machine", "")]);
+    let i = select_installer_for(&m, Arch::X64, Some(Scope::Machine), Some(Tech::Msi)).unwrap();
+    assert_eq!((i.arch, i.installer_type), (Arch::X86, InstallerType::Msi));
+}
+#[test] fn msi_only_manifest_cannot_update_exe_install() {
+    let m = synth(&[("x64", "msi", "machine", ""), ("x64", "wix", "machine", "")]);
+    let e = select_installer_for(&m, Arch::X64, Some(Scope::Machine), Some(Tech::NonMsi)).unwrap_err();
+    assert!(matches!(&e, SelectError::NoInstallerForTech(t) if t == "exe"), "{e:?}");
+    assert_eq!(e.to_string(), "sem instalador compatível com a instalação atual (exe)");
+}
+#[test] fn no_tech_constraint_keeps_install_behavior() {
+    let m = msi_and_nullsoft();
+    let a = select_installer_for(&m, Arch::X64, None, None).unwrap();
+    let b = select_installer(&m, Arch::X64, None).unwrap();
+    assert_eq!(a.installer_type, b.installer_type);
+}
