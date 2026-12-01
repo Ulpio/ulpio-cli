@@ -294,3 +294,32 @@ async fn first_run_question_not_asked_without_terminal() {
     assert_eq!(ui.prompts.load(Ordering::SeqCst), 0);
     assert!(!Config::load(&e.paths.config_file()).unwrap().first_run_asked);
 }
+
+#[tokio::test]
+async fn named_unmanaged_self_updating_is_updated() {
+    let e = env().await;
+    let claude = Pkg { id: "Anthropic.Claude", version: "1.5.0", kind: Kind::Elevated, body: b"claude".to_vec(), declared: None, expect_downloads: None, deps: false, extra: "" };
+    mount(&e, &claude).await;
+    let entry = entry("{claude}", "Claude", Some("1.0.0"), Some("Anthropic"), Scope::Machine);
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![entry]));
+    let code = update(&e.paths, &e.src, args(&["Anthropic.Claude"]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("  Anthropic.Claude  1.0.0 → 1.5.0 [admin]") && !t.contains("se atualiza sozinho"), "{t}");
+    assert_eq!(*sys.exec.calls.lock().unwrap(), vec!["Anthropic.Claude".to_string()]);
+}
+
+#[tokio::test]
+async fn named_unmanaged_require_explicit_upgrade_is_updated() {
+    let e = env().await;
+    let mut p = go();
+    p.extra = "RequireExplicitUpgrade: true\n";
+    mount(&e, &p).await;
+    set_scope(&e, UpdateScope::All);
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![go_entry("1.21.0", Scope::Machine)]));
+    let code = update(&e.paths, &e.src, args(&["GoLang.Go"]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("  GoLang.Go  1.21.0 → 1.22.0 [admin]") && !t.contains("se atualiza sozinho"), "{t}");
+    assert_eq!(*sys.exec.calls.lock().unwrap(), vec!["GoLang.Go".to_string()]);
+}
