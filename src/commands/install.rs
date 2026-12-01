@@ -47,6 +47,8 @@ pub trait SystemOps: Send + Sync {
     fn register_portable(&self, rec: &PortableArp) -> Result<()>;
     /// `true` se o processo já roda elevado (aí nenhum helper/UAC é necessário).
     fn is_elevated(&self) -> bool;
+    /// Caminhos dos executáveis dos processos em execução (os que não puderem ser abertos ficam de fora).
+    fn running_executables(&self) -> Vec<PathBuf>;
     /// Executor que instala no próprio processo.
     fn local_executor(&self, paths: &Paths) -> Arc<dyn Executor>;
     async fn start_elevated(&self, root: &Path) -> Result<Arc<dyn Executor>, ElevationError>;
@@ -69,6 +71,10 @@ impl SystemOps for RealSystem {
 
     fn is_elevated(&self) -> bool {
         crate::elevate::process_is_elevated()
+    }
+
+    fn running_executables(&self) -> Vec<PathBuf> {
+        crate::inuse::running_executables()
     }
 
     fn local_executor(&self, paths: &Paths) -> Arc<dyn Executor> {

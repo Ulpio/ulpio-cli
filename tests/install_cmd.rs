@@ -112,6 +112,7 @@ struct FakeSys {
     start_calls: AtomicUsize,
     path_calls: Mutex<Vec<PathBuf>>,
     arp_calls: Mutex<Vec<PortableArp>>,
+    running: Vec<PathBuf>,
 }
 
 impl FakeSys {
@@ -127,6 +128,7 @@ impl FakeSys {
             start_calls: AtomicUsize::new(0),
             path_calls: Mutex::new(Vec::new()),
             arp_calls: Mutex::new(Vec::new()),
+            running: Vec::new(),
         }
     }
 }
@@ -143,6 +145,9 @@ impl SystemOps for FakeSys {
     }
     fn is_elevated(&self) -> bool {
         self.elevated
+    }
+    fn running_executables(&self) -> Vec<PathBuf> {
+        self.running.clone()
     }
     fn local_executor(&self, paths: &Paths) -> Arc<dyn Executor> {
         Arc::new(FakeLocal { real: LocalExecutor::new(paths.clone()), runs: self.local_runs.clone() })
