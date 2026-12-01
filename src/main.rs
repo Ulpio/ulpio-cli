@@ -32,6 +32,10 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
             rt.block_on(ulpio::elevate::run_elevated_helper(&pipe, root))?;
             Ok(0)
         }
+        Some(Command::Config { key, value }) => {
+            let paths = Paths::from_env()?;
+            ulpio::commands::config::run_config(&paths, key, value, &RealUi::new())
+        }
         Some(Command::Install(args)) => {
             let paths = Paths::from_env()?;
             let src = CatalogSource::from_env();

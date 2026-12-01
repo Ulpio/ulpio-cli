@@ -3,6 +3,7 @@
 pub mod paths;
 pub mod catalog;
 pub mod state;
+pub mod config;
 pub mod version;
 pub mod autopin;
 pub mod resolve;
