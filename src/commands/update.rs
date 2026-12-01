@@ -60,6 +60,8 @@ struct Outdated {
     entry: ArpEntry,
     installed: String,
     managed: bool,
+    /// Citado no comando: as checagens "se atualiza sozinho" valem só para a atualização em massa.
+    named: bool,
 }
 
 /// O update não mexe no `packages.toml`: não adota pacotes nem altera pins.
@@ -128,7 +130,7 @@ pub async fn update(
                 continue;
             }
         };
-        if !o.managed && inst.require_explicit_upgrade {
+        if !o.managed && !o.named && inst.require_explicit_upgrade {
             skipped.push(format!("{id}: se atualiza sozinho"));
             continue;
         }
@@ -281,7 +283,7 @@ fn cheap_checks(
         if compare(&installed, latest) != Ordering::Less {
             continue;
         }
-        out.push(Outdated { input: t.input, pkg, entry: d.entry, installed, managed: t.managed });
+        out.push(Outdated { input: t.input, pkg, entry: d.entry, installed, managed: t.managed, named: t.named });
     }
     Ok(out)
 }
