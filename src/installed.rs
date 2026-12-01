@@ -95,6 +95,9 @@ const LEGAL_SUFFIXES: &[&str] = &[
     "inc", "corporation", "corp", "llc", "ltd", "limited", "gmbh", "co", "company", "sa", "srl",
 ];
 
+/// Grupos de escopo: `Visual Studio Code (User)` deve casar com `visualstudiocode`.
+const SCOPE_GROUPS: &[&str] = &["user", "machine", "all users", "per-user", "per user"];
+
 fn is_arch(tok: &str) -> bool {
     ARCH_TOKENS.contains(&tok)
 }
@@ -118,7 +121,7 @@ fn is_version(tok: &str) -> bool {
         && rest.chars().all(|c| c.is_ascii_digit() || c == '.')
 }
 
-/// Remove os grupos `( ... )` que contêm só arquitetura/locale.
+/// Remove os grupos `( ... )` que contêm só arquitetura/locale ou só o escopo (`(User)`).
 fn strip_noise_groups(s: &str) -> String {
     let mut out = String::new();
     let mut rest = s;
@@ -131,7 +134,8 @@ fn strip_noise_groups(s: &str) -> String {
         };
         let inner = &after[..close];
         let toks: Vec<&str> = inner.split_whitespace().collect();
-        let noise = !toks.is_empty() && toks.iter().all(|t| is_arch(t) || is_locale(t));
+        let noise = (!toks.is_empty() && toks.iter().all(|t| is_arch(t) || is_locale(t)))
+            || SCOPE_GROUPS.contains(&toks.join(" ").as_str());
         if !noise {
             out.push_str(&rest[open..open + 1 + close + 1]);
         }
