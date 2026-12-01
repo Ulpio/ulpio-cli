@@ -1,0 +1,75 @@
+//! Testes de `ulpio list` e `ulpio info`: versões reais lidas do registro (FakeSys).
+
+mod common;
+#[path = "common/fake.rs"]
+mod fake;
+
+use fake::{FakeSys, Kind, MemUi, Pkg, env, go, mount, portable_zip, sqlite};
+use ulpio::catalog::manifest::Scope;
+use ulpio::commands::info::info;
+use ulpio::commands::list::list;
+use ulpio::installed::ArpEntry;
+use ulpio::resolve::NeverChooser;
+use ulpio::state::{ManagedPackage, PackageDb};
+
+fn entry(key: &str, name: &str, ver: Option<&str>, publisher: Option<&str>, scope: Scope) -> ArpEntry {
+    ArpEntry {
+        key_name: key.into(),
+        display_name: name.into(),
+        display_version: ver.map(Into::into),
+        publisher: publisher.map(Into::into),
+        install_location: None,
+        display_icon: None,
+        scope,
+        ulpio_id: None,
+    }
+}
+
+fn manage(e: &fake::Env, ids: &[(&str, bool)]) {
+    let mut db = PackageDb::default();
+    for (id, pinned) in ids {
+        db.upsert(ManagedPackage { id: id.to_string(), source: "winget".into(), alias: None, pinned: *pinned, auto_pinned: false });
+    }
+    db.save(&e.paths.packages_file()).unwrap();
+}
+
+#[tokio::test]
+async fn list_shows_real_versions_and_pins() {
+    let e = env().await;
+    mount(&e, &sqlite(portable_zip())).await;
+    let discord = Pkg { id: "Discord.Discord", version: "1.0.9", kind: Kind::Elevated, body: b"d".to_vec(), declared: None, expect_downloads: Some(0), deps: false, extra: "" };
+    mount(&e, &discord).await;
+    manage(&e, &[("SQLite.SQLite", false), ("Discord.Discord", true)]);
+    let mut sys = FakeSys::new(false);
+    sys.installed = vec![ArpEntry { ulpio_id: Some("SQLite.SQLite".into()), ..entry("Ulpio.SQLite.SQLite", "SQLite", Some("3.40.0"), None, Scope::User) }];
+    let ui = MemUi::default();
+    let code = list(&e.paths, &e.src, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("SQLite.SQLite  3.40.0  → 3.45.0"), "{t}");
+    assert!(t.contains("Discord.Discord  não encontrado  fixado"), "{t}");
+}
+
+#[tokio::test]
+async fn list_empty() {
+    let e = env().await;
+    mount(&e, &sqlite(portable_zip())).await;
+    let ui = MemUi::default();
+    list(&e.paths, &e.src, &ui, &FakeSys::new(false)).await.unwrap();
+    assert!(ui.text().contains("Nenhum pacote gerenciado pelo Ulpio."), "{}", ui.text());
+}
+
+#[tokio::test]
+async fn info_unmanaged_installed() {
+    let e = env().await;
+    mount(&e, &go()).await;
+    let mut sys = FakeSys::new(false);
+    sys.installed = vec![entry("{9FEBB373-7C3F-4693-A296-BEBB83EDF4A4}", "Go Programming Language", Some("1.22.0"), Some("https://go.dev"), Scope::Machine)];
+    let ui = MemUi::default();
+    let code = info(&e.paths, &e.src, "GoLang.Go", &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("Gerenciado: não"), "{t}");
+    assert!(t.contains("Versão instalada: 1.22.0"), "{t}");
+    assert!(t.contains("Fixado: não"), "{t}");
+}

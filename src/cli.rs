@@ -30,6 +30,13 @@ pub enum Command {
         #[arg(required = true)]
         pkgs: Vec<String>,
     },
+    /// Lista os pacotes gerenciados com a versão instalada
+    List,
+    /// Mostra detalhes de um pacote
+    Info {
+        /// ID, moniker, nome ou alias
+        pkg: String,
+    },
     /// Mostra ou altera configurações (ex.: `ulpio config update-scope all`)
     Config {
         /// Chave (ex.: update-scope)
