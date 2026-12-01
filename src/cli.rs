@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 
 use crate::commands::install::InstallArgs;
+use crate::commands::update::UpdateArgs;
 
 #[derive(Debug, Parser)]
 #[command(name = "ulpio", version, about = "Gerenciador de pacotes para Windows baseado no catálogo do winget")]
@@ -17,6 +18,8 @@ pub struct Cli {
 pub enum Command {
     /// Instala um ou mais pacotes
     Install(InstallArgs),
+    /// Atualiza os pacotes desatualizados (todos, ou os citados)
+    Update(UpdateArgs),
     /// Mostra ou altera configurações (ex.: `ulpio config update-scope all`)
     Config {
         /// Chave (ex.: update-scope)

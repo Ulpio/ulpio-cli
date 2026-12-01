@@ -25,6 +25,12 @@ impl Ui for MemUi {
     fn confirm(&self, _: &str) -> bool {
         true
     }
+    fn confirm_default_no(&self, _: &str) -> bool {
+        false
+    }
+    fn interactive(&self) -> bool {
+        false
+    }
     fn begin_installs(&self, _: usize) {}
     fn finish(&self) {}
 }
