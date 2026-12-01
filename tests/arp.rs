@@ -51,6 +51,8 @@ fn writes_entry_with_package_marker() {
     );
     assert_eq!(k.get_value::<u32, _>("NoModify").unwrap(), 1);
     assert_eq!(k.get_value::<u32, _>("NoRepair").unwrap(), 1);
+    // `ulpio remove` só chega no P3: o Desinstalar de Configurações ficaria quebrado.
+    assert_eq!(k.get_value::<u32, _>("NoRemove").unwrap(), 1);
     let un: String = k.get_value("UninstallString").unwrap();
     assert_eq!(un, r#""C:\ulpio\ulpio.exe" remove jqlang.jq"#);
 }
