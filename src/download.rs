@@ -1,0 +1,211 @@
+//! Downloader paralelo com verificação SHA256. Um arquivo com hash divergente
+//! nunca fica no caminho final: o stream vai para `.part` e só é renomeado se o hash bater
+//! (ou se o ID estiver em `ignore_hash`).
+
+use std::collections::HashSet;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use futures_util::StreamExt;
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::{Semaphore, mpsc};
+
+use crate::paths::{Paths, safe_segment};
+use crate::select::InstallJob;
+
+const CHANNEL_CAPACITY: usize = 256;
+const PROGRESS_BYTES: u64 = 64 * 1024;
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+
+#[derive(Debug, Clone)]
+pub struct DownloadOptions {
+    pub concurrency: usize,
+    /// IDs de pacote em minúsculas cujo hash divergente é tolerado.
+    pub ignore_hash: HashSet<String>,
+}
+
+impl Default for DownloadOptions {
+    fn default() -> Self {
+        DownloadOptions { concurrency: 6, ignore_hash: HashSet::new() }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DownloadFailure {
+    Network(String),
+    HashMismatch { expected: String, actual: String },
+    /// Id, versão ou extensão do catálogo não pode virar segmento de caminho.
+    InvalidPath(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DownloadEvent {
+    Progress { package_id: String, bytes: u64, total: Option<u64> },
+    Done { package_id: String, path: PathBuf, hash_ignored: bool },
+    Failed { package_id: String, reason: DownloadFailure },
+}
+
+/// Inicia os downloads; exige um runtime tokio ativo. Cada job termina com exatamente
+/// um evento `Done` ou `Failed`; o canal fecha quando todos terminam.
+pub fn spawn_downloads(
+    client: reqwest::Client,
+    paths: &Paths,
+    jobs: Vec<InstallJob>,
+    opts: DownloadOptions,
+) -> mpsc::Receiver<DownloadEvent> {
+    let (tx, rx) = mpsc::channel(CHANNEL_CAPACITY);
+    let sem = Arc::new(Semaphore::new(opts.concurrency.max(1)));
+    let ignore = Arc::new(opts.ignore_hash);
+    let cache = paths.download_cache();
+    for job in jobs {
+        let (tx, sem, client, ignore, cache) =
+            (tx.clone(), sem.clone(), client.clone(), ignore.clone(), cache.clone());
+        tokio::spawn(async move {
+            let id = job.package_id.clone();
+            let ignored = ignore.contains(&id.to_lowercase());
+            let tx2 = tx.clone();
+            // Supervisão: um pânico na tarefa interna ainda gera o evento terminal.
+            let inner = tokio::spawn(async move {
+                match sem.acquire_owned().await {
+                    Ok(_permit) => run_job(&client, &cache, &job, ignored, &tx2).await,
+                    Err(e) => Err(DownloadFailure::Network(format!("Falha interna: {e}"))),
+                }
+            });
+            let result = match inner.await {
+                Ok(r) => r,
+                Err(e) => Err(DownloadFailure::Network(format!("Falha interna na tarefa de download: {e}"))),
+            };
+            let ev = match result {
+                Ok((path, hash_ignored)) => DownloadEvent::Done { package_id: id, path, hash_ignored },
+                Err(reason) => DownloadEvent::Failed { package_id: id, reason },
+            };
+            let _ = tx.send(ev).await;
+        });
+    }
+    rx
+}
+
+fn net<E: std::fmt::Display>(e: E) -> DownloadFailure {
+    DownloadFailure::Network(e.to_string())
+}
+
+async fn run_job(
+    client: &reqwest::Client,
+    cache: &Path,
+    job: &InstallJob,
+    ignored: bool,
+    tx: &mpsc::Sender<DownloadEvent>,
+) -> Result<(PathBuf, bool), DownloadFailure> {
+    let inv = |e: anyhow::Error| DownloadFailure::InvalidPath(e.to_string());
+    let id = safe_segment(&job.package_id).map_err(inv)?;
+    let version = safe_segment(&job.version).map_err(inv)?;
+    let ext = safe_segment(&job.file_ext).map_err(inv)?;
+    let dir = cache.join(id).join(version);
+    let final_path = dir.join(format!("installer.{ext}"));
+    let mut part_name: OsString = final_path.clone().into_os_string();
+    part_name.push(".part");
+    let part_path = PathBuf::from(part_name);
+
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|e| DownloadFailure::Network(format!("Falha ao criar diretório de cache: {e}")))?;
+
+    // Cache: só confia se o hash bate; caso contrário apaga e baixa de novo.
+    if final_path.exists() {
+        match hash_file(&final_path).await {
+            Ok(h) if h == job.sha256 => return Ok((final_path, false)),
+            _ => {
+                let _ = tokio::fs::remove_file(&final_path).await;
+            }
+        }
+    }
+
+    let mut last_err = DownloadFailure::Network("Falha desconhecida".into());
+    for _attempt in 0..2 {
+        let _ = tokio::fs::remove_file(&part_path).await;
+        match fetch_to_part(client, job, &part_path, tx).await {
+            Ok(actual) => {
+                let mismatch = actual != job.sha256;
+                if mismatch && !ignored {
+                    let _ = tokio::fs::remove_file(&part_path).await;
+                    return Err(DownloadFailure::HashMismatch {
+                        expected: hex::encode(job.sha256),
+                        actual: hex::encode(actual),
+                    });
+                }
+                if let Err(e) = tokio::fs::rename(&part_path, &final_path).await {
+                    let _ = tokio::fs::remove_file(&part_path).await;
+                    return Err(DownloadFailure::Network(format!("Falha ao finalizar o arquivo: {e}")));
+                }
+                return Ok((final_path, mismatch));
+            }
+            Err(e) => {
+                let _ = tokio::fs::remove_file(&part_path).await;
+                last_err = e;
+            }
+        }
+    }
+    Err(last_err)
+}
+
+async fn fetch_to_part(
+    client: &reqwest::Client,
+    job: &InstallJob,
+    part: &Path,
+    tx: &mpsc::Sender<DownloadEvent>,
+) -> Result<[u8; 32], DownloadFailure> {
+    let resp = client
+        .get(&job.url)
+        .send()
+        .await
+        .map_err(|e| DownloadFailure::Network(format!("Falha na conexão: {e}")))?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(DownloadFailure::Network(format!("O servidor respondeu com HTTP {}", status.as_u16())));
+    }
+    let total = resp.content_length();
+    let mut file = tokio::fs::File::create(part)
+        .await
+        .map_err(|e| DownloadFailure::Network(format!("Falha ao criar arquivo temporário: {e}")))?;
+    let mut hasher = Sha256::new();
+    let mut stream = resp.bytes_stream();
+    let (mut bytes, mut reported, mut last) = (0u64, 0u64, Instant::now());
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| DownloadFailure::Network(format!("Falha durante o download: {e}")))?;
+        hasher.update(&chunk);
+        file.write_all(&chunk)
+            .await
+            .map_err(|e| DownloadFailure::Network(format!("Falha ao gravar o arquivo: {e}")))?;
+        bytes += chunk.len() as u64;
+        if bytes - reported >= PROGRESS_BYTES || last.elapsed() >= PROGRESS_INTERVAL {
+            reported = bytes;
+            last = Instant::now();
+            let _ = tx
+                .send(DownloadEvent::Progress { package_id: job.package_id.clone(), bytes, total })
+                .await;
+        }
+    }
+    file.flush().await.map_err(net)?;
+    drop(file);
+    if bytes != reported {
+        let _ = tx.send(DownloadEvent::Progress { package_id: job.package_id.clone(), bytes, total }).await;
+    }
+    Ok(hasher.finalize().into())
+}
+
+async fn hash_file(path: &Path) -> std::io::Result<[u8; 32]> {
+    let mut f = tokio::fs::File::open(path).await?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize().into())
+}

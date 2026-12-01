@@ -1,0 +1,70 @@
+Author: Valve Corporation
+Copyright: "Copyright \xA9 2024 Valve Corporation. All rights reserved."
+CopyrightUrl: https://store.steampowered.com/legal/
+Description: 'Steam is the ultimate destination for playing, discussing, and creating
+  games.
+
+  Steam is a video game digital distribution service and storefront.
+
+  Steam offers features such as game server matchmaking with Valve Anti-Cheat measures,
+  social networking, and game streaming services.
+
+  Steam automates game updates, provides cloud storage for game progress, and includes
+  community features like direct messaging, in-game overlay functions, and a virtual
+  collectible marketplace.
+
+  '
+Documentations:
+- DocumentLabel: Online Conduct
+  DocumentUrl: https://store.steampowered.com/online_conduct/
+- DocumentLabel: Refunds
+  DocumentUrl: https://store.steampowered.com/steam_refunds/
+- DocumentLabel: Security
+  DocumentUrl: https://www.valvesoftware.com/security/
+- DocumentLabel: Steamworks
+  DocumentUrl: https://partner.steamgames.com/
+ElevationRequirement: elevatesSelf
+InstallModes:
+- interactive
+- silent
+InstallerType: nullsoft
+Installers:
+- Architecture: x86
+  InstallerSha256: 7D3654531C32D941B8CAE81C4137FC542172BFA9635F169CB392F245A0A12BCB
+  InstallerUrl: https://cdn.akamai.steamstatic.com/client/installer/SteamSetup.exe
+License: Proprietary
+LicenseUrl: https://store.steampowered.com/subscriber_agreement/
+ManifestType: merged
+ManifestVersion: 1.9.0
+MinimumOSVersion: 10.0.0.0
+Moniker: steam
+PackageIdentifier: Valve.Steam
+PackageLocale: en-US
+PackageName: Steam
+PackageUrl: https://store.steampowered.com/about/
+PackageVersion: 2.10.91.91
+PrivacyUrl: https://store.steampowered.com/privacy_agreement/
+Protocols:
+- steam
+- steamlink
+Publisher: Valve Corporation
+PublisherSupportUrl: https://help.steampowered.com/
+PublisherUrl: https://www.valvesoftware.com/
+ReleaseDate: 2024-05-20
+Scope: machine
+ShortDescription: Steam is the ultimate destination for playing, discussing, and creating
+  games.
+Tags:
+- community
+- content-delivery
+- distribution
+- game
+- games
+- games-store
+- gaming
+- marketplace
+- platform
+- purchase
+- store
+- video-games
+UpgradeBehavior: install

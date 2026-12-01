@@ -1,0 +1,156 @@
+//! Resolução de nomes digitados pelo usuário para pacotes do catálogo.
+
+use std::io::IsTerminal;
+
+use anyhow::Result;
+
+use crate::catalog::index::{Catalog, CatalogPackage};
+use crate::state::AliasDb;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Via {
+    Alias,
+    Id,
+    Moniker,
+    ExactName,
+    Search,
+    UserChoice,
+}
+
+#[derive(Debug, Clone)]
+pub enum Resolution {
+    Found { input: String, pkg: CatalogPackage, via: Via },
+    Ambiguous { input: String, candidates: Vec<CatalogPackage> },
+    NotFound { input: String },
+}
+
+const MAX_CANDIDATES: usize = 10;
+
+fn found(input: &str, pkg: CatalogPackage, via: Via) -> Resolution {
+    Resolution::Found { input: input.to_string(), pkg, via }
+}
+
+/// Último segmento do ID (`GoLang.Go` -> `Go`).
+fn last_segment(id: &str) -> &str {
+    id.rsplit('.').next().unwrap_or(id)
+}
+
+pub fn resolve_one(cat: &Catalog, aliases: &AliasDb, input: &str) -> Result<Resolution> {
+    let input = input.trim();
+    if let Some(id) = aliases.get(input) {
+        if let Some(pkg) = cat.find_by_id(id)? {
+            return Ok(found(input, pkg, Via::Alias));
+        }
+    }
+    if let Some(pkg) = cat.find_by_id(input)? {
+        return Ok(found(input, pkg, Via::Id));
+    }
+    let mut mon = cat.find_by_moniker(input)?;
+    if mon.len() == 1 {
+        return Ok(found(input, mon.remove(0), Via::Moniker));
+    }
+    let mut cands = cat.search(input, MAX_CANDIDATES)?;
+    let lower = input.to_lowercase();
+    let exact: Vec<usize> = cands
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.name.to_lowercase() == lower || last_segment(&p.id).to_lowercase() == lower)
+        .map(|(i, _)| i)
+        .collect();
+    if exact.len() == 1 {
+        return Ok(found(input, cands.remove(exact[0]), Via::ExactName));
+    }
+    Ok(match cands.len() {
+        0 => Resolution::NotFound { input: input.to_string() },
+        1 => found(input, cands.remove(0), Via::Search),
+        _ => {
+            cands.truncate(MAX_CANDIDATES);
+            Resolution::Ambiguous { input: input.to_string(), candidates: cands }
+        }
+    })
+}
+
+/// Remove `Found` repetidos (mesmo `pkg.id`, sem diferenciar maiúsculas), mantendo o primeiro.
+fn dedup_found(res: Vec<Resolution>) -> Vec<Resolution> {
+    let mut seen = std::collections::HashSet::new();
+    res.into_iter()
+        .filter(|r| match r {
+            Resolution::Found { pkg, .. } => seen.insert(pkg.id.to_lowercase()),
+            _ => true,
+        })
+        .collect()
+}
+
+pub fn resolve_all(cat: &Catalog, aliases: &AliasDb, inputs: &[String]) -> Result<Vec<Resolution>> {
+    let res = inputs.iter().map(|i| resolve_one(cat, aliases, i)).collect::<Result<Vec<_>>>()?;
+    Ok(dedup_found(res))
+}
+
+pub trait Chooser {
+    /// Índice escolhido em `candidates`, ou `None` se não houver escolha.
+    fn choose(&self, input: &str, candidates: &[CatalogPackage]) -> Option<usize>;
+}
+
+/// Nunca escolhe (usado com `-y`).
+pub struct NeverChooser;
+
+impl Chooser for NeverChooser {
+    fn choose(&self, _: &str, _: &[CatalogPackage]) -> Option<usize> {
+        None
+    }
+}
+
+/// Menu interativo no terminal.
+pub struct TerminalChooser;
+
+impl Chooser for TerminalChooser {
+    fn choose(&self, input: &str, candidates: &[CatalogPackage]) -> Option<usize> {
+        if !std::io::stdin().is_terminal() {
+            return None;
+        }
+        let items: Vec<String> = candidates
+            .iter()
+            .map(|p| format!("{} ({}) {}", p.name, p.id, p.latest_version))
+            .collect();
+        dialoguer::Select::new()
+            .with_prompt(format!("Vários pacotes correspondem a '{input}'. Qual instalar?"))
+            .items(&items)
+            .default(0)
+            .interact_opt()
+            .ok()
+            .flatten()
+    }
+}
+
+pub fn settle(
+    res: Vec<Resolution>,
+    chooser: &dyn Chooser,
+    aliases: &mut AliasDb,
+) -> (Vec<(String, CatalogPackage)>, Vec<(String, String)>) {
+    let mut settled = Vec::new();
+    let mut failed = Vec::new();
+    for r in res {
+        match r {
+            Resolution::Found { .. } => settled.push(r),
+            Resolution::NotFound { input } => failed.push((input, "não encontrado no catálogo".to_string())),
+            Resolution::Ambiguous { input, candidates } => {
+                match chooser.choose(&input, &candidates).filter(|&i| i < candidates.len()) {
+                    Some(i) => {
+                        let pkg = candidates[i].clone();
+                        aliases.set(&input, &pkg.id);
+                        settled.push(Resolution::Found { input, pkg, via: Via::UserChoice });
+                    }
+                    None => failed.push((input, "nome ambíguo; use o ID exato".to_string())),
+                }
+            }
+        }
+    }
+    let ok = dedup_found(settled)
+        .into_iter()
+        .filter_map(|r| match r {
+            Resolution::Found { input, pkg, .. } => Some((input, pkg)),
+            _ => None,
+        })
+        .collect();
+    (ok, failed)
+}
