@@ -7,7 +7,8 @@ use anyhow::Result;
 use crate::catalog::CatalogSource;
 use crate::catalog::index::{Catalog, DEFAULT_INDEX_MAX_AGE, ensure_index};
 use crate::commands::install::{SystemOps, http_client};
-use crate::detect::detect_ids;
+use crate::commands::update::UNKNOWN_VERSION;
+use crate::detect::{detect_ids, legacy_portable};
 use crate::paths::Paths;
 use crate::state::PackageDb;
 use crate::ui::Ui;
@@ -30,9 +31,10 @@ pub async fn list(paths: &Paths, src: &CatalogSource, ui: &dyn Ui, sys: &dyn Sys
     let detected = detect_ids(&cat, &entries, &ids)?;
     for p in pkgs {
         let mut line = p.id.clone();
-        match detected.get(&p.id.to_lowercase()) {
+        let d = detected.get(&p.id.to_lowercase()).cloned().or_else(|| legacy_portable(paths, &p.id));
+        match d {
             Some(d) => {
-                let v = d.version.as_deref().unwrap_or("?");
+                let v = d.version.as_deref().unwrap_or(UNKNOWN_VERSION);
                 line.push_str(&format!("  {v}"));
                 if let (Some(iv), Some(pkg)) = (d.version.as_deref(), cat.find_by_id(&p.id)?)
                     && is_comparable(iv)

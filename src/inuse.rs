@@ -62,6 +62,12 @@ pub fn is_in_use(dir: &Path, running: &[PathBuf]) -> bool {
     !d.is_empty() && running.iter().any(|r| contains(&d, &norm(r)))
 }
 
+/// `exe` é exatamente um dos executáveis em `running` (sem diferenciar maiúsculas).
+pub fn is_running(exe: &Path, running: &[PathBuf]) -> bool {
+    let n = norm(exe);
+    !n.is_empty() && running.iter().any(|r| norm(r) == n)
+}
+
 /// Executáveis dos processos em execução (os que não puderem ser abertos são ignorados).
 pub fn running_executables() -> Vec<PathBuf> {
     use std::os::windows::ffi::OsStringExt;

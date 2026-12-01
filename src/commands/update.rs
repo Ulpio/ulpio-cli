@@ -16,15 +16,18 @@ use crate::catalog::manifest::{Manifest, fetch_manifest, fetch_version_entry};
 use crate::commands::install::{MANIFEST_FETCH_LIMIT, SystemOps, http_client, ignore_set};
 use crate::commands::pipeline::{self, OnInstalled, Planned, Problems, RunOptions};
 use crate::config::{Config, UpdateScope};
-use crate::detect::{detect_all, detect_ids};
+use crate::detect::{detect_all, detect_ids, legacy_portable};
 use crate::installed::ArpEntry;
-use crate::inuse::{app_dir, is_in_use};
-use crate::paths::Paths;
+use crate::inuse::{app_dir, is_in_use, is_running};
+use crate::paths::{Paths, safe_segment};
 use crate::resolve::{Chooser, resolve_all, settle};
-use crate::select::{build_job, host_arch, select_installer};
+use crate::select::{InstallJob, JobAction, SelectError, build_job_for_scope, host_arch, select_installer};
 use crate::state::{AliasDb, PackageDb};
 use crate::ui::Ui;
 use crate::version::{compare, is_comparable};
+
+/// Texto para versão instalada desconhecida (mesmo em `list` e `info`).
+pub const UNKNOWN_VERSION: &str = "versão desconhecida";
 
 const FIRST_RUN_PROMPT: &str = "Incluir todos os programas do PC nas atualizações em massa? [s/N]";
 
@@ -58,7 +61,8 @@ struct Outdated {
     input: String,
     pkg: CatalogPackage,
     entry: ArpEntry,
-    installed: String,
+    /// `None`: portátil antigo sem entrada no registro (reinstala o latest para se registrar).
+    installed: Option<String>,
     managed: bool,
     /// Citado no comando: as checagens "se atualiza sozinho" valem só para a atualização em massa.
     named: bool,
@@ -101,7 +105,8 @@ pub async fn update(
     let outdated = {
         let cat = Catalog::open(&index)?;
         let targets = collect_targets(&cat, &db, paths, &args.pkgs, chooser, &mut failures)?;
-        cheap_checks(&cat, &db, &entries, targets, cfg.update_scope, args.pkgs.is_empty(), &mut failures, &mut skipped)?
+        let mass = args.pkgs.is_empty();
+        cheap_checks(&cat, &db, paths, &entries, targets, cfg.update_scope, mass, &mut failures, &mut skipped)?
     };
 
     let manifests = futures_util::stream::iter(outdated.iter())
@@ -120,11 +125,19 @@ pub async fn update(
                 continue;
             }
         };
-        if m.arp_display_versions().iter().any(|v| compare(v, &o.installed) == Ordering::Equal) {
+        if let Some(installed) = &o.installed
+            && m.arp_display_versions().iter().any(|v| compare(v, installed) == Ordering::Equal)
+        {
             continue;
         }
-        let inst = match select_installer(&m, host_arch(), Some(o.entry.scope)) {
+        let scope = o.entry.scope;
+        let inst = match select_installer(&m, host_arch(), Some(scope)) {
             Ok(i) => i,
+            // Na atualização em massa, falta de instalador no escopo da instalação é pulo, não falha.
+            Err(SelectError::NoInstallerForScope(s)) if !o.named => {
+                skipped.push(format!("{id}: sem instalador para o escopo {s}"));
+                continue;
+            }
             Err(e) => {
                 failures.push((id, e.to_string(), None));
                 continue;
@@ -134,23 +147,28 @@ pub async fn update(
             skipped.push(format!("{id}: se atualiza sozinho"));
             continue;
         }
-        let running = running.get_or_insert_with(|| sys.running_executables());
-        if app_dir(&o.entry).is_some_and(|d| is_in_use(&d, running)) {
-            skipped.push(format!("{id}: em uso"));
-            continue;
-        }
-        let mut job = match build_job(&m, &inst) {
+        let mut job = match build_job_for_scope(&m, &inst, Some(scope)) {
             Ok(j) => j,
             Err(e) => {
                 failures.push((id, e.to_string(), None));
                 continue;
             }
         };
+        // Portátil antigo: só se o latest ainda for portátil (instalado por usuário, sem UAC).
+        if o.installed.is_none() && (job.elevated || !matches!(job.action, JobAction::Portable { .. })) {
+            skipped.push(format!("{id}: não encontrado no sistema"));
+            continue;
+        }
+        let running = running.get_or_insert_with(|| sys.running_executables());
+        if in_use(paths, &o.entry, &job, running) {
+            skipped.push(format!("{id}: em uso"));
+            continue;
+        }
         // O update não grava pins: a marca "(auto-pin)" do resumo não se aplica.
         job.auto_pin = false;
         let line = format!(
             "  {id}  {} → {} [{}]",
-            o.installed,
+            o.installed.as_deref().unwrap_or(UNKNOWN_VERSION),
             job.version,
             if job.elevated { "admin" } else { "user" }
         );
@@ -225,6 +243,7 @@ fn collect_targets(
 fn cheap_checks(
     cat: &Catalog,
     db: &PackageDb,
+    paths: &Paths,
     entries: &[ArpEntry],
     mut targets: Vec<Target>,
     scope: UpdateScope,
@@ -265,6 +284,13 @@ fn cheap_checks(
             continue;
         };
         let Some(d) = detected.remove(&id.to_lowercase()) else {
+            if t.managed
+                && let Some(d) = legacy_portable(paths, &pkg.id)
+            {
+                let input = t.input;
+                out.push(Outdated { input, pkg, entry: d.entry, installed: None, managed: true, named: t.named });
+                continue;
+            }
             if t.named {
                 failures.push((pkg.id.clone(), "não está instalado (use ulpio install)".into(), None));
             } else {
@@ -275,17 +301,34 @@ fn cheap_checks(
         let latest = &pkg.latest_version;
         let installed = match d.version.as_deref() {
             Some(v) if is_comparable(v) && is_comparable(latest) => v.to_string(),
-            v => {
-                skipped.push(format!("{id}: versão não comparável ({} / {latest})", v.unwrap_or("?")));
+            Some(v) => {
+                skipped.push(format!("{id}: versão não comparável ({v} / {latest})"));
+                continue;
+            }
+            None => {
+                skipped.push(format!("{id}: {UNKNOWN_VERSION}"));
                 continue;
             }
         };
         if compare(&installed, latest) != Ordering::Less {
             continue;
         }
-        out.push(Outdated { input: t.input, pkg, entry: d.entry, installed, managed: t.managed, named: t.named });
+        out.push(Outdated { input: t.input, pkg, entry: d.entry, installed: Some(installed), managed: t.managed, named: t.named });
     }
     Ok(out)
+}
+
+/// Algum processo roda do diretório do app ou, para portáteis, de `apps\<id>` ou de um
+/// alias em `bin\` (hard link: o processo aparece com o caminho do link).
+fn in_use(paths: &Paths, entry: &ArpEntry, job: &InstallJob, running: &[PathBuf]) -> bool {
+    if app_dir(entry).is_some_and(|d| is_in_use(&d, running)) {
+        return true;
+    }
+    let JobAction::Portable { files, .. } = &job.action else {
+        return false;
+    };
+    safe_segment(&job.package_id).is_ok_and(|id| is_in_use(&paths.apps_dir().join(id), running))
+        || files.iter().any(|f| is_running(&paths.bin_dir().join(format!("{}.exe", f.alias)), running))
 }
 
 async fn latest_manifest(

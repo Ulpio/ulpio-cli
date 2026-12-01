@@ -99,6 +99,7 @@ impl Executor for FakeExec {
 pub struct FakeLocal {
     real: LocalExecutor,
     runs: Arc<Mutex<Vec<String>>>,
+    args: Arc<Mutex<Vec<String>>>,
 }
 
 #[async_trait]
@@ -106,7 +107,8 @@ impl Executor for FakeLocal {
     async fn execute(&self, job: InstallJob, file: PathBuf, verify: bool) -> InstallOutcome {
         match job.action {
             JobAction::Portable { .. } => self.real.execute(job, file, verify).await,
-            JobAction::Run { .. } => {
+            JobAction::Run { raw_args, .. } => {
+                self.args.lock().unwrap().push(raw_args);
                 self.runs.lock().unwrap().push(job.package_id);
                 InstallOutcome::Success
             }
@@ -119,6 +121,8 @@ pub struct FakeSys {
     pub elevated: bool,
     pub exec: Arc<FakeExec>,
     pub local_runs: Arc<Mutex<Vec<String>>>,
+    /// `raw_args` de cada instalador rodado pelo executor local.
+    pub local_args: Arc<Mutex<Vec<String>>>,
     pub start_calls: AtomicUsize,
     pub path_calls: Mutex<Vec<PathBuf>>,
     pub arp_calls: Mutex<Vec<PortableArp>>,
@@ -137,6 +141,7 @@ impl FakeSys {
             elevated: false,
             exec: Arc::new(exec),
             local_runs: Arc::new(Mutex::new(Vec::new())),
+            local_args: Arc::new(Mutex::new(Vec::new())),
             start_calls: AtomicUsize::new(0),
             path_calls: Mutex::new(Vec::new()),
             arp_calls: Mutex::new(Vec::new()),
@@ -166,7 +171,7 @@ impl SystemOps for FakeSys {
         self.installed.clone()
     }
     fn local_executor(&self, paths: &Paths) -> Arc<dyn Executor> {
-        Arc::new(FakeLocal { real: LocalExecutor::new(paths.clone()), runs: self.local_runs.clone() })
+        Arc::new(FakeLocal { real: LocalExecutor::new(paths.clone()), runs: self.local_runs.clone(), args: self.local_args.clone() })
     }
     async fn start_elevated(&self, _: &Path) -> Result<Arc<dyn Executor>, ElevationError> {
         self.start_calls.fetch_add(1, Ordering::SeqCst);
@@ -201,6 +206,8 @@ pub fn portable_zip() -> Vec<u8> {
 pub enum Kind {
     Portable,
     Elevated,
+    /// Inno sem `Scope` nem `ElevationRequirement`.
+    Inno,
 }
 
 pub struct Pkg {
@@ -256,6 +263,11 @@ pub async fn mount(e: &Env, p: &Pkg) {
         Kind::Elevated => format!(
             "PackageIdentifier: {id}\nPackageVersion: {v}\nInstallerType: exe\nScope: machine\n\
              InstallerSwitches:\n  Silent: /S\n\
+             Installers:\n- Architecture: neutral\n  InstallerUrl: {url}\n  InstallerSha256: {sha}\n",
+            id = p.id, v = p.version, sha = hex::encode(sha)
+        ),
+        Kind::Inno => format!(
+            "PackageIdentifier: {id}\nPackageVersion: {v}\nInstallerType: inno\n\
              Installers:\n- Architecture: neutral\n  InstallerUrl: {url}\n  InstallerSha256: {sha}\n",
             id = p.id, v = p.version, sha = hex::encode(sha)
         ),

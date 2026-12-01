@@ -73,3 +73,36 @@ async fn info_unmanaged_installed() {
     assert!(t.contains("Versão instalada: 1.22.0"), "{t}");
     assert!(t.contains("Fixado: não"), "{t}");
 }
+
+/// Portátil do P1 (sem entrada no registro): `apps\<id>` existe, versão desconhecida.
+#[tokio::test]
+async fn list_and_info_show_legacy_portable_as_installed() {
+    let e = env().await;
+    mount(&e, &sqlite(portable_zip())).await;
+    manage(&e, &[("SQLite.SQLite", false)]);
+    std::fs::create_dir_all(e.paths.apps_dir().join("SQLite.SQLite")).unwrap();
+    let sys = FakeSys::new(false);
+    let ui = MemUi::default();
+    list(&e.paths, &e.src, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert!(t.contains("SQLite.SQLite  versão desconhecida"), "{t}");
+    assert!(!t.contains("não encontrado"), "{t}");
+    let ui = MemUi::default();
+    info(&e.paths, &e.src, "SQLite.SQLite", &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert!(t.contains("Versão instalada: versão desconhecida"), "{t}");
+}
+
+#[tokio::test]
+async fn list_unknown_version_wording() {
+    let e = env().await;
+    mount(&e, &sqlite(portable_zip())).await;
+    manage(&e, &[("SQLite.SQLite", false)]);
+    let mut sys = FakeSys::new(false);
+    sys.installed = vec![ArpEntry { ulpio_id: Some("SQLite.SQLite".into()), ..entry("Ulpio_SQLite.SQLite", "SQLite", None, None, Scope::User) }];
+    let ui = MemUi::default();
+    list(&e.paths, &e.src, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert!(t.contains("SQLite.SQLite  versão desconhecida"), "{t}");
+    assert!(!t.contains('?'), "{t}");
+}
