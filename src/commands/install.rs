@@ -96,7 +96,7 @@ async fn plan_one(
 ) -> Result<(InstallJob, bool)> {
     let entry = fetch_version_entry(client, paths, src, pkg).await?;
     let manifest = fetch_manifest(client, paths, src, &entry).await?;
-    let inst = select_installer(&manifest, host_arch())?;
+    let inst = select_installer(&manifest, host_arch(), None)?;
     Ok((build_job(&manifest, &inst)?, manifest.declares_package_dependencies()))
 }
 

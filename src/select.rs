@@ -13,6 +13,8 @@ pub enum SelectError {
     NoSilentSwitch,
     #[error("nenhum instalador compatível com {arch}{}", fmt_reasons(.reasons))]
     NoInstaller { arch: String, reasons: Vec<String> },
+    #[error("nenhum instalador para o escopo {0}")]
+    NoInstallerForScope(String),
 }
 
 fn fmt_reasons(r: &[String]) -> String {
@@ -90,16 +92,30 @@ fn scope_rank(s: Option<Scope>) -> u8 {
     }
 }
 
-pub fn select_installer(m: &Manifest, host: Arch) -> Result<EffectiveInstaller, SelectError> {
+/// Com `want`, descarta instaladores de escopo oposto e prefere o escopo pedido ao não declarado.
+pub fn select_installer(m: &Manifest, host: Arch, want: Option<Scope>) -> Result<EffectiveInstaller, SelectError> {
     let all = m.effective_installers();
+    let rank = |s: Option<Scope>| match want {
+        Some(w) => u8::from(s != Some(w)),
+        None => scope_rank(s),
+    };
     let order = arch_order(host);
+    let fits = |i: &&EffectiveInstaller| want.is_none_or(|w| i.scope.is_none_or(|s| s == w));
     let best = all
         .iter()
+        .filter(fits)
         .filter_map(|i| order.iter().position(|a| *a == i.arch).map(|r| (i, r)))
-        .min_by_key(|(i, r)| (!is_supported(i), *r, scope_rank(i.scope)));
+        .min_by_key(|(i, r)| (!is_supported(i), *r, rank(i.scope)));
     match best {
         Some((i, _)) if is_supported(i) => Ok(i.clone()),
         Some((i, _)) => Err(SelectError::Unsupported(type_name(&i.installer_type))),
+        None if want.is_some() && all.iter().any(|i| order.contains(&i.arch)) => {
+            Err(SelectError::NoInstallerForScope(match want {
+                Some(Scope::Machine) => "machine",
+                _ => "user",
+            }
+            .into()))
+        }
         None => Err(SelectError::NoInstaller {
             arch: format!("{host:?}").to_lowercase(),
             reasons: m.skipped_installers(),

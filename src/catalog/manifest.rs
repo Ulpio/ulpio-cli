@@ -231,9 +231,16 @@ pub struct NestedFile {
     pub portable_command_alias: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct AppsAndFeaturesEntry {
+    pub display_version: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct Installer {
+    pub apps_and_features_entries: Option<Vec<AppsAndFeaturesEntry>>,
     #[serde(default)]
     pub architecture: Option<String>,
     pub installer_type: Option<InstallerType>,
@@ -259,6 +266,7 @@ pub struct Installer {
 pub struct Manifest {
     pub package_identifier: String,
     pub package_version: String,
+    pub apps_and_features_entries: Option<Vec<AppsAndFeaturesEntry>>,
     pub installer_type: Option<InstallerType>,
     pub nested_installer_type: Option<InstallerType>,
     pub nested_installer_files: Option<Vec<NestedFile>>,
@@ -286,6 +294,18 @@ fn has_package_dependencies(v: &Option<serde_yaml::Value>) -> bool {
 }
 
 impl Manifest {
+    /// Todos os `AppsAndFeaturesEntries[].DisplayVersion` não vazios (raiz e instaladores).
+    pub fn arp_display_versions(&self) -> Vec<String> {
+        let root = self.apps_and_features_entries.iter().flatten();
+        let inst = self.installers.iter().flat_map(|i| i.apps_and_features_entries.iter().flatten());
+        root.chain(inst)
+            .filter_map(|e| e.display_version.as_deref())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(String::from)
+            .collect()
+    }
+
     /// O manifest (raiz ou algum instalador) declara `Dependencies.PackageDependencies`.
     pub fn declares_package_dependencies(&self) -> bool {
         has_package_dependencies(&self.dependencies)
