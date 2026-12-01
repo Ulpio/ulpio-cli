@@ -1,4 +1,4 @@
-use ulpio::catalog::manifest::{Arch, InstallerType, parse_manifest};
+use ulpio::catalog::manifest::{Arch, InstallerType, Scope, parse_manifest};
 use ulpio::select::*;
 
 fn load(n: &str) -> ulpio::catalog::manifest::Manifest {
@@ -7,7 +7,7 @@ fn load(n: &str) -> ulpio::catalog::manifest::Manifest {
 }
 fn job(n: &str) -> InstallJob {
     let m = load(n);
-    let i = select_installer(&m, Arch::X64).unwrap();
+    let i = select_installer(&m, Arch::X64, None).unwrap();
     build_job(&m, &i).unwrap()
 }
 fn args(j: &InstallJob) -> &str {
@@ -28,7 +28,7 @@ fn args(j: &InstallJob) -> &str {
 }
 #[test] fn claude_prefers_exe_over_msix() {
     let m = load("claude");
-    let i = select_installer(&m, Arch::X64).unwrap();
+    let i = select_installer(&m, Arch::X64, None).unwrap();
     assert_eq!(i.installer_type, InstallerType::Exe);
     let j = build_job(&m, &i).unwrap();
     assert_eq!(args(&j), "--silent");
@@ -44,22 +44,22 @@ fn args(j: &InstallJob) -> &str {
 }
 #[test] fn steam_x86_on_x64_host_elevated() {
     let m = load("steam");
-    let i = select_installer(&m, Arch::X64).unwrap();
+    let i = select_installer(&m, Arch::X64, None).unwrap();
     assert_eq!(i.arch, Arch::X86);
     assert!(build_job(&m, &i).unwrap().elevated);
 }
 #[test] fn msix_only_manifest_is_unsupported() {
     let m = parse_manifest("PackageIdentifier: A.B\nPackageVersion: '1'\nInstallers:\n- Architecture: x64\n  InstallerType: msix\n  InstallerUrl: https://x/a.msix\n  InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000\n").unwrap();
-    assert!(matches!(select_installer(&m, Arch::X64), Err(SelectError::Unsupported(t)) if t == "Msix"));
+    assert!(matches!(select_installer(&m, Arch::X64, None), Err(SelectError::Unsupported(t)) if t == "Msix"));
 }
 #[test] fn no_installer_lists_skip_reasons() {
     let m = parse_manifest("PackageIdentifier: A.B\nPackageVersion: '1'\nInstallers:\n- Architecture: riscv64\n  InstallerType: exe\n  InstallerUrl: https://x/a.exe\n  InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000\n").unwrap();
-    let e = select_installer(&m, Arch::X64).unwrap_err().to_string();
+    let e = select_installer(&m, Arch::X64, None).unwrap_err().to_string();
     assert!(e.contains("x64") && e.contains("riscv64"), "{e}");
 }
 #[test] fn exe_without_silent_or_install_modes_errors() {
     let m = parse_manifest("PackageIdentifier: A.B\nPackageVersion: '1'\nInstallers:\n- Architecture: x64\n  InstallerType: exe\n  InstallerUrl: https://x/a.exe\n  InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000\n").unwrap();
-    let i = select_installer(&m, Arch::X64).unwrap();
+    let i = select_installer(&m, Arch::X64, None).unwrap();
     assert!(matches!(build_job(&m, &i), Err(SelectError::NoSilentSwitch)));
 }
 
@@ -72,22 +72,51 @@ fn synth(items: &[(&str, &str, &str, &str)]) -> ulpio::catalog::manifest::Manife
 }
 #[test] fn supported_machine_exe_beats_user_msix() {
     let m = synth(&[("x64", "msix", "user", ""), ("x64", "exe", "machine", "  InstallerSwitches:\n    Silent: /s\n")]);
-    assert_eq!(select_installer(&m, Arch::X64).unwrap().installer_type, InstallerType::Exe);
+    assert_eq!(select_installer(&m, Arch::X64, None).unwrap().installer_type, InstallerType::Exe);
 }
 #[test] fn falls_through_to_x86_nullsoft_when_x64_only_msix() {
     let m = synth(&[("x64", "msix", "user", ""), ("x86", "nullsoft", "user", "")]);
-    let i = select_installer(&m, Arch::X64).unwrap();
+    let i = select_installer(&m, Arch::X64, None).unwrap();
     assert_eq!((i.arch, i.installer_type), (Arch::X86, InstallerType::Nullsoft));
 }
 #[test] fn x64_msix_only_is_unsupported() {
     let m = synth(&[("x64", "msix", "user", "")]);
-    assert!(matches!(select_installer(&m, Arch::X64), Err(SelectError::Unsupported(_))));
+    assert!(matches!(select_installer(&m, Arch::X64, None), Err(SelectError::Unsupported(_))));
 }
 
 #[test] fn elevation_prohibited_never_elevates() {
     let extra = "  ElevationRequirement: elevationProhibited\n  InstallerSwitches:\n    Silent: /s\n";
     for scope in ["", "machine"] {
         let m = synth(&[("x64", "exe", scope, extra)]);
-        assert!(!build_job(&m, &select_installer(&m, Arch::X64).unwrap()).unwrap().elevated, "scope={scope:?}");
+        assert!(!build_job(&m, &select_installer(&m, Arch::X64, None).unwrap()).unwrap().elevated, "scope={scope:?}");
     }
+}
+
+fn scoped(root_scope: &str, scopes: &[&str]) -> ulpio::catalog::manifest::Manifest {
+    let mut y = format!("PackageIdentifier: A.B\nPackageVersion: 1.0\nInstallerType: exe\n{root_scope}InstallerSwitches:\n  Silent: /S\nInstallers:\n");
+    for s in scopes {
+        let sc = if s.is_empty() { String::new() } else { format!("  Scope: {s}\n") };
+        y += &format!("- Architecture: x64\n{sc}  InstallerUrl: https://x/{s}.exe\n  InstallerSha256: {}\n", "00".repeat(32));
+    }
+    parse_manifest(&y).unwrap()
+}
+#[test] fn machine_scope_keeps_machine_installer() {
+    let m = scoped("", &["user", "machine"]);
+    assert_eq!(select_installer(&m, Arch::X64, Some(Scope::Machine)).unwrap().scope, Some(Scope::Machine));
+    assert_eq!(select_installer(&m, Arch::X64, None).unwrap().scope, Some(Scope::User));
+}
+#[test] fn user_only_manifest_cannot_update_machine_install() {
+    let m = scoped("", &["user"]);
+    let e = select_installer(&m, Arch::X64, Some(Scope::Machine)).unwrap_err();
+    assert!(matches!(&e, SelectError::NoInstallerForScope(s) if s == "machine"));
+    assert_eq!(e.to_string(), "nenhum instalador para o escopo machine");
+}
+#[test] fn unscoped_installer_fits_any_scope() {
+    let m = scoped("", &[""]);
+    assert!(select_installer(&m, Arch::X64, Some(Scope::User)).is_ok());
+    assert!(select_installer(&m, Arch::X64, Some(Scope::Machine)).is_ok());
+}
+#[test] fn wanted_scope_beats_unscoped() {
+    let m = scoped("", &["", "machine"]);
+    assert_eq!(select_installer(&m, Arch::X64, Some(Scope::Machine)).unwrap().scope, Some(Scope::Machine));
 }
