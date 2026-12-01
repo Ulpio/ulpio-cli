@@ -353,3 +353,38 @@ Installers:
 ", "00".repeat(32));
     assert_eq!(parse_manifest(&y).unwrap().arp_display_versions(), vec!["1.10", "1.0.9271.0"]);
 }
+
+#[test]
+fn default_install_location_installer_overrides_root() {
+    let y = "PackageIdentifier: A.B
+PackageVersion: 1.0
+InstallerType: exe
+InstallationMetadata:
+  DefaultInstallLocation: '%ProgramFiles%\\Root'
+Installers:
+- Architecture: x64
+  InstallerUrl: https://x/a.exe
+  InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+  InstallationMetadata:
+    DefaultInstallLocation: '%ProgramFiles%\\Own'
+- Architecture: x86
+  InstallerUrl: https://x/b.exe
+  InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+";
+    let v = eff(y);
+    assert_eq!(v[0].default_install_location.as_deref(), Some(r"%ProgramFiles%\Own"));
+    assert_eq!(v[1].default_install_location.as_deref(), Some(r"%ProgramFiles%\Root"));
+}
+
+#[test]
+fn default_install_location_absent_is_none() {
+    let y = "PackageIdentifier: A.B
+PackageVersion: 1.0
+InstallerType: exe
+Installers:
+- Architecture: x64
+  InstallerUrl: https://x/a.exe
+  InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+";
+    assert_eq!(eff(y)[0].default_install_location, None);
+}

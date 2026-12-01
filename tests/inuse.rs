@@ -60,3 +60,18 @@ fn real_running_executables_include_current_process() {
     let running = ulpio::inuse::running_executables();
     assert!(is_in_use(me.parent().unwrap(), &running));
 }
+
+#[test]
+fn expand_install_location_expands_env_vars() {
+    let pf = std::env::var("ProgramFiles").unwrap();
+    assert_eq!(
+        ulpio::inuse::expand_install_location(r"%ProgramFiles%\Foo"),
+        Some(PathBuf::from(format!(r"{pf}\Foo")))
+    );
+}
+
+#[test]
+fn expand_install_location_rejects_generic_and_unknown() {
+    assert_eq!(ulpio::inuse::expand_install_location("%ProgramFiles%"), None);
+    assert_eq!(ulpio::inuse::expand_install_location(r"%NOPE_X%"), None);
+}

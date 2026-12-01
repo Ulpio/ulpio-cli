@@ -35,12 +35,27 @@ pub fn app_dir(e: &ArpEntry) -> Option<PathBuf> {
     app_dir_with(e, &exact, &under)
 }
 
-/// Como [`app_dir`], com os diretórios genéricos informados (testável sem depender da máquina).
-pub fn app_dir_with(e: &ArpEntry, exact: &[PathBuf], under: &[PathBuf]) -> Option<PathBuf> {
-    let dir = match &e.install_location {
-        Some(l) if !norm(l).is_empty() => l.clone(),
-        _ => e.display_icon.as_ref()?.parent()?.to_path_buf(),
-    };
+/// Expande `%VAR%` em `loc` (ex.: `DefaultInstallLocation` do manifest); `None` se alguma
+/// variável não existir ou se o resultado for um diretório genérico (mesmas regras de [`app_dir`]).
+pub fn expand_install_location(loc: &str) -> Option<PathBuf> {
+    let (exact, under) = generic_dirs();
+    let mut out = String::new();
+    let mut rest = loc.trim();
+    while let Some(i) = rest.find('%') {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i + 1..];
+        let j = tail.find('%')?;
+        let val = std::env::var(&tail[..j]).ok().filter(|v| !v.is_empty())?;
+        out.push_str(&val);
+        rest = &tail[j + 1..];
+    }
+    out.push_str(rest);
+    let dir = PathBuf::from(out);
+    generic_filter(dir, &exact, &under)
+}
+
+/// Descarta diretório vazio, raiz de unidade ou genérico.
+fn generic_filter(dir: PathBuf, exact: &[PathBuf], under: &[PathBuf]) -> Option<PathBuf> {
     let n = norm(&dir);
     if n.is_empty() || is_drive_root(&dir) {
         return None;
@@ -49,6 +64,15 @@ pub fn app_dir_with(e: &ArpEntry, exact: &[PathBuf], under: &[PathBuf]) -> Optio
         return None;
     }
     Some(dir)
+}
+
+/// Como [`app_dir`], com os diretórios genéricos informados (testável sem depender da máquina).
+pub fn app_dir_with(e: &ArpEntry, exact: &[PathBuf], under: &[PathBuf]) -> Option<PathBuf> {
+    let dir = match &e.install_location {
+        Some(l) if !norm(l).is_empty() => l.clone(),
+        _ => e.display_icon.as_ref()?.parent()?.to_path_buf(),
+    };
+    generic_filter(dir, exact, under)
 }
 
 /// `path` (normalizado) é `dir` ou está abaixo dele, respeitando o limite de componente.
