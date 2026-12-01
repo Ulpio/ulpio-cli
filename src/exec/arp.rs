@@ -29,6 +29,8 @@ pub fn write_portable_entry(base: &RegKey, rec: &PortableArp) -> Result<()> {
     )?;
     k.set_value("NoModify", &1u32)?;
     k.set_value("NoRepair", &1u32)?;
+    // Até o `ulpio remove` existir (P3), o Desinstalar de Configurações falharia.
+    k.set_value("NoRemove", &1u32)?;
     k.set_value("UlpioPackageId", &rec.id)?;
     Ok(())
 }
