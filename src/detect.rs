@@ -6,8 +6,18 @@ use std::collections::HashMap;
 use anyhow::Result;
 
 use crate::catalog::index::Catalog;
+use crate::catalog::manifest::Scope;
 use crate::installed::{ArpEntry, normalize_name, normalize_publisher};
+use crate::paths::{Paths, safe_segment};
 use crate::version;
+
+/// Sufixo das chaves Uninstall que o próprio winget grava para os portáteis que ele instalou.
+const WINGET_PORTABLE_SUFFIX: &str = "_microsoft.winget.source_8wekyb3d8bbwe";
+
+/// Portátil gerenciado pelo winget (chave `<id>_Microsoft.Winget.Source_8wekyb3d8bbwe`).
+pub fn is_winget_portable(e: &ArpEntry) -> bool {
+    e.key_name.to_lowercase().ends_with(WINGET_PORTABLE_SUFFIX)
+}
 
 /// Um pacote do catálogo encontrado instalado, com a entrada de maior versão.
 #[derive(Debug, Clone)]
@@ -67,14 +77,34 @@ pub fn detect_ids(cat: &Catalog, entries: &[ArpEntry], ids: &[String]) -> Result
     Ok(out)
 }
 
-/// Todas as entradas com exatamente um candidato.
+/// Todas as entradas com exatamente um candidato (menos os portáteis do winget, que são dele).
 pub fn detect_all(cat: &Catalog, entries: &[ArpEntry]) -> Result<HashMap<String, Detected>> {
     let mut out = HashMap::new();
-    for e in entries {
+    for e in entries.iter().filter(|e| !is_winget_portable(e)) {
         let c = candidates(cat, e)?;
         if let [id] = c.as_slice() {
             offer(&mut out, id, e);
         }
     }
     Ok(out)
+}
+
+/// Portátil gerenciado instalado sem entrada em Apps & Features (versões antigas do Ulpio):
+/// existe `apps\<id>`. Devolve uma entrada sintética de escopo `User`, com versão desconhecida.
+pub fn legacy_portable(paths: &Paths, id: &str) -> Option<Detected> {
+    let dir = paths.apps_dir().join(safe_segment(id).ok()?);
+    if !dir.is_dir() {
+        return None;
+    }
+    let entry = ArpEntry {
+        key_name: format!("Ulpio_{id}"),
+        display_name: id.to_string(),
+        display_version: None,
+        publisher: None,
+        install_location: Some(dir),
+        display_icon: None,
+        scope: Scope::User,
+        ulpio_id: Some(id.to_string()),
+    };
+    Some(Detected { id: id.to_string(), version: None, entry })
 }

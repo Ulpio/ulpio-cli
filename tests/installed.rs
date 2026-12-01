@@ -36,6 +36,16 @@ fn names() {
 }
 
 #[test]
+fn scope_groups_are_noise() {
+    assert_eq!(normalize_name("Microsoft Visual Studio Code (User)"), "microsoftvisualstudiocode");
+    assert_eq!(normalize_name("Foo (Machine)"), "foo");
+    assert_eq!(normalize_name("Foo (all users)"), "foo");
+    assert_eq!(normalize_name("Foo (Per-User)"), "foo");
+    assert_eq!(normalize_name("Foo (per user)"), "foo");
+    assert_eq!(normalize_name("Foo (User Edition)"), "foouseredition");
+}
+
+#[test]
 fn publishers() {
     assert_eq!(normalize_publisher("Valve Corporation"), "valve");
     assert_eq!(normalize_publisher("Discord Inc."), "discord");

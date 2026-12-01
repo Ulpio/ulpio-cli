@@ -38,6 +38,28 @@ fn name_and_publisher() {
 }
 
 #[test]
+fn vscode_user_install_matches_by_norm_name() {
+    let d = tempfile::tempdir().unwrap();
+    let cat = common::fixture_catalog(d.path());
+    let e = entry("{771FD6B0-FA20-440A-A002-3B3BAC16DC50}_is1", "Microsoft Visual Studio Code (User)", Some("1.89.0"), Some("Microsoft Corporation"), Scope::User);
+    assert_eq!(candidates(&cat, &e).unwrap(), vec!["Microsoft.VisualStudioCode"]);
+}
+
+#[test]
+fn winget_portables_ignored_in_all_scope() {
+    let d = tempfile::tempdir().unwrap();
+    let cat = common::fixture_catalog(d.path());
+    let e = entry("GoLang.Go_Microsoft.Winget.Source_8wekyb3d8bbwe", "Go Programming Language", Some("1.21.0"), Some("https://go.dev"), Scope::User);
+    let mut by_code = e.clone();
+    by_code.key_name = GO_KEY.into();
+    assert!(detect_all(&cat, &[by_code]).unwrap().contains_key("golang.go"));
+    let mut by_name = entry("GoLang.Go_microsoft.winget.source_8wekyb3d8bbwe", "Visual Studio Code", Some("1.0"), Some("Microsoft"), Scope::User);
+    assert!(detect_all(&cat, &[e, by_name.clone()]).unwrap().is_empty());
+    by_name.key_name = "{vscode}".into();
+    assert!(detect_all(&cat, &[by_name]).unwrap().contains_key("microsoft.visualstudiocode"));
+}
+
+#[test]
 fn ulpio_marker_wins() {
     let d = tempfile::tempdir().unwrap();
     let cat = common::fixture_catalog(d.path());

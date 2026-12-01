@@ -60,7 +60,7 @@ pub fn build_index_db(dir: &Path) -> PathBuf {
          CREATE TABLE norm_names2(norm_name TEXT NOT NULL, package INT64 NOT NULL, PRIMARY KEY(norm_name, package)) WITHOUT ROWID;
          CREATE TABLE norm_publishers2(norm_publisher TEXT NOT NULL, package INT64 NOT NULL, PRIMARY KEY(norm_publisher, package)) WITHOUT ROWID;
          INSERT INTO productcodes2 VALUES('discord',1),('discord',9),('{9febb373-7c3f-4693-a296-bebb83edf4a4}',4);
-         INSERT INTO norm_names2 VALUES('visualstudiocode',8),('claude',3);
+         INSERT INTO norm_names2 VALUES('visualstudiocode',8),('microsoftvisualstudiocode',8),('claude',3);
          INSERT INTO norm_publishers2 VALUES('microsoft',8),('anthropic',3);",
     )
     .unwrap();
