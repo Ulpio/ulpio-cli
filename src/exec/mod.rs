@@ -46,12 +46,16 @@ pub fn run_job(paths: &Paths, job: &InstallJob, file: &Path) -> InstallOutcome {
                     Some(msi_log),
                 )
             } else {
-                // Inno não escreve em stdout: pede o log por `/LOG=`.
-                let args = match &log {
+                // Inno não escreve em stdout: pede o log por `/LOG=` num arquivo próprio. Não pode
+                // ser o da captura de stdout: o Inno abre o log negando escrita compartilhada e,
+                // com o handle da captura aberto, falha ao inicializar (código 1).
+                let setup_log = log.as_ref().map(|_| setup_log_path(paths, id));
+                let args = match &setup_log {
                     Some(l) => inno_log_args(raw_args, l),
                     None => raw_args.clone(),
                 };
-                (run_installer_logged(file, &args, &job.success_codes, log.as_deref()), log.clone())
+                let shown = if args != *raw_args { setup_log } else { log.clone() };
+                (run_installer_logged(file, &args, &job.success_codes, log.as_deref()), shown)
             };
             match (outcome, shown_log) {
                 (InstallOutcome::Failed { code, reason }, Some(l)) => {
@@ -92,6 +96,10 @@ fn timestamp() -> u64 {
 fn log_path(paths: &Paths, id: &str) -> Option<PathBuf> {
     std::fs::create_dir_all(paths.logs_dir()).ok()?;
     Some(paths.logs_dir().join(format!("{id}-{}.log", timestamp())))
+}
+
+fn setup_log_path(paths: &Paths, id: &str) -> PathBuf {
+    paths.logs_dir().join(format!("{id}-{}-setup.log", timestamp()))
 }
 
 fn msi_log_path(paths: &Paths, id: &str) -> PathBuf {

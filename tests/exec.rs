@@ -139,6 +139,28 @@ fn failed_run_job_reason_mentions_log_path() {
 }
 
 #[test]
+fn inno_log_is_a_separate_file_from_captured_output() {
+    // O Inno abre o /LOG negando escrita compartilhada; se for o mesmo arquivo que o ulpio
+    // mantém aberto para capturar stdout, o setup falha ao inicializar (código 1, log vazio).
+    let d = tempfile::tempdir().unwrap();
+    let paths = Paths::with_root(d.path().join("root"));
+    let j = run_job_for(JobAction::Run { via_msiexec: false, raw_args: "/c exit 7 & rem /VERYSILENT".into() }, vec![0]);
+    let reason = match run_job(&paths, &j, Path::new(CMD)) {
+        InstallOutcome::Failed { code: Some(7), reason } => reason,
+        other => panic!("{other:?}"),
+    };
+    let shown = reason.rsplit_once("(log: ").unwrap().1.trim_end_matches(')');
+    assert!(shown.ends_with("-setup.log"), "{reason}");
+    let captured: Vec<_> = std::fs::read_dir(paths.logs_dir())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| !p.to_string_lossy().ends_with("-setup.log"))
+        .collect();
+    assert_eq!(captured.len(), 1, "{captured:?}");
+    assert_ne!(captured[0].display().to_string(), shown);
+}
+
+#[test]
 fn negative_manifest_success_code_matches() {
     // 0x80070005 como i32 negativo no manifest; o processo sai com o mesmo valor sem sinal.
     assert_eq!(run_installer(Path::new(CMD), "/c exit 2147942405", &[0, -2147024891]), InstallOutcome::Success);
