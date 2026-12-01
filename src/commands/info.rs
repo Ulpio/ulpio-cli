@@ -5,7 +5,8 @@ use anyhow::Result;
 use crate::catalog::CatalogSource;
 use crate::catalog::index::{Catalog, DEFAULT_INDEX_MAX_AGE, ensure_index};
 use crate::commands::install::{SystemOps, http_client};
-use crate::detect::detect_ids;
+use crate::commands::update::UNKNOWN_VERSION;
+use crate::detect::{detect_ids, legacy_portable};
 use crate::paths::Paths;
 use crate::resolve::{Chooser, resolve_all, settle};
 use crate::state::{AliasDb, PackageDb};
@@ -40,8 +41,10 @@ pub async fn info(
     let db = PackageDb::load(&paths.packages_file())?;
     let managed = db.get(&pkg.id);
     let detected = detect_ids(&cat, &sys.installed_apps(), std::slice::from_ref(&pkg.id))?;
-    let installed = match detected.get(&pkg.id.to_lowercase()) {
-        Some(d) => d.version.clone().unwrap_or_else(|| "versão desconhecida".into()),
+    // Portátil gerenciado sem entrada no registro (Ulpio antigo): instalado, versão desconhecida.
+    let d = detected.get(&pkg.id.to_lowercase()).cloned().or_else(|| managed.and_then(|_| legacy_portable(paths, &pkg.id)));
+    let installed = match d {
+        Some(d) => d.version.unwrap_or_else(|| UNKNOWN_VERSION.into()),
         None => "não instalado".into(),
     };
     let pinned = match managed {
