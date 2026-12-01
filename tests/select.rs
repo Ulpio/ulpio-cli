@@ -120,3 +120,47 @@ fn scoped(root_scope: &str, scopes: &[&str]) -> ulpio::catalog::manifest::Manife
     let m = scoped("", &["", "machine"]);
     assert_eq!(select_installer(&m, Arch::X64, Some(Scope::Machine)).unwrap().scope, Some(Scope::Machine));
 }
+
+fn unscoped(ty: &str, extra: &str) -> ulpio::catalog::manifest::Manifest {
+    parse_manifest(&format!(
+        "PackageIdentifier: A.B\nPackageVersion: 1.0\nInstallerType: {ty}\n{extra}Installers:\n- Architecture: x64\n  InstallerUrl: https://x/a.{ty}\n  InstallerSha256: {}\n",
+        "00".repeat(32)
+    ))
+    .unwrap()
+}
+fn scoped_job(m: &ulpio::catalog::manifest::Manifest, s: Scope) -> InstallJob {
+    let i = select_installer(m, Arch::X64, Some(s)).unwrap();
+    build_job_for_scope(m, &i, Some(s)).unwrap()
+}
+#[test] fn user_scope_inno_unscoped_adds_currentuser_unelevated() {
+    let m = unscoped("inno", "");
+    let j = scoped_job(&m, Scope::User);
+    assert_eq!(args(&j), "/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER");
+    assert!(!j.elevated);
+    // Sem escopo forçado (install), nada muda.
+    let plain = build_job(&m, &select_installer(&m, Arch::X64, None).unwrap()).unwrap();
+    assert_eq!(args(&plain), "/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART");
+    assert!(plain.elevated);
+}
+#[test] fn machine_scope_inno_unscoped_adds_allusers_elevated() {
+    let j = scoped_job(&unscoped("inno", ""), Scope::Machine);
+    assert_eq!(args(&j), "/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS");
+    assert!(j.elevated);
+}
+#[test] fn user_scope_msi_adds_per_user_properties() {
+    let j = scoped_job(&unscoped("msi", ""), Scope::User);
+    assert_eq!(args(&j), "/quiet /norestart ALLUSERS=2 MSIINSTALLPERUSER=1");
+    assert!(!j.elevated);
+    let w = scoped_job(&unscoped("wix", ""), Scope::User);
+    assert_eq!(args(&w), "/quiet /norestart ALLUSERS=2 MSIINSTALLPERUSER=1");
+}
+#[test] fn user_scope_does_not_duplicate_flags() {
+    let m = unscoped("inno", "InstallerSwitches:\n  Custom: /currentuser /NOICONS\n");
+    assert_eq!(args(&scoped_job(&m, Scope::User)), "/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /currentuser /NOICONS");
+    let m = unscoped("msi", "InstallerSwitches:\n  Custom: ALLUSERS=2\n");
+    assert_eq!(args(&scoped_job(&m, Scope::User)), "/quiet /norestart MSIINSTALLPERUSER=1 ALLUSERS=2");
+}
+#[test] fn user_scope_still_elevates_when_required() {
+    let j = scoped_job(&unscoped("inno", "ElevationRequirement: elevationRequired\n"), Scope::User);
+    assert!(j.elevated);
+}
