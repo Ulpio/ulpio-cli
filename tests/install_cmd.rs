@@ -19,6 +19,7 @@ use ulpio::commands::install::{InstallArgs, SystemOps, install};
 use ulpio::download::DownloadEvent;
 use ulpio::elevate::{ElevationError, Executor, LocalExecutor};
 use ulpio::exec::InstallOutcome;
+use ulpio::exec::arp::PortableArp;
 use ulpio::paths::Paths;
 use ulpio::resolve::NeverChooser;
 use ulpio::scheduler::{JobResult, ProgressSink};
@@ -110,6 +111,7 @@ struct FakeSys {
     local_runs: Arc<Mutex<Vec<String>>>,
     start_calls: AtomicUsize,
     path_calls: Mutex<Vec<PathBuf>>,
+    arp_calls: Mutex<Vec<PortableArp>>,
 }
 
 impl FakeSys {
@@ -124,6 +126,7 @@ impl FakeSys {
             local_runs: Arc::new(Mutex::new(Vec::new())),
             start_calls: AtomicUsize::new(0),
             path_calls: Mutex::new(Vec::new()),
+            arp_calls: Mutex::new(Vec::new()),
         }
     }
 }
@@ -133,6 +136,10 @@ impl SystemOps for FakeSys {
     fn ensure_on_path(&self, dir: &Path) -> anyhow::Result<bool> {
         self.path_calls.lock().unwrap().push(dir.to_path_buf());
         Ok(true)
+    }
+    fn register_portable(&self, rec: &PortableArp) -> anyhow::Result<()> {
+        self.arp_calls.lock().unwrap().push(rec.clone());
+        Ok(())
     }
     fn is_elevated(&self) -> bool {
         self.elevated
@@ -305,6 +312,20 @@ async fn installs_portable_and_records_without_version() {
     assert_eq!(*sys.path_calls.lock().unwrap(), vec![e.paths.bin_dir()]);
     assert_eq!(sys.start_calls.load(Ordering::SeqCst), 0);
     assert!(ui.text().contains("Pronto: 1 instalados, 0 falhas, 0 pulados"), "{}", ui.text());
+}
+
+#[tokio::test]
+async fn portable_install_registers_in_windows() {
+    let e = env().await;
+    mount(&e, &sqlite(portable_zip())).await;
+    let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
+    let code = install(&e.paths, &e.src, args(&["SQLite.SQLite"]), &NeverChooser, &ui, &sys).await.unwrap();
+    assert_eq!(code, 0, "{}", ui.text());
+    let calls = sys.arp_calls.lock().unwrap();
+    assert_eq!(calls.len(), 1, "{}", ui.text());
+    assert_eq!(calls[0].id, "SQLite.SQLite");
+    assert_eq!(calls[0].version, "3.45.0");
+    assert_eq!(calls[0].install_dir, e.paths.apps_dir().join("SQLite.SQLite"));
 }
 
 #[tokio::test]

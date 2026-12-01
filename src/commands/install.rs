@@ -14,6 +14,7 @@ use crate::catalog::index::{Catalog, CatalogPackage, DEFAULT_INDEX_MAX_AGE, ensu
 use crate::catalog::manifest::{fetch_manifest, fetch_version_entry};
 use crate::commands::pipeline::{self, OnInstalled, Planned, Problems, RunOptions};
 use crate::elevate::{ElevationError, Executor, LocalExecutor};
+use crate::exec::arp::{PortableArp, UNINSTALL_KEY, write_portable_entry};
 use crate::paths::Paths;
 use crate::resolve::{Chooser, resolve_all, settle};
 use crate::select::{InstallJob, build_job, host_arch, select_installer};
@@ -42,6 +43,8 @@ pub struct InstallArgs {
 #[async_trait]
 pub trait SystemOps: Send + Sync {
     fn ensure_on_path(&self, dir: &Path) -> Result<bool>;
+    /// Grava a entrada de um app portátil em Apps & Features (HKCU).
+    fn register_portable(&self, rec: &PortableArp) -> Result<()>;
     /// `true` se o processo já roda elevado (aí nenhum helper/UAC é necessário).
     fn is_elevated(&self) -> bool;
     /// Executor que instala no próprio processo.
@@ -55,6 +58,13 @@ pub struct RealSystem;
 impl SystemOps for RealSystem {
     fn ensure_on_path(&self, dir: &Path) -> Result<bool> {
         crate::exec::env_path::ensure_user_path_contains(dir)
+    }
+
+    fn register_portable(&self, rec: &PortableArp) -> Result<()> {
+        use winreg::RegKey;
+        use winreg::enums::HKEY_CURRENT_USER;
+        let (base, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(UNINSTALL_KEY)?;
+        write_portable_entry(&base, rec)
     }
 
     fn is_elevated(&self) -> bool {
@@ -151,7 +161,7 @@ pub async fn install(
                     job.version,
                     if job.elevated { "admin" } else { "user" }
                 );
-                planned.push(Planned { input, job, line })
+                planned.push(Planned { input, name: pkg.name.clone(), job, line })
             }
             Err(e) => failures.push((pkg.id, format!("{e:#}"), None)),
         }

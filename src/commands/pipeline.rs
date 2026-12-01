@@ -9,7 +9,8 @@ use anyhow::Result;
 use crate::commands::install::SystemOps;
 use crate::download::{DownloadEvent, DownloadFailure, DownloadOptions, spawn_downloads};
 use crate::elevate::{ElevationError, Executor};
-use crate::paths::Paths;
+use crate::exec::arp::PortableArp;
+use crate::paths::{Paths, safe_segment};
 use crate::scheduler::{self, JobResult, ProgressSink, SchedulerConfig, Stage};
 use crate::select::{InstallJob, JobAction};
 use crate::ui::Ui;
@@ -17,6 +18,8 @@ use crate::ui::Ui;
 /// Um pacote do plano. `line` é a linha do plano, já formatada pelo comando.
 pub struct Planned {
     pub input: String,
+    /// `CatalogPackage::name`.
+    pub name: String,
     pub job: InstallJob,
     pub line: String,
 }
@@ -46,12 +49,28 @@ pub trait OnInstalled: Send + Sync {
 /// o `OnInstalled` a cada job instalado.
 struct Tee<'a> {
     ui: &'a dyn Ui,
+    paths: &'a Paths,
+    sys: &'a dyn SystemOps,
     planned: &'a [Planned],
     hook: &'a dyn OnInstalled,
     /// package_id → índices do plano ainda sem resultado.
     pending: Mutex<HashMap<String, VecDeque<usize>>>,
     mismatches: Mutex<HashSet<String>>,
     hook_errors: Mutex<Vec<String>>,
+    arp_warnings: Mutex<Vec<String>>,
+}
+
+impl Tee<'_> {
+    fn register(&self, p: &Planned) -> Result<()> {
+        let id = safe_segment(&p.job.package_id)?;
+        self.sys.register_portable(&PortableArp {
+            id: p.job.package_id.clone(),
+            name: p.name.clone(),
+            version: p.job.version.clone(),
+            install_dir: self.paths.apps_dir().join(id),
+            ulpio_exe: std::env::current_exe().unwrap_or_else(|_| "ulpio.exe".into()),
+        })
+    }
 }
 
 impl ProgressSink for Tee<'_> {
@@ -67,6 +86,12 @@ impl ProgressSink for Tee<'_> {
     fn install_finished(&self, r: &JobResult) {
         let (JobResult::Installed { id, .. } | JobResult::Failed { id, .. }) = r;
         let idx = self.pending.lock().unwrap().get_mut(id).and_then(|q| q.pop_front());
+        if let (JobResult::Installed { .. }, Some(idx)) = (r, idx)
+            && matches!(self.planned[idx].job.action, JobAction::Portable { .. })
+            && let Err(e) = self.register(&self.planned[idx])
+        {
+            self.arp_warnings.lock().unwrap().push(format!("aviso: não foi possível registrar {id} no Windows: {e:#}"));
+        }
         if let (JobResult::Installed { reboot, .. }, Some(idx)) = (r, idx)
             && let Err(e) = self.hook.installed(&self.planned[idx], *reboot)
         {
@@ -150,14 +175,20 @@ pub async fn execute(
         ui.begin_installs(jobs.len());
         let tee = Tee {
             ui,
+            paths,
+            sys,
             planned: &planned,
             hook,
             pending: Mutex::new(pending),
             mismatches: Mutex::new(HashSet::new()),
             hook_errors: Mutex::new(Vec::new()),
+            arp_warnings: Mutex::new(Vec::new()),
         };
         let results = scheduler::run(jobs, rx, local, elevated, SchedulerConfig::default(), &tee).await;
         ui.finish();
+        for w in tee.arp_warnings.lock().unwrap().iter() {
+            ui.line(w);
+        }
 
         let mut portable_installed = false;
         for (p, r) in planned.iter().zip(results) {
