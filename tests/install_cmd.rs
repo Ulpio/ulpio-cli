@@ -7,6 +7,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use sha2::{Digest, Sha256};
@@ -16,12 +17,12 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use ulpio::catalog::CatalogSource;
 use ulpio::commands::install::{InstallArgs, SystemOps, install};
 use ulpio::download::DownloadEvent;
-use ulpio::elevate::{ElevationError, Executor};
+use ulpio::elevate::{ElevationError, Executor, LocalExecutor};
 use ulpio::exec::InstallOutcome;
 use ulpio::paths::Paths;
 use ulpio::resolve::NeverChooser;
 use ulpio::scheduler::{JobResult, ProgressSink};
-use ulpio::select::InstallJob;
+use ulpio::select::{InstallJob, JobAction};
 use ulpio::state::{ManagedPackage, PackageDb};
 use ulpio::ui::Ui;
 
@@ -62,28 +63,65 @@ impl Ui for MemUi {
 
 struct FakeExec {
     calls: Mutex<Vec<String>>,
+    /// Antes de instalar, espera até 2 s que este arquivo contenha o texto; senão falha.
+    wait_for: Option<(PathBuf, String)>,
 }
 
 #[async_trait]
 impl Executor for FakeExec {
     async fn execute(&self, job: InstallJob, _: PathBuf, _: bool) -> InstallOutcome {
         self.calls.lock().unwrap().push(job.package_id);
+        if let Some((file, text)) = &self.wait_for {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !std::fs::read_to_string(file).is_ok_and(|s| s.contains(text.as_str())) {
+                if Instant::now() > deadline {
+                    return InstallOutcome::Failed { code: None, reason: format!("{} sem {text}", file.display()) };
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
         InstallOutcome::Success
+    }
+}
+
+/// Executor local dos testes: portáteis de verdade (`LocalExecutor`), instaladores fingidos.
+struct FakeLocal {
+    real: LocalExecutor,
+    runs: Arc<Mutex<Vec<String>>>,
+}
+
+#[async_trait]
+impl Executor for FakeLocal {
+    async fn execute(&self, job: InstallJob, file: PathBuf, verify: bool) -> InstallOutcome {
+        match job.action {
+            JobAction::Portable { .. } => self.real.execute(job, file, verify).await,
+            JobAction::Run { .. } => {
+                self.runs.lock().unwrap().push(job.package_id);
+                InstallOutcome::Success
+            }
+        }
     }
 }
 
 struct FakeSys {
     deny: bool,
+    elevated: bool,
     exec: Arc<FakeExec>,
+    local_runs: Arc<Mutex<Vec<String>>>,
     start_calls: AtomicUsize,
     path_calls: Mutex<Vec<PathBuf>>,
 }
 
 impl FakeSys {
     fn new(deny: bool) -> FakeSys {
+        FakeSys::with_exec(deny, FakeExec { calls: Mutex::new(Vec::new()), wait_for: None })
+    }
+    fn with_exec(deny: bool, exec: FakeExec) -> FakeSys {
         FakeSys {
             deny,
-            exec: Arc::new(FakeExec { calls: Mutex::new(Vec::new()) }),
+            elevated: false,
+            exec: Arc::new(exec),
+            local_runs: Arc::new(Mutex::new(Vec::new())),
             start_calls: AtomicUsize::new(0),
             path_calls: Mutex::new(Vec::new()),
         }
@@ -95,6 +133,12 @@ impl SystemOps for FakeSys {
     fn ensure_on_path(&self, dir: &Path) -> anyhow::Result<bool> {
         self.path_calls.lock().unwrap().push(dir.to_path_buf());
         Ok(true)
+    }
+    fn is_elevated(&self) -> bool {
+        self.elevated
+    }
+    fn local_executor(&self, paths: &Paths) -> Arc<dyn Executor> {
+        Arc::new(FakeLocal { real: LocalExecutor::new(paths.clone()), runs: self.local_runs.clone() })
     }
     async fn start_elevated(&self, _: &Path) -> Result<Arc<dyn Executor>, ElevationError> {
         self.start_calls.fetch_add(1, Ordering::SeqCst);
@@ -430,4 +474,39 @@ async fn declared_package_dependencies_produce_a_warning() {
     let code = install(&e.paths, &e.src, args(&["SQLite.SQLite"]), &NeverChooser, &ui, &sys).await.unwrap();
     assert_eq!(code, 0);
     assert!(ui.text().contains("SQLite.SQLite declara dependências que o Ulpio ainda não instala automaticamente"), "{}", ui.text());
+}
+
+#[tokio::test]
+async fn already_elevated_runs_elevated_jobs_locally_without_uac_note() {
+    let e = env().await;
+    mount(&e, &go()).await;
+    let ui = MemUi::yes();
+    let mut sys = FakeSys::new(false);
+    sys.elevated = true;
+    let code = install(&e.paths, &e.src, args(&["GoLang.Go"]), &NeverChooser, &ui, &sys).await.unwrap();
+    assert_eq!(code, 0, "{}", ui.text());
+    assert_eq!(sys.start_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(*sys.local_runs.lock().unwrap(), vec!["GoLang.Go".to_string()]);
+    let t = ui.text();
+    assert!(t.contains(":: 1 pacotes, 1 exigem admin") && !t.contains("UAC"), "{t}");
+    let toml = std::fs::read_to_string(e.paths.packages_file()).unwrap();
+    assert!(toml.contains("GoLang.Go"), "{toml}");
+}
+
+#[tokio::test]
+async fn each_installed_package_is_saved_before_the_run_ends() {
+    let e = env().await;
+    mount(&e, &sqlite(portable_zip())).await;
+    mount(&e, &go()).await;
+    let ui = MemUi::yes();
+    let exec = FakeExec {
+        calls: Mutex::new(Vec::new()),
+        wait_for: Some((e.paths.packages_file(), "SQLite.SQLite".into())),
+    };
+    let sys = FakeSys::with_exec(false, exec);
+    let code = install(&e.paths, &e.src, args(&["SQLite.SQLite", "GoLang.Go"]), &NeverChooser, &ui, &sys).await.unwrap();
+    assert_eq!(code, 0, "{}", ui.text());
+    assert!(ui.text().contains("+ GoLang.Go"), "{}", ui.text());
+    let toml = std::fs::read_to_string(e.paths.packages_file()).unwrap();
+    assert!(toml.contains("SQLite.SQLite") && toml.contains("GoLang.Go"), "{toml}");
 }

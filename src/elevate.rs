@@ -30,7 +30,8 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId};
-use windows::Win32::System::Threading::{GetProcessId, WaitForSingleObject};
+use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessId, OpenProcessToken, WaitForSingleObject};
 use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 use windows::core::{PCWSTR, w};
@@ -403,6 +404,27 @@ pub fn helper_params(pipe_name: &str, root: &Path) -> Result<String, ElevationEr
         .to_str()
         .ok_or_else(|| ElevationError::Failed("raiz de dados com caracteres não Unicode".into()))?;
     Ok(format!("__elevated --pipe {} --root {}", quote_arg(pipe_name), quote_arg(root)))
+}
+
+/// `true` se o token do processo atual está elevado; qualquer erro conta como não elevado.
+pub fn process_is_elevated() -> bool {
+    let mut token = HANDLE::default();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.is_err() {
+        return false;
+    }
+    let token = OwnedHandle(token);
+    let mut elevation = TOKEN_ELEVATION::default();
+    let mut len = 0u32;
+    let ok = unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenElevation,
+            Some(std::ptr::from_mut(&mut elevation).cast()),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        )
+    };
+    ok.is_ok() && elevation.TokenIsElevated != 0
 }
 
 /// Cria o pipe, abre o helper elevado (um UAC) e espera ele conectar. `root` é a raiz de
