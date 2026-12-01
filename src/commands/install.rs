@@ -15,13 +15,14 @@ use crate::catalog::manifest::{fetch_manifest, fetch_version_entry};
 use crate::commands::pipeline::{self, OnInstalled, Planned, Problems, RunOptions};
 use crate::elevate::{ElevationError, Executor, LocalExecutor};
 use crate::exec::arp::{PortableArp, UNINSTALL_KEY, write_portable_entry};
+use crate::installed::ArpEntry;
 use crate::paths::Paths;
 use crate::resolve::{Chooser, resolve_all, settle};
 use crate::select::{InstallJob, build_job, host_arch, select_installer};
 use crate::state::{AliasDb, ManagedPackage, PackageDb};
 use crate::ui::Ui;
 
-const MANIFEST_FETCH_LIMIT: usize = 8;
+pub(crate) const MANIFEST_FETCH_LIMIT: usize = 8;
 
 #[derive(Debug, Clone, clap::Args)]
 pub struct InstallArgs {
@@ -49,6 +50,8 @@ pub trait SystemOps: Send + Sync {
     fn is_elevated(&self) -> bool;
     /// Caminhos dos executáveis dos processos em execução (os que não puderem ser abertos ficam de fora).
     fn running_executables(&self) -> Vec<PathBuf>;
+    /// Entradas de Apps & Features (chaves Uninstall de HKLM e HKCU).
+    fn installed_apps(&self) -> Vec<ArpEntry>;
     /// Executor que instala no próprio processo.
     fn local_executor(&self, paths: &Paths) -> Arc<dyn Executor>;
     async fn start_elevated(&self, root: &Path) -> Result<Arc<dyn Executor>, ElevationError>;
@@ -75,6 +78,10 @@ impl SystemOps for RealSystem {
 
     fn running_executables(&self) -> Vec<PathBuf> {
         crate::inuse::running_executables()
+    }
+
+    fn installed_apps(&self) -> Vec<ArpEntry> {
+        crate::installed::read_all()
     }
 
     fn local_executor(&self, paths: &Paths) -> Arc<dyn Executor> {
@@ -176,8 +183,9 @@ pub async fn install(
     let opts = RunOptions {
         yes: args.yes,
         dry_run: args.dry_run,
-        ignore_hash: ignore_set(&args, &planned),
+        ignore_hash: ignore_set(args.ignore_hash.as_deref(), &planned),
         done_verb: "instalados",
+        hint_command: "install",
     };
     let problems = Problems { failures, skipped };
     let hook = SaveToDb { db: Mutex::new(db), file: paths.packages_file() };
@@ -206,10 +214,11 @@ impl OnInstalled for SaveToDb {
 }
 
 /// IDs (minúsculos) cujo hash divergente é tolerado neste comando; nunca é persistido.
-fn ignore_set(args: &InstallArgs, planned: &[Planned]) -> HashSet<String> {
-    match &args.ignore_hash {
+/// `Some([])` (flag sem valores) vale para todos os pacotes do plano.
+pub(crate) fn ignore_set(ignore_hash: Option<&[String]>, planned: &[Planned]) -> HashSet<String> {
+    match ignore_hash {
         None => HashSet::new(),
-        Some(v) if v.is_empty() => planned.iter().map(|p| p.job.package_id.to_lowercase()).collect(),
+        Some([]) => planned.iter().map(|p| p.job.package_id.to_lowercase()).collect(),
         Some(v) => {
             let wanted: HashSet<String> = v.iter().map(|s| s.to_lowercase()).collect();
             planned

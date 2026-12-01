@@ -5,6 +5,7 @@ use clap::Parser;
 use ulpio::catalog::CatalogSource;
 use ulpio::cli::{Cli, Command};
 use ulpio::commands::install::{RealSystem, install};
+use ulpio::commands::update::{UpdateArgs, update};
 use ulpio::paths::Paths;
 use ulpio::resolve::{Chooser, NeverChooser, TerminalChooser};
 use ulpio::ui::RealUi;
@@ -23,26 +24,36 @@ fn main() {
 
 fn run(cli: Cli) -> anyhow::Result<i32> {
     let rt = tokio::runtime::Runtime::new()?;
-    match cli.command {
-        None => {
-            println!("ulpio {}: update chega no próximo plano", env!("CARGO_PKG_VERSION"));
-            Ok(0)
-        }
-        Some(Command::Elevated { pipe, root }) => {
+    let command = cli.command.unwrap_or(Command::Update(UpdateArgs {
+        pkgs: vec![],
+        yes: false,
+        dry_run: false,
+        ignore_hash: None,
+    }));
+    match command {
+        Command::Elevated { pipe, root } => {
             rt.block_on(ulpio::elevate::run_elevated_helper(&pipe, root))?;
             Ok(0)
         }
-        Some(Command::Config { key, value }) => {
+        Command::Config { key, value } => {
             let paths = Paths::from_env()?;
             ulpio::commands::config::run_config(&paths, key, value, &RealUi::new())
         }
-        Some(Command::Install(args)) => {
+        Command::Install(args) => {
             let paths = Paths::from_env()?;
             let src = CatalogSource::from_env();
             let chooser: Box<dyn Chooser> =
                 if args.yes { Box::new(NeverChooser) } else { Box::new(TerminalChooser) };
             let ui = RealUi::new();
             rt.block_on(install(&paths, &src, args, chooser.as_ref(), &ui, &RealSystem))
+        }
+        Command::Update(args) => {
+            let paths = Paths::from_env()?;
+            let src = CatalogSource::from_env();
+            let chooser: Box<dyn Chooser> =
+                if args.yes { Box::new(NeverChooser) } else { Box::new(TerminalChooser) };
+            let ui = RealUi::new();
+            rt.block_on(update(&paths, &src, args, chooser.as_ref(), &ui, &RealSystem))
         }
     }
 }

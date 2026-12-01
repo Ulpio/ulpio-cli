@@ -38,6 +38,8 @@ pub struct RunOptions {
     pub ignore_hash: HashSet<String>,
     /// `"instalados"` ou `"atualizados"`.
     pub done_verb: &'static str,
+    /// Comando sugerido na dica de hash divergente (`"install"` ou `"update"`).
+    pub hint_command: &'static str,
 }
 
 /// Chamado assim que cada job termina com sucesso (não no fim da execução).
@@ -214,7 +216,7 @@ pub async fn execute(
                         .lock()
                         .unwrap()
                         .contains(&id)
-                        .then(|| format!("ulpio install {id} --ignore-hash"));
+                        .then(|| format!("ulpio {} {id} --ignore-hash", opts.hint_command));
                     failures.push((id, format!("[{}] {reason}", stage_name(stage)), hint));
                 }
             }
