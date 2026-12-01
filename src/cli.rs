@@ -17,6 +17,13 @@ pub struct Cli {
 pub enum Command {
     /// Instala um ou mais pacotes
     Install(InstallArgs),
+    /// Mostra ou altera configurações (ex.: `ulpio config update-scope all`)
+    Config {
+        /// Chave (ex.: update-scope)
+        key: Option<String>,
+        /// Novo valor
+        value: Option<String>,
+    },
     /// Interno: helper elevado que atende o processo principal por um named pipe.
     #[command(name = "__elevated", hide = true)]
     Elevated {

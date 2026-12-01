@@ -32,7 +32,7 @@ pub struct AliasDb {
 }
 
 /// Lê o arquivo; `None` se ausente.
-fn read_optional(path: &Path) -> Result<Option<String>> {
+pub(crate) fn read_optional(path: &Path) -> Result<Option<String>> {
     match std::fs::read_to_string(path) {
         Ok(s) => Ok(Some(s)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -41,7 +41,7 @@ fn read_optional(path: &Path) -> Result<Option<String>> {
 }
 
 /// Grava de forma atômica: `<arquivo>.tmp` no mesmo diretório e rename.
-fn atomic_write(path: &Path, content: &str) -> Result<()> {
+pub(crate) fn atomic_write(path: &Path, content: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("criando {}", parent.display()))?;

@@ -1,0 +1,89 @@
+use std::sync::Mutex;
+
+use ulpio::commands::config::run_config;
+use ulpio::config::{Config, UpdateScope};
+use ulpio::download::DownloadEvent;
+use ulpio::paths::Paths;
+use ulpio::scheduler::{JobResult, ProgressSink};
+use ulpio::ui::Ui;
+
+#[derive(Default)]
+struct MemUi {
+    lines: Mutex<Vec<String>>,
+}
+
+impl ProgressSink for MemUi {
+    fn download(&self, _: &DownloadEvent) {}
+    fn install_started(&self, _: &str) {}
+    fn install_finished(&self, _: &JobResult) {}
+}
+
+impl Ui for MemUi {
+    fn line(&self, s: &str) {
+        self.lines.lock().unwrap().push(s.to_string());
+    }
+    fn confirm(&self, _: &str) -> bool {
+        true
+    }
+    fn begin_installs(&self, _: usize) {}
+    fn finish(&self) {}
+}
+
+fn s(x: &str) -> Option<String> {
+    Some(x.to_string())
+}
+
+#[test]
+fn missing_file_is_default() {
+    let d = tempfile::tempdir().unwrap();
+    let c = Config::load(&d.path().join("config.toml")).unwrap();
+    assert_eq!(c.update_scope, UpdateScope::Ulpio);
+    assert!(!c.first_run_asked);
+}
+
+#[test]
+fn roundtrip() {
+    let d = tempfile::tempdir().unwrap();
+    let f = d.path().join("config.toml");
+    let c = Config { update_scope: UpdateScope::All, first_run_asked: true };
+    c.save(&f).unwrap();
+    assert!(std::fs::read_to_string(&f).unwrap().contains("update_scope = \"all\""));
+    assert_eq!(Config::load(&f).unwrap(), c);
+}
+
+#[test]
+fn corrupt_file_errors_with_path() {
+    let d = tempfile::tempdir().unwrap();
+    let f = d.path().join("config.toml");
+    std::fs::write(&f, "update_scope = [").unwrap();
+    let e = Config::load(&f).unwrap_err();
+    assert!(format!("{e:#}").contains("config.toml"));
+}
+
+#[test]
+fn set_scope_marks_asked() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = Paths::with_root(d.path().to_path_buf());
+    let ui = MemUi::default();
+    assert_eq!(run_config(&paths, s("update-scope"), s("all"), &ui).unwrap(), 0);
+    let c = Config::load(&paths.config_file()).unwrap();
+    assert_eq!(c.update_scope, UpdateScope::All);
+    assert!(c.first_run_asked);
+    run_config(&paths, None, None, &ui).unwrap();
+    assert_eq!(ui.lines.lock().unwrap().last().unwrap(), "update-scope = all");
+}
+
+#[test]
+fn invalid_value_fails() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = Paths::with_root(d.path().to_path_buf());
+    let ui = MemUi::default();
+    assert_eq!(run_config(&paths, s("update-scope"), s("tudo"), &ui).unwrap(), 1);
+    assert!(!paths.config_file().exists());
+    assert_eq!(
+        ui.lines.lock().unwrap()[0],
+        "erro: valor inválido para update-scope: tudo (use ulpio ou all)"
+    );
+    assert_eq!(run_config(&paths, s("foo"), None, &ui).unwrap(), 1);
+    assert_eq!(ui.lines.lock().unwrap()[1], "erro: chave desconhecida: foo");
+}
