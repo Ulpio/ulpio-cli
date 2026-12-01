@@ -39,6 +39,14 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
             let paths = Paths::from_env()?;
             ulpio::commands::config::run_config(&paths, key, value, &RealUi::new())
         }
+        Command::Pin { pkgs } => {
+            let paths = Paths::from_env()?;
+            ulpio::commands::pin::pin(&paths, &pkgs, true, &RealUi::new())
+        }
+        Command::Unpin { pkgs } => {
+            let paths = Paths::from_env()?;
+            ulpio::commands::pin::pin(&paths, &pkgs, false, &RealUi::new())
+        }
         Command::Install(args) => {
             let paths = Paths::from_env()?;
             let src = CatalogSource::from_env();
