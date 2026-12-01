@@ -1,23 +1,22 @@
 //! `ulpio install`: resolve nomes, busca manifests, mostra o plano, baixa e instala.
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use async_trait::async_trait;
 use futures_util::StreamExt;
 
 use crate::catalog::CatalogSource;
 use crate::catalog::index::{Catalog, CatalogPackage, DEFAULT_INDEX_MAX_AGE, ensure_index};
 use crate::catalog::manifest::{fetch_manifest, fetch_version_entry};
-use crate::download::{DownloadEvent, DownloadFailure, DownloadOptions, spawn_downloads};
+use crate::commands::pipeline::{self, OnInstalled, Planned, Problems, RunOptions};
 use crate::elevate::{ElevationError, Executor, LocalExecutor};
 use crate::paths::Paths;
 use crate::resolve::{Chooser, resolve_all, settle};
-use crate::scheduler::{self, JobResult, ProgressSink, SchedulerConfig, Stage};
-use crate::select::{InstallJob, JobAction, build_job, host_arch, select_installer};
+use crate::select::{InstallJob, build_job, host_arch, select_installer};
 use crate::state::{AliasDb, ManagedPackage, PackageDb};
 use crate::ui::Ui;
 
@@ -43,6 +42,10 @@ pub struct InstallArgs {
 #[async_trait]
 pub trait SystemOps: Send + Sync {
     fn ensure_on_path(&self, dir: &Path) -> Result<bool>;
+    /// `true` se o processo já roda elevado (aí nenhum helper/UAC é necessário).
+    fn is_elevated(&self) -> bool;
+    /// Executor que instala no próprio processo.
+    fn local_executor(&self, paths: &Paths) -> Arc<dyn Executor>;
     async fn start_elevated(&self, root: &Path) -> Result<Arc<dyn Executor>, ElevationError>;
 }
 
@@ -52,6 +55,14 @@ pub struct RealSystem;
 impl SystemOps for RealSystem {
     fn ensure_on_path(&self, dir: &Path) -> Result<bool> {
         crate::exec::env_path::ensure_user_path_contains(dir)
+    }
+
+    fn is_elevated(&self) -> bool {
+        crate::elevate::process_is_elevated()
+    }
+
+    fn local_executor(&self, paths: &Paths) -> Arc<dyn Executor> {
+        Arc::new(LocalExecutor::new(paths.clone()))
     }
 
     async fn start_elevated(&self, root: &Path) -> Result<Arc<dyn Executor>, ElevationError> {
@@ -67,32 +78,6 @@ pub fn http_client() -> Result<reqwest::Client> {
         .build()?)
 }
 
-/// Repassa os eventos à `Ui` e lembra quais downloads falharam por hash divergente.
-struct Tee<'a> {
-    ui: &'a dyn Ui,
-    mismatches: Mutex<HashSet<String>>,
-}
-
-impl ProgressSink for Tee<'_> {
-    fn download(&self, ev: &DownloadEvent) {
-        if let DownloadEvent::Failed { package_id, reason: DownloadFailure::HashMismatch { .. } } = ev {
-            self.mismatches.lock().unwrap().insert(package_id.clone());
-        }
-        self.ui.download(ev);
-    }
-    fn install_started(&self, id: &str) {
-        self.ui.install_started(id);
-    }
-    fn install_finished(&self, r: &JobResult) {
-        self.ui.install_finished(r);
-    }
-}
-
-struct Planned {
-    input: String,
-    job: InstallJob,
-}
-
 async fn plan_one(
     client: &reqwest::Client,
     paths: &Paths,
@@ -103,14 +88,6 @@ async fn plan_one(
     let manifest = fetch_manifest(client, paths, src, &entry).await?;
     let inst = select_installer(&manifest, host_arch())?;
     Ok((build_job(&manifest, &inst)?, manifest.declares_package_dependencies()))
-}
-
-fn stage_name(s: Stage) -> &'static str {
-    match s {
-        Stage::Download => "download",
-        Stage::Elevation => "elevação",
-        Stage::Install => "instalação",
-    }
 }
 
 pub async fn install(
@@ -142,7 +119,7 @@ pub async fn install(
     for (input, reason) in unresolved {
         failures.push((input, reason, None));
     }
-    let mut db = PackageDb::load(&paths.packages_file())?;
+    let db = PackageDb::load(&paths.packages_file())?;
     let mut skipped: Vec<String> = Vec::new();
     let mut to_plan = Vec::new();
     for (input, pkg) in resolved {
@@ -168,142 +145,47 @@ pub async fn install(
                         job.package_id
                     ));
                 }
-                planned.push(Planned { input, job })
+                let line = format!(
+                    "  {input} → {} ({}) [{}]",
+                    job.package_id,
+                    job.version,
+                    if job.elevated { "admin" } else { "user" }
+                );
+                planned.push(Planned { input, job, line })
             }
             Err(e) => failures.push((pkg.id, format!("{e:#}"), None)),
         }
     }
 
-    // Problemas anteriores à instalação (nome ambíguo/não encontrado, já gerenciado, manifest)
-    // saem junto do plano, antes da confirmação; o resumo final mostra só os posteriores.
-    let mut shown_failures = 0usize;
-    let mut skipped_shown = false;
-    if !planned.is_empty() {
-        let admin = planned.iter().filter(|p| p.job.elevated).count();
-        for p in &planned {
-            ui.line(&format!(
-                "  {} → {} ({}) [{}]",
-                p.input,
-                p.job.package_id,
-                p.job.version,
-                if p.job.elevated { "admin" } else { "user" }
-            ));
-        }
-        let uac = if admin > 0 { " (1 UAC)" } else { "" };
-        report_problems(ui, &failures, &skipped);
-        (shown_failures, skipped_shown) = (failures.len(), true);
-        ui.line(&format!(":: {} pacotes, {admin} exigem admin{uac}", planned.len()));
-        if args.dry_run {
-            return Ok(i32::from(!failures.is_empty()));
-        }
-        if !args.yes && !ui.confirm("Continuar? [S/n]") {
-            ui.line("Cancelado.");
-            return Ok(1);
-        }
-    }
-
-    let mut installed_lines: Vec<String> = Vec::new();
-    let mut installed_count = 0usize;
-    if !planned.is_empty() {
-        let jobs: Vec<InstallJob> = planned.iter().map(|p| p.job.clone()).collect();
-        let elevated: Result<Arc<dyn Executor>, ElevationError> = if jobs.iter().any(|j| j.elevated) {
-            sys.start_elevated(&paths.root).await
-        } else {
-            Err(ElevationError::Failed("nenhum job exige elevação".into()))
-        };
-        let local: Arc<dyn Executor> = Arc::new(LocalExecutor::new(paths.clone()));
-        let ignore = ignore_set(&args, &planned);
-        let rx = spawn_downloads(
-            client.clone(),
-            paths,
-            jobs.clone(),
-            DownloadOptions { ignore_hash: ignore, ..DownloadOptions::default() },
-        );
-        ui.begin_installs(jobs.len());
-        let tee = Tee { ui, mismatches: Mutex::new(HashSet::new()) };
-        let results = scheduler::run(jobs, rx, local, elevated, SchedulerConfig::default(), &tee).await;
-        ui.finish();
-
-        let mut portable_installed = false;
-        for (p, r) in planned.iter().zip(results) {
-            match r {
-                JobResult::Installed { id, reboot, hash_ignored } => {
-                    installed_count += 1;
-                    portable_installed |= matches!(p.job.action, JobAction::Portable { .. });
-                    db.upsert(ManagedPackage {
-                        id: id.clone(),
-                        source: "winget".into(),
-                        alias: (!p.input.eq_ignore_ascii_case(&id)).then(|| p.input.clone()),
-                        pinned: p.job.auto_pin,
-                        auto_pinned: p.job.auto_pin,
-                    });
-                    let mut line = format!("  + {id} {}", p.job.version);
-                    if p.job.auto_pin {
-                        line.push_str(" (auto-pin)");
-                    }
-                    if reboot {
-                        line.push_str(" (reinicialização necessária)");
-                    }
-                    if hash_ignored {
-                        line.push_str(" (hash ignorado)");
-                    }
-                    installed_lines.push(line);
-                }
-                JobResult::Failed { id, stage, reason } => {
-                    let hint = tee
-                        .mismatches
-                        .lock()
-                        .unwrap()
-                        .contains(&id)
-                        .then(|| format!("ulpio install {id} --ignore-hash"));
-                    failures.push((id, format!("[{}] {reason}", stage_name(stage)), hint));
-                }
-            }
-        }
-        // Falha ao gravar o estado não impede o resumo: vira uma linha de falha (exit 1).
-        if installed_count > 0 {
-            if let Err(e) = db.save(&paths.packages_file()) {
-                failures.push((
-                    "packages.toml".into(),
-                    format!("não foi possível gravar {}: {e:#}", paths.packages_file().display()),
-                    None,
-                ));
-            }
-        }
-        if portable_installed {
-            match sys.ensure_on_path(&paths.bin_dir()) {
-                Ok(true) => ui.line("PATH atualizado: abra um novo terminal para usar os comandos instalados."),
-                Ok(false) => {}
-                Err(e) => ui.line(&format!(
-                    "aviso: não foi possível adicionar {} ao PATH: {e:#}",
-                    paths.bin_dir().display()
-                )),
-            }
-        }
-    }
-
-    for l in &installed_lines {
-        ui.line(l);
-    }
-    report_problems(ui, &failures[shown_failures..], if skipped_shown { &[] } else { &skipped });
-    ui.line(&format!(
-        ":: Pronto: {installed_count} instalados, {} falhas, {} pulados ({:.1}s)",
-        failures.len(),
-        skipped.len(),
-        started.elapsed().as_secs_f32()
-    ));
-    Ok(i32::from(!failures.is_empty()))
+    let opts = RunOptions {
+        yes: args.yes,
+        dry_run: args.dry_run,
+        ignore_hash: ignore_set(&args, &planned),
+        done_verb: "instalados",
+    };
+    let problems = Problems { failures, skipped };
+    let hook = SaveToDb { db: Mutex::new(db), file: paths.packages_file() };
+    pipeline::execute(paths, &client, planned, problems, opts, ui, sys, &hook, started).await
 }
 
-fn report_problems(ui: &dyn Ui, failures: &[(String, String, Option<String>)], skipped: &[String]) {
-    for s in skipped {
-        ui.line(&format!("  = {s}"));
-    }
-    for (name, reason, hint) in failures {
-        ui.line(&format!("  ! {name}: {reason}"));
-        if let Some(h) = hint {
-            ui.line(&format!("      dica: {h}"));
-        }
+/// Registra cada pacote instalado em `packages.toml` assim que ele termina.
+struct SaveToDb {
+    db: Mutex<PackageDb>,
+    file: PathBuf,
+}
+
+impl OnInstalled for SaveToDb {
+    fn installed(&self, p: &Planned, _reboot: bool) -> Result<()> {
+        let id = &p.job.package_id;
+        let mut db = self.db.lock().unwrap();
+        db.upsert(ManagedPackage {
+            id: id.clone(),
+            source: "winget".into(),
+            alias: (!p.input.eq_ignore_ascii_case(id)).then(|| p.input.clone()),
+            pinned: p.job.auto_pin,
+            auto_pinned: p.job.auto_pin,
+        });
+        db.save(&self.file).with_context(|| format!("não foi possível gravar {}", self.file.display()))
     }
 }
 
