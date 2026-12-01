@@ -29,6 +29,7 @@ fn inst(require_explicit_upgrade: bool) -> EffectiveInstaller {
         commands: vec![],
         install_modes: vec![],
         require_explicit_upgrade,
+        default_install_location: None,
     }
 }
 

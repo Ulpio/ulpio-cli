@@ -451,3 +451,26 @@ async fn named_exe_install_with_msi_only_manifest_fails() {
     assert!(t.contains("! GoLang.Go: sem instalador compatível com a instalação atual (exe)"), "{t}");
     assert!(sys.exec.calls.lock().unwrap().is_empty());
 }
+
+/// MSI sem InstallLocation/DisplayIcon (7-Zip): o diretório vem do `DefaultInstallLocation` do manifest.
+#[tokio::test]
+async fn msi_in_use_detected_via_manifest_default_install_location() {
+    let e = env().await;
+    let mut p = Pkg { kind: Kind::Msi, ..go() };
+    p.extra = "  InstallationMetadata:
+    DefaultInstallLocation: '%ProgramFiles%\\FooApp'
+";
+    mount(&e, &no_download(p)).await;
+    manage(&e, &[("GoLang.Go", false)]);
+    let mut g = ArpEntry { msi: true, ..go_entry("1.21.0", Scope::Machine) };
+    g.install_location = None;
+    g.display_icon = None;
+    let mut sys = sys_with(vec![g]);
+    let pf = std::env::var("ProgramFiles").unwrap();
+    sys.running = vec![PathBuf::from(format!(r"{pf}\FooApp\foo.exe"))];
+    let ui = MemUi::yes();
+    let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("= GoLang.Go: em uso"), "{t}");
+}
