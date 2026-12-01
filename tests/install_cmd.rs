@@ -52,6 +52,7 @@ impl Ui for MemUi {
         self.lines.lock().unwrap().push(s.to_string());
     }
     fn confirm(&self, _: &str) -> bool {
+        self.lines.lock().unwrap().push("<confirm>".into());
         self.prompts.fetch_add(1, Ordering::SeqCst);
         self.answer
     }
@@ -348,6 +349,22 @@ async fn declined_confirmation_installs_nothing() {
     let code = install(&e.paths, &e.src, a, &NeverChooser, &ui, &sys).await.unwrap();
     assert_eq!(code, 1);
     assert_eq!(ui.prompts.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn unresolved_names_are_shown_before_confirmation() {
+    let e = env().await;
+    let mut p = sqlite(portable_zip());
+    p.expect_downloads = Some(0);
+    mount(&e, &p).await;
+    let (ui, sys) = (MemUi::default(), FakeSys::new(false)); // responde "não"
+    let mut a = args(&["SQLite.SQLite", "naoexiste"]);
+    a.yes = false;
+    install(&e.paths, &e.src, a, &NeverChooser, &ui, &sys).await.unwrap();
+    let lines = ui.lines.lock().unwrap().clone();
+    let problem = lines.iter().position(|l| l.contains("naoexiste")).expect("problema não mostrado");
+    let confirm = lines.iter().position(|l| l == "<confirm>").unwrap();
+    assert!(problem < confirm, "{lines:#?}");
 }
 
 #[tokio::test]

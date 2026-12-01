@@ -174,6 +174,10 @@ pub async fn install(
         }
     }
 
+    // Problemas anteriores à instalação (nome ambíguo/não encontrado, já gerenciado, manifest)
+    // saem junto do plano, antes da confirmação; o resumo final mostra só os posteriores.
+    let mut shown_failures = 0usize;
+    let mut skipped_shown = false;
     if !planned.is_empty() {
         let admin = planned.iter().filter(|p| p.job.elevated).count();
         for p in &planned {
@@ -186,9 +190,10 @@ pub async fn install(
             ));
         }
         let uac = if admin > 0 { " (1 UAC)" } else { "" };
+        report_problems(ui, &failures, &skipped);
+        (shown_failures, skipped_shown) = (failures.len(), true);
         ui.line(&format!(":: {} pacotes, {admin} exigem admin{uac}", planned.len()));
         if args.dry_run {
-            report_problems(ui, &failures, &skipped);
             return Ok(i32::from(!failures.is_empty()));
         }
         if !args.yes && !ui.confirm("Continuar? [S/n]") {
@@ -280,7 +285,7 @@ pub async fn install(
     for l in &installed_lines {
         ui.line(l);
     }
-    report_problems(ui, &failures, &skipped);
+    report_problems(ui, &failures[shown_failures..], if skipped_shown { &[] } else { &skipped });
     ui.line(&format!(
         ":: Pronto: {installed_count} instalados, {} falhas, {} pulados ({:.1}s)",
         failures.len(),
