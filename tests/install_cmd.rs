@@ -241,6 +241,7 @@ async fn each_installed_package_is_saved_before_the_run_ends() {
     let ui = MemUi::yes();
     let exec = FakeExec {
         calls: Mutex::new(Vec::new()),
+        actions: Mutex::new(Vec::new()),
         wait_for: Some((e.paths.packages_file(), "SQLite.SQLite".into())),
     };
     let sys = FakeSys::with_exec(false, exec);

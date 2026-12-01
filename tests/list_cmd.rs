@@ -22,6 +22,7 @@ fn entry(key: &str, name: &str, ver: Option<&str>, publisher: Option<&str>, scop
         display_icon: None,
         scope,
         ulpio_id: None,
+        msi: false,
     }
 }
 

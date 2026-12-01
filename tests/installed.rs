@@ -100,3 +100,22 @@ fn reads_ulpio_marker() {
     assert_eq!(entries[0].ulpio_id.as_deref(), Some("jqlang.jq"));
     assert_eq!(entries[0].install_location, Some(PathBuf::from(r"C:\ulpio\apps\jqlang.jq")));
 }
+
+#[test]
+fn reads_windows_installer_flag() {
+    let b = TestBase::new();
+    let (msi, _) = b.key.create_subkey("{23170F69-40C1-2702-2604-000001000000}").unwrap();
+    msi.set_value("DisplayName", &"7-Zip 26.04 (x64 edition)").unwrap();
+    msi.set_value("WindowsInstaller", &1u32).unwrap();
+    let (exe, _) = b.key.create_subkey("7-Zip").unwrap();
+    exe.set_value("DisplayName", &"7-Zip 26.06 (x64)").unwrap();
+    let (zero, _) = b.key.create_subkey("Zero").unwrap();
+    zero.set_value("DisplayName", &"Zero").unwrap();
+    zero.set_value("WindowsInstaller", &0u32).unwrap();
+
+    let entries = read_entries(&b.key, Scope::Machine);
+    let msi_of = |k: &str| entries.iter().find(|e| e.key_name == k).unwrap().msi;
+    assert!(msi_of("{23170F69-40C1-2702-2604-000001000000}"));
+    assert!(!msi_of("7-Zip"));
+    assert!(!msi_of("Zero"));
+}

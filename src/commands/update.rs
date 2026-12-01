@@ -21,7 +21,7 @@ use crate::installed::ArpEntry;
 use crate::inuse::{app_dir, is_in_use, is_running};
 use crate::paths::{Paths, safe_segment};
 use crate::resolve::{Chooser, resolve_all, settle};
-use crate::select::{InstallJob, JobAction, SelectError, build_job_for_scope, host_arch, select_installer};
+use crate::select::{InstallJob, JobAction, SelectError, Tech, build_job_for_scope, host_arch, select_installer_for};
 use crate::state::{AliasDb, PackageDb};
 use crate::ui::Ui;
 use crate::version::{compare, is_comparable};
@@ -131,11 +131,17 @@ pub async fn update(
             continue;
         }
         let scope = o.entry.scope;
-        let inst = match select_installer(&m, host_arch(), Some(scope)) {
+        // Mesmo escopo e mesma tecnologia (MSI ou não) da instalação: senão o app duplica.
+        let tech = Tech::of_msi(o.entry.msi);
+        let inst = match select_installer_for(&m, host_arch(), Some(scope), Some(tech)) {
             Ok(i) => i,
-            // Na atualização em massa, falta de instalador no escopo da instalação é pulo, não falha.
+            // Na atualização em massa, falta de instalador compatível com a instalação é pulo, não falha.
             Err(SelectError::NoInstallerForScope(s)) if !o.named => {
                 skipped.push(format!("{id}: sem instalador para o escopo {s}"));
+                continue;
+            }
+            Err(e @ SelectError::NoInstallerForTech(_)) if !o.named => {
+                skipped.push(format!("{id}: {e}"));
                 continue;
             }
             Err(e) => {

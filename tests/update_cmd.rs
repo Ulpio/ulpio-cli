@@ -13,6 +13,7 @@ use ulpio::catalog::manifest::Scope;
 use ulpio::commands::update::{UpdateArgs, update};
 use ulpio::config::{Config, UpdateScope};
 use ulpio::installed::ArpEntry;
+use ulpio::select::JobAction;
 use ulpio::resolve::NeverChooser;
 use ulpio::state::{ManagedPackage, PackageDb};
 
@@ -28,6 +29,7 @@ fn entry(key: &str, name: &str, ver: Option<&str>, publisher: Option<&str>, scop
         display_icon: None,
         scope,
         ulpio_id: None,
+        msi: false,
     }
 }
 
@@ -403,4 +405,49 @@ async fn portable_running_through_alias_is_skipped() {
     let t = ui.text();
     assert_eq!(code, 0, "{t}");
     assert!(t.contains("= SQLite.SQLite: em uso"), "{t}");
+}
+
+/// Instalação MSI (`WindowsInstaller`=1) + manifest com nullsoft e MSI: o update usa o MSI
+/// (senão o nullsoft criaria uma segunda entrada em Apps & Features, como no 7-Zip).
+#[tokio::test]
+async fn msi_install_is_updated_with_msi_installer() {
+    let e = env().await;
+    let p = Pkg { kind: Kind::ExeAndMsi, ..go() };
+    mount(&e, &p).await;
+    manage(&e, &[("GoLang.Go", false)]);
+    let g = ArpEntry { msi: true, ..go_entry("1.21.0", Scope::Machine) };
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![g]));
+    let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("  GoLang.Go  1.21.0 → 1.22.0 [admin]"), "{t}");
+    let actions = sys.exec.actions.lock().unwrap();
+    assert!(matches!(actions.as_slice(), [JobAction::Run { via_msiexec: true, .. }]), "{actions:?}");
+}
+
+#[tokio::test]
+async fn mass_update_skips_exe_install_with_msi_only_manifest() {
+    let e = env().await;
+    mount(&e, &no_download(Pkg { kind: Kind::Msi, ..go() })).await;
+    manage(&e, &[("GoLang.Go", false)]);
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![go_entry("1.21.0", Scope::Machine)]));
+    let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("= GoLang.Go: sem instalador compatível com a instalação atual (exe)"), "{t}");
+    assert!(!t.contains("! GoLang.Go"), "{t}");
+    assert!(sys.exec.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn named_exe_install_with_msi_only_manifest_fails() {
+    let e = env().await;
+    mount(&e, &no_download(Pkg { kind: Kind::Msi, ..go() })).await;
+    manage(&e, &[("GoLang.Go", false)]);
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![go_entry("1.21.0", Scope::Machine)]));
+    let code = update(&e.paths, &e.src, args(&["GoLang.Go"]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 1, "{t}");
+    assert!(t.contains("! GoLang.Go: sem instalador compatível com a instalação atual (exe)"), "{t}");
+    assert!(sys.exec.calls.lock().unwrap().is_empty());
 }

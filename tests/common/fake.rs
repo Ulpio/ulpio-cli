@@ -74,6 +74,8 @@ impl Ui for MemUi {
 
 pub struct FakeExec {
     pub calls: Mutex<Vec<String>>,
+    /// Ação de cada job recebido (ex.: `via_msiexec`).
+    pub actions: Mutex<Vec<JobAction>>,
     /// Antes de instalar, espera até 2 s que este arquivo contenha o texto; senão falha.
     pub wait_for: Option<(PathBuf, String)>,
 }
@@ -81,6 +83,7 @@ pub struct FakeExec {
 #[async_trait]
 impl Executor for FakeExec {
     async fn execute(&self, job: InstallJob, _: PathBuf, _: bool) -> InstallOutcome {
+        self.actions.lock().unwrap().push(job.action.clone());
         self.calls.lock().unwrap().push(job.package_id);
         if let Some((file, text)) = &self.wait_for {
             let deadline = Instant::now() + Duration::from_secs(2);
@@ -133,7 +136,7 @@ pub struct FakeSys {
 
 impl FakeSys {
     pub fn new(deny: bool) -> FakeSys {
-        FakeSys::with_exec(deny, FakeExec { calls: Mutex::new(Vec::new()), wait_for: None })
+        FakeSys::with_exec(deny, FakeExec { calls: Mutex::new(Vec::new()), actions: Mutex::new(Vec::new()), wait_for: None })
     }
     pub fn with_exec(deny: bool, exec: FakeExec) -> FakeSys {
         FakeSys {
@@ -208,6 +211,10 @@ pub enum Kind {
     Elevated,
     /// Inno sem `Scope` nem `ElevationRequirement`.
     Inno,
+    /// Só MSI, `Scope: machine`.
+    Msi,
+    /// Nullsoft e MSI, ambos `Scope: machine` (como o 7-Zip).
+    ExeAndMsi,
 }
 
 pub struct Pkg {
@@ -269,6 +276,17 @@ pub async fn mount(e: &Env, p: &Pkg) {
         Kind::Inno => format!(
             "PackageIdentifier: {id}\nPackageVersion: {v}\nInstallerType: inno\n\
              Installers:\n- Architecture: neutral\n  InstallerUrl: {url}\n  InstallerSha256: {sha}\n",
+            id = p.id, v = p.version, sha = hex::encode(sha)
+        ),
+        Kind::Msi => format!(
+            "PackageIdentifier: {id}\nPackageVersion: {v}\nScope: machine\n\
+             Installers:\n- Architecture: x64\n  InstallerType: msi\n  InstallerUrl: {url}\n  InstallerSha256: {sha}\n",
+            id = p.id, v = p.version, sha = hex::encode(sha)
+        ),
+        Kind::ExeAndMsi => format!(
+            "PackageIdentifier: {id}\nPackageVersion: {v}\nScope: machine\n\
+             Installers:\n- Architecture: x64\n  InstallerType: nullsoft\n  InstallerUrl: {url}\n  InstallerSha256: {sha}\n\
+             - Architecture: x64\n  InstallerType: msi\n  InstallerUrl: {url}\n  InstallerSha256: {sha}\n",
             id = p.id, v = p.version, sha = hex::encode(sha)
         ),
     };
