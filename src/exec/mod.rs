@@ -1,5 +1,6 @@
 //! Execução local de instalações: instaladores silenciosos e apps portáteis.
 
+pub mod arp;
 pub mod env_path;
 pub mod portable;
 
