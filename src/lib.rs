@@ -10,6 +10,7 @@ pub mod select;
 pub mod download;
 pub mod exec;
 pub mod installed;
+pub mod inuse;
 pub mod detect;
 pub mod elevate;
 pub mod scheduler;
