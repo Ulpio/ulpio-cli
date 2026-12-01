@@ -20,6 +20,16 @@ pub enum Command {
     Install(InstallArgs),
     /// Atualiza os pacotes desatualizados (todos, ou os citados)
     Update(UpdateArgs),
+    /// Fixa pacotes: `ulpio update` não os atualiza
+    Pin {
+        #[arg(required = true)]
+        pkgs: Vec<String>,
+    },
+    /// Libera pacotes fixados para atualizar
+    Unpin {
+        #[arg(required = true)]
+        pkgs: Vec<String>,
+    },
     /// Mostra ou altera configurações (ex.: `ulpio config update-scope all`)
     Config {
         /// Chave (ex.: update-scope)
