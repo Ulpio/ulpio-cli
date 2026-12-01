@@ -1,0 +1,457 @@
+//! Execução de jobs: local (`LocalExecutor`) ou por um helper elevado (`ElevatedExecutor`).
+//!
+//! O helper é o próprio `ulpio.exe` aberto com `runas` (um único UAC por operação) e fala
+//! com o processo pai por um named pipe com nome aleatório, em linhas JSON:
+//! `Request { job_id, job, file, verify_hash }` → `Response { job_id, outcome }`.
+//! As respostas podem chegar fora de ordem; o cliente as casa pelo `job_id`.
+
+use std::collections::HashMap;
+use std::io::Read;
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{Context, bail};
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::net::windows::named_pipe::{ClientOptions, ServerOptions};
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::{JoinHandle, JoinSet};
+
+use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::System::Com::{COINIT, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
+use windows::Win32::System::Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId};
+use windows::Win32::System::Threading::{GetProcessId, WaitForSingleObject};
+use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+use windows::core::{PCWSTR, w};
+
+use crate::exec::{InstallOutcome, run_job};
+use crate::paths::Paths;
+use crate::select::InstallJob;
+
+const PIPE_PREFIX: &str = r"\\.\pipe\ulpio-";
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(120);
+const EXIT_POLL: Duration = Duration::from_millis(250);
+/// `SECURITY_SQOS_PRESENT` é somado pelo tokio; o servidor só pode identificar o cliente,
+/// nunca personificá-lo (o cliente aqui é o processo elevado).
+const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
+const FILE_SHARE_READ: u32 = 0x0000_0001;
+pub const CHANGED_AFTER_DOWNLOAD: &str = "arquivo alterado após download";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Request {
+    pub job_id: u64,
+    pub job: InstallJob,
+    pub file: PathBuf,
+    pub verify_hash: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Response {
+    pub job_id: u64,
+    pub outcome: InstallOutcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ElevationError {
+    #[error("elevação negada")]
+    Denied,
+    #[error("falha ao iniciar o helper elevado: {0}")]
+    Failed(String),
+    #[error("o helper elevado não conectou em 120 s")]
+    Timeout,
+}
+
+#[async_trait]
+pub trait Executor: Send + Sync {
+    async fn execute(&self, job: InstallJob, file: PathBuf, verify_hash: bool) -> InstallOutcome;
+}
+
+/// Executa no próprio processo via `run_job` (em `spawn_blocking`). É também o executor
+/// usado dentro do helper elevado.
+pub struct LocalExecutor {
+    paths: Paths,
+}
+
+impl LocalExecutor {
+    pub fn new(paths: Paths) -> LocalExecutor {
+        LocalExecutor { paths }
+    }
+}
+
+#[async_trait]
+impl Executor for LocalExecutor {
+    async fn execute(&self, job: InstallJob, file: PathBuf, verify_hash: bool) -> InstallOutcome {
+        let paths = self.paths.clone();
+        tokio::task::spawn_blocking(move || execute_blocking(&paths, &job, &file, verify_hash))
+            .await
+            .unwrap_or_else(|e| InstallOutcome::Failed { code: None, reason: format!("falha interna na instalação: {e}") })
+    }
+}
+
+/// Se `verify_hash`, abre o arquivo negando escrita/remoção a outros processos, recalcula
+/// o SHA256 e mantém o handle aberto até o fim da instalação (fecha a janela entre
+/// verificar e executar).
+fn execute_blocking(paths: &Paths, job: &InstallJob, file: &Path, verify_hash: bool) -> InstallOutcome {
+    let _lock = if verify_hash {
+        let mut f = match std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(file) {
+            Ok(f) => f,
+            Err(e) => {
+                return InstallOutcome::Failed {
+                    code: None,
+                    reason: format!("não foi possível abrir o arquivo baixado: {e}"),
+                };
+            }
+        };
+        match sha256_reader(&mut f) {
+            Ok(h) if h == job.sha256 => Some(f),
+            Ok(_) => return InstallOutcome::Failed { code: None, reason: CHANGED_AFTER_DOWNLOAD.into() },
+            Err(e) => {
+                return InstallOutcome::Failed {
+                    code: None,
+                    reason: format!("não foi possível verificar o arquivo baixado: {e}"),
+                };
+            }
+        }
+    } else {
+        None
+    };
+    run_job(paths, job, file)
+}
+
+fn sha256_reader(r: &mut impl Read) -> std::io::Result<[u8; 32]> {
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = r.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize().into())
+}
+
+#[derive(Default)]
+struct Pending {
+    closed: bool,
+    waiting: HashMap<u64, oneshot::Sender<InstallOutcome>>,
+}
+
+/// Fecha o canal: cada job pendente recebe erro (sender descartado) e novos jobs falham.
+fn close_all(p: &Mutex<Pending>) {
+    let mut g = p.lock().unwrap_or_else(|e| e.into_inner());
+    g.closed = true;
+    g.waiting.clear();
+}
+
+/// Cliente do helper elevado. Uma tarefa escreve as requisições; outra lê as respostas e
+/// acorda quem espera aquele `job_id`. Ao ser descartado, fecha a conexão (o helper sai).
+pub struct ElevatedExecutor {
+    next_id: AtomicU64,
+    pending: Arc<Mutex<Pending>>,
+    out: mpsc::UnboundedSender<String>,
+    tasks: [JoinHandle<()>; 2],
+}
+
+impl ElevatedExecutor {
+    /// Monta o cliente sobre um stream já conectado. Exige runtime tokio ativo.
+    pub fn from_stream<S>(stream: S) -> ElevatedExecutor
+    where
+        S: AsyncRead + AsyncWrite + Send + 'static,
+    {
+        let (rd, mut wr) = tokio::io::split(stream);
+        let pending = Arc::new(Mutex::new(Pending::default()));
+        let (out, mut out_rx) = mpsc::unbounded_channel::<String>();
+
+        let p = pending.clone();
+        let writer = tokio::spawn(async move {
+            while let Some(line) = out_rx.recv().await {
+                if wr.write_all(line.as_bytes()).await.is_err() || wr.flush().await.is_err() {
+                    break;
+                }
+            }
+            close_all(&p);
+        });
+
+        let p = pending.clone();
+        let reader = tokio::spawn(async move {
+            let mut lines = BufReader::new(rd).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let Ok(resp) = serde_json::from_str::<Response>(&line) else { continue };
+                let tx = p.lock().unwrap_or_else(|e| e.into_inner()).waiting.remove(&resp.job_id);
+                if let Some(tx) = tx {
+                    let _ = tx.send(resp.outcome);
+                }
+            }
+            close_all(&p);
+        });
+
+        ElevatedExecutor { next_id: AtomicU64::new(1), pending, out, tasks: [writer, reader] }
+    }
+}
+
+impl Drop for ElevatedExecutor {
+    fn drop(&mut self) {
+        for t in &self.tasks {
+            t.abort();
+        }
+    }
+}
+
+fn lost(reason: &str) -> InstallOutcome {
+    InstallOutcome::Failed { code: None, reason: reason.into() }
+}
+
+#[async_trait]
+impl Executor for ElevatedExecutor {
+    async fn execute(&self, job: InstallJob, file: PathBuf, verify_hash: bool) -> InstallOutcome {
+        let job_id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let mut line = match serde_json::to_string(&Request { job_id, job, file, verify_hash }) {
+            Ok(l) => l,
+            Err(e) => return lost(&format!("falha ao serializar o job: {e}")),
+        };
+        line.push('\n');
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut g = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            if g.closed {
+                return lost("o helper elevado não está mais disponível");
+            }
+            g.waiting.insert(job_id, tx);
+        }
+        if self.out.send(line).is_err() {
+            self.pending.lock().unwrap_or_else(|e| e.into_inner()).waiting.remove(&job_id);
+            return lost("o helper elevado não está mais disponível");
+        }
+        rx.await.unwrap_or_else(|_| lost("conexão com o helper elevado perdida"))
+    }
+}
+
+/// Laço do helper: lê requisições, executa cada uma concorrentemente e responde pelo
+/// `job_id`. Termina quando o stream fecha, depois de esperar os jobs em andamento.
+pub async fn serve_requests<S>(stream: S, executor: Arc<dyn Executor>) -> anyhow::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Send + 'static,
+{
+    let (rd, mut wr) = tokio::io::split(stream);
+    let (tx, mut rx) = mpsc::unbounded_channel::<Response>();
+    let writer = tokio::spawn(async move {
+        while let Some(resp) = rx.recv().await {
+            let Ok(mut line) = serde_json::to_string(&resp) else { continue };
+            line.push('\n');
+            if wr.write_all(line.as_bytes()).await.is_err() || wr.flush().await.is_err() {
+                break;
+            }
+        }
+    });
+
+    let mut running = JoinSet::new();
+    let mut lines = BufReader::new(rd).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        let Ok(req) = serde_json::from_str::<Request>(&line) else { continue };
+        let (exec, tx) = (executor.clone(), tx.clone());
+        running.spawn(async move {
+            let Request { job_id, job, file, verify_hash } = req;
+            // Supervisão: um pânico no executor ainda gera resposta.
+            let inner = tokio::spawn(async move { exec.execute(job, file, verify_hash).await });
+            let outcome = inner.await.unwrap_or_else(|e| InstallOutcome::Failed {
+                code: None,
+                reason: format!("falha interna no helper elevado: {e}"),
+            });
+            let _ = tx.send(Response { job_id, outcome });
+        });
+        while running.try_join_next().is_some() {}
+    }
+    while running.join_next().await.is_some() {}
+    drop(tx);
+    let _ = writer.await;
+    Ok(())
+}
+
+/// Raiz de dados repassada ao helper: precisa ser absoluta e existir como diretório.
+pub fn validate_root(root: &Path) -> anyhow::Result<()> {
+    if !root.is_absolute() {
+        bail!("raiz de dados não é um caminho absoluto: {}", root.display());
+    }
+    if !root.is_dir() {
+        bail!("raiz de dados não existe: {}", root.display());
+    }
+    Ok(())
+}
+
+/// Ponto de entrada do subcomando oculto `__elevated --pipe <nome> --root <dir>`.
+/// `root` vem do processo pai porque o processo elevado não herda o ambiente dele
+/// (`ULPIO_HOME`) e, com elevação por outra conta, nem o mesmo `%LOCALAPPDATA%`.
+pub async fn run_elevated_helper(pipe_name: &str, root: PathBuf) -> anyhow::Result<()> {
+    if !pipe_name.starts_with(PIPE_PREFIX) {
+        bail!("nome de pipe inválido");
+    }
+    validate_root(&root)?;
+    let client = ClientOptions::new()
+        .security_qos_flags(SECURITY_IDENTIFICATION)
+        .open(pipe_name)
+        .context("não foi possível conectar ao pipe do ulpio")?;
+    let mut server_pid = 0u32;
+    unsafe { GetNamedPipeServerProcessId(HANDLE(client.as_raw_handle()), &mut server_pid) }
+        .context("não foi possível identificar o servidor do pipe")?;
+    let parent = parent_pid()?;
+    if server_pid != parent {
+        bail!("o servidor do pipe não é o processo pai; encerrando sem executar nada");
+    }
+    serve_requests(client, Arc::new(LocalExecutor::new(Paths::with_root(root)))).await
+}
+
+struct OwnedHandle(HANDLE);
+
+// SAFETY: o handle é de processo/snapshot do kernel, válido em qualquer thread; só é
+// fechado uma vez, no Drop.
+unsafe impl Send for OwnedHandle {}
+unsafe impl Sync for OwnedHandle {}
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+fn parent_pid() -> anyhow::Result<u32> {
+    let me = std::process::id();
+    let snap = OwnedHandle(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }?);
+    let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+    unsafe { Process32FirstW(snap.0, &mut e) }?;
+    loop {
+        if e.th32ProcessID == me {
+            return Ok(e.th32ParentProcessID);
+        }
+        if unsafe { Process32NextW(snap.0, &mut e) }.is_err() {
+            bail!("processo pai não encontrado");
+        }
+    }
+}
+
+fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
+    s.encode_wide().chain(std::iter::once(0)).collect()
+}
+
+/// Abre `exe params` com o verbo `runas` (bloqueia enquanto o UAC está na tela).
+fn launch_runas(exe: &Path, params: &str) -> Result<OwnedHandle, ElevationError> {
+    let file = wide(exe.as_os_str());
+    let params = wide(std::ffi::OsStr::new(params));
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+        lpVerb: w!("runas"),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(params.as_ptr()),
+        nShow: SW_HIDE.0,
+        ..Default::default()
+    };
+    let com = unsafe { CoInitializeEx(None, COINIT(COINIT_APARTMENTTHREADED.0 | COINIT_DISABLE_OLE1DDE.0)) };
+    let r = unsafe { ShellExecuteExW(&mut info) };
+    if com.is_ok() {
+        unsafe { CoUninitialize() };
+    }
+    match r {
+        Ok(()) if !info.hProcess.is_invalid() => Ok(OwnedHandle(info.hProcess)),
+        Ok(()) => Err(ElevationError::Failed("o processo elevado não foi criado".into())),
+        Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => Err(ElevationError::Denied),
+        Err(e) => Err(ElevationError::Failed(e.message())),
+    }
+}
+
+/// Cita um argumento segundo as regras de `CommandLineToArgvW` (as mesmas do parser de
+/// argumentos do Rust): barras invertidas antes de `"` e no fim são dobradas.
+pub fn quote_arg(arg: &str) -> String {
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for c in arg.chars() {
+        match c {
+            '\\' => backslashes += 1,
+            '"' => {
+                out.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                out.extend(std::iter::repeat_n('\\', backslashes));
+                out.push(c);
+                backslashes = 0;
+            }
+        }
+    }
+    out.extend(std::iter::repeat_n('\\', backslashes * 2));
+    out.push('"');
+    out
+}
+
+/// Parâmetros da linha de comando do helper elevado.
+pub fn helper_params(pipe_name: &str, root: &Path) -> Result<String, ElevationError> {
+    validate_root(root).map_err(|e| ElevationError::Failed(e.to_string()))?;
+    let root = root
+        .to_str()
+        .ok_or_else(|| ElevationError::Failed("raiz de dados com caracteres não Unicode".into()))?;
+    Ok(format!("__elevated --pipe {} --root {}", quote_arg(pipe_name), quote_arg(root)))
+}
+
+/// Cria o pipe, abre o helper elevado (um UAC) e espera ele conectar. `root` é a raiz de
+/// dados do Ulpio (`Paths::root`), repassada ao helper.
+pub async fn start_elevated(root: &Path) -> Result<ElevatedExecutor, ElevationError> {
+    let fail = |m: String| ElevationError::Failed(m);
+    let name = format!("{PIPE_PREFIX}{}", uuid::Uuid::new_v4());
+    let params = helper_params(&name, root)?; // valida a raiz antes de criar o pipe
+    // Primeira e única instância: ninguém mais consegue criar um servidor com esse nome.
+    let server = ServerOptions::new()
+        .first_pipe_instance(true)
+        .max_instances(1)
+        .reject_remote_clients(true)
+        .create(&name)
+        .map_err(|e| fail(format!("não foi possível criar o pipe: {e}")))?;
+    let exe = std::env::current_exe().map_err(|e| fail(format!("executável atual desconhecido: {e}")))?;
+    let proc = tokio::task::spawn_blocking(move || launch_runas(&exe, &params))
+        .await
+        .map_err(|e| fail(format!("falha interna: {e}")))??;
+    let child_pid = unsafe { GetProcessId(proc.0) };
+
+    {
+        let connect = server.connect();
+        tokio::pin!(connect);
+        let deadline = tokio::time::sleep(CONNECT_TIMEOUT);
+        tokio::pin!(deadline);
+        loop {
+            tokio::select! {
+                biased;
+                r = &mut connect => {
+                    r.map_err(|e| fail(format!("falha na conexão do pipe: {e}")))?;
+                    break;
+                }
+                _ = &mut deadline => return Err(ElevationError::Timeout),
+                _ = tokio::time::sleep(EXIT_POLL) => {
+                    if unsafe { WaitForSingleObject(proc.0, 0) } == WAIT_OBJECT_0 {
+                        return Err(fail("o helper elevado encerrou antes de conectar".into()));
+                    }
+                }
+            }
+        }
+    }
+
+    // Quem conectou tem de ser o processo que acabamos de abrir.
+    let mut client_pid = 0u32;
+    unsafe { GetNamedPipeClientProcessId(HANDLE(server.as_raw_handle()), &mut client_pid) }
+        .map_err(|e| fail(format!("não foi possível identificar o cliente do pipe: {e}")))?;
+    if child_pid == 0 || client_pid != child_pid {
+        return Err(fail("um processo inesperado conectou ao pipe".into()));
+    }
+    Ok(ElevatedExecutor::from_stream(server))
+}

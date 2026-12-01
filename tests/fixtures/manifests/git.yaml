@@ -1,0 +1,112 @@
+Commands:
+- git
+Copyright: Copyright (C) 1989, 1991 Free Software Foundation, Inc.
+Description: 'Git is a free and open source distributed version control system designed
+  to handle everything from small to very large projects with speed and efficiency.
+
+  Git for Windows focuses on offering a lightweight, native set of tools that bring
+  the full feature set of the Git SCM to Windows while providing appropriate user
+  interfaces for experienced Git users and novices alike.'
+Documentations:
+- DocumentLabel: Wiki
+  DocumentUrl: https://github.com/git-for-windows/git/wiki
+ElevationRequirement: elevatesSelf
+FileExtensions:
+- gitattributes
+- gitignore
+- gitmodules
+- sh
+InstallerSwitches:
+  Silent: /SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+  SilentWithProgress: /SP- /SILENT /SUPPRESSMSGBOXES /NORESTART
+InstallerType: inno
+Installers:
+- Architecture: x64
+  InstallerSha256: C330C72E10B408CC39994BFEFDB63542B0D93D21699325C3E0BD874AF8A5A559
+  InstallerUrl: https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/Git-2.56.1-64-bit.exe
+  Scope: user
+- Architecture: x64
+  InstallerSha256: C330C72E10B408CC39994BFEFDB63542B0D93D21699325C3E0BD874AF8A5A559
+  InstallerUrl: https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/Git-2.56.1-64-bit.exe
+  Scope: machine
+- Architecture: arm64
+  InstallerSha256: 6FE770B534A459D1158011E6EC0CD8390A3BCF44E542BEE9E9A650310E111234
+  InstallerUrl: https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/Git-2.56.1-arm64.exe
+  Scope: user
+- Architecture: arm64
+  InstallerSha256: 6FE770B534A459D1158011E6EC0CD8390A3BCF44E542BEE9E9A650310E111234
+  InstallerUrl: https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/Git-2.56.1-arm64.exe
+  Scope: machine
+License: GPL-2.0
+LicenseUrl: https://github.com/git-for-windows/build-extra/blob/HEAD/LICENSE.txt
+Localization:
+- Copyright: Copyright (C) Free Software Foundation, Inc.
+  Description: "Git \u662F\u4E00\u4E2A\u514D\u8D39\u5F00\u6E90\u7684\u5206\u5E03\u5F0F\u7248\u672C\u63A7\u5236\u7CFB\u7EDF\uFF0C\u65E8\u5728\u5FEB\u901F\u9AD8\u6548\u5730\u5904\u7406\u4ECE\u5C0F\u578B\u5230\u8D85\u5927\u578B\u7684\u5404\u79CD\u9879\u76EE\u3002\nGit
+    for Windows \u7684\u91CD\u70B9\u662F\u63D0\u4F9B\u4E00\u5957\u8F7B\u91CF\u7EA7\u7684\u672C\u5730\u5DE5\u5177\uFF0C\u5C06
+    Git SCM \u7684\u5168\u90E8\u529F\u80FD\u96C6\u5F15\u5165 Windows\uFF0C\u540C\u65F6\u4E3A\u6709\u7ECF\u9A8C\u7684
+    Git \u7528\u6237\u548C\u65B0\u624B\u63D0\u4F9B\u5408\u9002\u7684\u7528\u6237\u754C\u9762\u3002"
+  Documentations:
+  - DocumentLabel: "\u7EF4\u57FA"
+    DocumentUrl: https://github.com/git-for-windows/git/wiki
+  License: GPL-2.0
+  LicenseUrl: https://github.com/git-for-windows/build-extra/blob/HEAD/LICENSE.txt
+  PackageLocale: zh-CN
+  PackageName: Git
+  PackageUrl: https://gitforwindows.org/
+  Publisher: The Git Development Community
+  PublisherSupportUrl: https://github.com/git-for-windows/git/issues
+  PublisherUrl: https://gitforwindows.org/
+  ReleaseNotesUrl: https://github.com/git-for-windows/git/releases/tag/v2.56.1.windows.1
+  ShortDescription: "\u514D\u8D39\u5F00\u6E90\u7684\u5206\u5E03\u5F0F\u7248\u672C\u63A7\u5236\u7CFB\u7EDF"
+  Tags:
+  - git
+  - "\u7248\u672C\u63A7\u5236\u7CFB\u7EDF"
+ManifestType: merged
+ManifestVersion: 1.28.0
+Moniker: git
+PackageIdentifier: Git.Git
+PackageLocale: en-US
+PackageName: Git
+PackageUrl: https://gitforwindows.org/
+PackageVersion: 2.56.1
+Publisher: The Git Development Community
+PublisherSupportUrl: https://github.com/git-for-windows/git/issues
+PublisherUrl: https://gitforwindows.org/
+ReleaseDate: 2026-11-10
+ReleaseNotes: "Changes since Git for Windows v2.56.0(4) (October 26th 2026)\nThis
+  addresses the security issues CVE-2026-111760, CVE-2026-113408, CVE-2026-114466,
+  CVE-2026-114467, CVE-2026-114469 and CVE-2026-105437.\nSecurity bug fixes\n- CVE-2026-111760:\n
+  \ Recursive clones are susceptible to Remote Code Execution: an attacker-controlled
+  repository can be crafted in a way that exploits a bug in Git whereby Git can be
+  fooled into overwriting a gitfile (used for submodules) with a symbolic link that
+  then points to a directory with malicious config or hooks. The config or hooks may
+  have attacker-specified code.\n- CVE-2026-113408:\n  It is possible for a server
+  to advertise an unborn HEAD that contains path-traversal characters (e.g., refs/heads/../../../TARGET).
+  With the files ref backend that can lead to ref-updating actions to write to unwanted
+  files.\n- CVE-2026-114467:\n  When Git strips the GPG signatures from a commit message,
+  it only accounts for two signatures. A commit message containing more than two signatures
+  therefore causes a stack memory corruption.\n  This can be triggered when using
+  git merge with a tag which contains more than two signatures. As such, this makes
+  way for a DoS attack which can potentially also affect forges when such a tag is
+  pushed to a remote and a merge action is initiated.\n- CVE-2026-114469:\n  Git rejects
+  patches larger than ~1 GiB, because its patch application code does not work well
+  with large files. That check, however, only considered the size of the patch as
+  it appears in the input, which for binary patches is much smaller than the size
+  of the file the patch describes, as binary patches are compressed and encoded. A
+  binary patch that inflates to a very large size therefore slipped past the check
+  and crashed Git with an out-of-bounds read.\n- CVE-2026-105437:\n  When merging,
+  Git computes the size of the buffer holding the merge result in a way that can overflow
+  for very large merges, which can be triggered by a large number of conflicts combined
+  with a large conflict-marker-size. The resulting buffer can then be too small, and
+  Git writes past its end (and, before and after that, before its start), corrupting
+  the heap.\n- CVE-2026-114466:\n  In response to CVE-2019-1348, fast-import disallows
+  the export-marks feature by default. The features rewrite-submodules-to and rewrite-submodules-from
+  as well as the option export-pack-edges that were introduced in the meantime also
+  allow reading from arbitrary paths, and are therefore now also disallowed by default.\nNew
+  Features\n- Comes with Git v2.56.1."
+ReleaseNotesUrl: https://github.com/git-for-windows/git/releases/tag/v2.56.1.windows.1
+ShortDescription: A free and open source distributed version control system
+Tags:
+- git
+- vcs
+UpgradeBehavior: install
