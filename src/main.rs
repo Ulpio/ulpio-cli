@@ -50,6 +50,11 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
             let src = CatalogSource::from_env();
             rt.block_on(ulpio::commands::list::list(&paths, &src, &RealUi::new(), &RealSystem))
         }
+        Command::Search { terms } => {
+            let paths = Paths::from_env()?;
+            let src = CatalogSource::from_env();
+            rt.block_on(ulpio::commands::search::search(&paths, &src, &terms, &RealUi::new()))
+        }
         Command::Info { pkg } => {
             let paths = Paths::from_env()?;
             let src = CatalogSource::from_env();

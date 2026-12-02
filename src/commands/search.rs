@@ -1,0 +1,37 @@
+//! `ulpio search`: procura pacotes no catálogo e marca os que já são gerenciados.
+
+use anyhow::Result;
+
+use crate::catalog::CatalogSource;
+use crate::catalog::index::{Catalog, DEFAULT_INDEX_MAX_AGE, ensure_index};
+use crate::commands::install::http_client;
+use crate::paths::Paths;
+use crate::state::PackageDb;
+use crate::ui::Ui;
+
+/// Máximo de resultados impressos por busca.
+pub const SEARCH_LIMIT: usize = 30;
+
+pub async fn search(paths: &Paths, src: &CatalogSource, terms: &[String], ui: &dyn Ui) -> Result<i32> {
+    paths.ensure_dirs()?;
+    let term = terms.join(" ");
+    let client = http_client()?;
+    let index = ensure_index(&client, paths, src, DEFAULT_INDEX_MAX_AGE).await?;
+    let cat = Catalog::open(&index)?;
+    let found = cat.search(&term, SEARCH_LIMIT)?;
+    if found.is_empty() {
+        ui.line(&format!("Nada encontrado para '{term}'"));
+        return Ok(1);
+    }
+    let db = PackageDb::load(&paths.packages_file())?;
+    let id_w = found.iter().map(|p| p.id.chars().count()).max().unwrap_or(0);
+    let ver_w = found.iter().map(|p| p.latest_version.chars().count()).max().unwrap_or(0);
+    for p in &found {
+        let mut line = format!("{:<id_w$}  {:<ver_w$}  {}", p.id, p.latest_version, p.name);
+        if db.get(&p.id).is_some() {
+            line.push_str(" [gerenciado]");
+        }
+        ui.line(&line);
+    }
+    Ok(0)
+}

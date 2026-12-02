@@ -38,6 +38,11 @@ pub enum Command {
     },
     /// Lista os pacotes gerenciados com a versão instalada
     List,
+    /// Procura pacotes no catálogo (marca os gerenciados)
+    Search {
+        #[arg(required = true)]
+        terms: Vec<String>,
+    },
     /// Mostra detalhes de um pacote
     Info {
         /// ID, moniker, nome ou alias
