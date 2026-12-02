@@ -3,6 +3,7 @@
 //! Incluído com `#[path = "common/fake.rs"] mod fake;` só por quem usa.
 #![allow(dead_code)]
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -20,7 +21,7 @@ use ulpio::download::DownloadEvent;
 use ulpio::elevate::{ElevationError, Executor, LocalExecutor};
 use ulpio::exec::InstallOutcome;
 use ulpio::exec::arp::PortableArp;
-use ulpio::exec::uninstall::UninstallJob;
+use ulpio::exec::uninstall::{UninstallAction, UninstallJob};
 use ulpio::installed::ArpEntry;
 use ulpio::paths::Paths;
 use ulpio::scheduler::{JobResult, ProgressSink};
@@ -84,6 +85,32 @@ pub struct FakeExec {
     pub uninstalls: Mutex<Vec<UninstallJob>>,
     /// Resultado das desinstalações (`None` = `Success`).
     pub uninstall_outcome: Mutex<Option<InstallOutcome>>,
+    /// Chaves do registro desinstaladas com sucesso (compartilhado com o `FakeSys`).
+    pub uninstalled_keys: Arc<Mutex<Vec<String>>>,
+}
+
+/// Chave do registro que a desinstalação apaga (portátil: `Ulpio_<id>`).
+pub fn job_key(job: &UninstallJob) -> String {
+    match &job.action {
+        UninstallAction::Portable => format!("Ulpio_{}", job.package_id),
+        UninstallAction::Msi { product_code } => product_code.clone(),
+        UninstallAction::Quiet { key } | UninstallAction::Command { key, .. } => key.key_name.clone(),
+    }
+}
+
+/// Registra a desinstalação e, se ela teve sucesso, a chave que sumiu do registro.
+fn record_uninstall(
+    job: UninstallJob,
+    log: &Mutex<Vec<UninstallJob>>,
+    outcome: &Mutex<Option<InstallOutcome>>,
+    keys: &Mutex<Vec<String>>,
+) -> InstallOutcome {
+    let out = outcome.lock().unwrap().clone().unwrap_or(InstallOutcome::Success);
+    if !matches!(out, InstallOutcome::Failed { .. }) {
+        keys.lock().unwrap().push(job_key(&job));
+    }
+    log.lock().unwrap().push(job);
+    out
 }
 
 #[async_trait]
@@ -103,8 +130,7 @@ impl Executor for FakeExec {
         InstallOutcome::Success
     }
     async fn uninstall(&self, job: UninstallJob) -> InstallOutcome {
-        self.uninstalls.lock().unwrap().push(job);
-        self.uninstall_outcome.lock().unwrap().clone().unwrap_or(InstallOutcome::Success)
+        record_uninstall(job, &self.uninstalls, &self.uninstall_outcome, &self.uninstalled_keys)
     }
 }
 
@@ -115,6 +141,7 @@ pub struct FakeLocal {
     args: Arc<Mutex<Vec<String>>>,
     uninstalls: Arc<Mutex<Vec<UninstallJob>>>,
     uninstall_outcome: Arc<Mutex<Option<InstallOutcome>>>,
+    uninstalled_keys: Arc<Mutex<Vec<String>>>,
 }
 
 #[async_trait]
@@ -130,8 +157,7 @@ impl Executor for FakeLocal {
         }
     }
     async fn uninstall(&self, job: UninstallJob) -> InstallOutcome {
-        self.uninstalls.lock().unwrap().push(job);
-        self.uninstall_outcome.lock().unwrap().clone().unwrap_or(InstallOutcome::Success)
+        record_uninstall(job, &self.uninstalls, &self.uninstall_outcome, &self.uninstalled_keys)
     }
 }
 
@@ -152,6 +178,13 @@ pub struct FakeSys {
     pub running: Vec<PathBuf>,
     /// Entradas de Apps & Features devolvidas por `installed_apps`.
     pub installed: Vec<ArpEntry>,
+    /// IDs passados a `unregister_portable`.
+    pub unregistered: Mutex<Vec<String>>,
+    /// Chaves já desinstaladas: somem de `installed_apps` (simula o desinstalador).
+    pub uninstalled_keys: Arc<Mutex<Vec<String>>>,
+    /// Leituras de `installed_apps` em que uma chave desinstalada ainda aparece (simula o NSIS).
+    pub linger: usize,
+    lingered: Mutex<HashMap<String, usize>>,
 }
 
 impl FakeSys {
@@ -159,6 +192,7 @@ impl FakeSys {
         FakeSys::with_exec(deny, FakeExec::default())
     }
     pub fn with_exec(deny: bool, exec: FakeExec) -> FakeSys {
+        let uninstalled_keys = exec.uninstalled_keys.clone();
         FakeSys {
             deny,
             elevated: false,
@@ -172,6 +206,10 @@ impl FakeSys {
             arp_calls: Mutex::new(Vec::new()),
             running: Vec::new(),
             installed: Vec::new(),
+            unregistered: Mutex::new(Vec::new()),
+            uninstalled_keys,
+            linger: 0,
+            lingered: Mutex::new(HashMap::new()),
         }
     }
 }
@@ -193,7 +231,25 @@ impl SystemOps for FakeSys {
         self.running.clone()
     }
     fn installed_apps(&self) -> Vec<ArpEntry> {
-        self.installed.clone()
+        let gone = self.uninstalled_keys.lock().unwrap().clone();
+        let mut lingered = self.lingered.lock().unwrap();
+        self.installed
+            .iter()
+            .filter(|e| {
+                if !gone.iter().any(|k| k.eq_ignore_ascii_case(&e.key_name)) {
+                    return true;
+                }
+                let n = lingered.entry(e.key_name.to_lowercase()).or_insert(0);
+                *n += 1;
+                *n <= self.linger
+            })
+            .cloned()
+            .collect()
+    }
+    fn unregister_portable(&self, id: &str) -> anyhow::Result<()> {
+        self.unregistered.lock().unwrap().push(id.to_string());
+        self.uninstalled_keys.lock().unwrap().push(format!("Ulpio_{id}"));
+        Ok(())
     }
     fn local_executor(&self, paths: &Paths) -> Arc<dyn Executor> {
         Arc::new(FakeLocal {
@@ -202,6 +258,7 @@ impl SystemOps for FakeSys {
             args: self.local_args.clone(),
             uninstalls: self.local_uninstalls.clone(),
             uninstall_outcome: self.local_uninstall_outcome.clone(),
+            uninstalled_keys: self.uninstalled_keys.clone(),
         })
     }
     async fn start_elevated(&self, _: &Path) -> Result<Arc<dyn Executor>, ElevationError> {

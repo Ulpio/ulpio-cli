@@ -1,0 +1,370 @@
+//! `ulpio remove`: desinstala em silêncio, um pacote por vez e com no máximo um UAC, e tira
+//! da lista os pacotes cujas entradas sumiram do registro.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use futures_util::StreamExt;
+
+use crate::catalog::CatalogSource;
+use crate::catalog::index::{Catalog, DEFAULT_INDEX_MAX_AGE, ensure_index};
+use crate::catalog::manifest::{InstallerType, Manifest, Scope, fetch_manifest, fetch_version_entry};
+use crate::commands::install::{MANIFEST_FETCH_LIMIT, SystemOps, http_client};
+use crate::commands::update::UNKNOWN_VERSION;
+use crate::detect::{Detected, detect_ids, legacy_portable};
+use crate::elevate::{ElevationError, Executor};
+use crate::exec::InstallOutcome;
+use crate::exec::uninstall::{UninstallAction, UninstallJob, needs_installer_type, plan_uninstall};
+use crate::installed::ArpEntry;
+use crate::inuse::{app_dir, expand_install_location, is_in_use};
+use crate::paths::{Paths, safe_segment};
+use crate::resolve::{Chooser, resolve_all, settle};
+use crate::select::{Tech, host_arch, select_installer_for};
+use crate::state::{AliasDb, PackageDb};
+use crate::ui::Ui;
+
+/// Quanto o `remove` espera a entrada sumir do registro depois do desinstalador terminar
+/// (desinstaladores NSIS se copiam para `%TEMP%` e o processo original sai antes).
+pub const REMOVAL_WAIT: Duration = Duration::from_secs(60);
+const POLL_INTERVAL: Duration = Duration::from_millis(500);
+
+#[derive(Debug, Clone, clap::Args)]
+pub struct RemoveArgs {
+    /// Pacotes (ID, moniker, nome ou alias)
+    #[arg(required = true, value_name = "PKGS")]
+    pub pkgs: Vec<String>,
+    /// Não pede confirmação nem escolha entre candidatos
+    #[arg(short = 'y', long)]
+    pub yes: bool,
+    /// Mostra o plano e sai sem desinstalar nada
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+/// Um pacote citado no comando, já com o ID do catálogo.
+struct Target {
+    id: String,
+    managed: bool,
+}
+
+/// Um passo do plano, na ordem do comando.
+enum Work {
+    Uninstall { job: UninstallJob, version: String, managed: bool },
+    /// Gerenciado, mas sem nada instalado: só sai da lista.
+    Drop { id: String },
+}
+
+/// `(nome ou ID, motivo)`.
+type Failures = Vec<(String, String)>;
+
+pub async fn remove(
+    paths: &Paths,
+    src: &CatalogSource,
+    args: RemoveArgs,
+    chooser: &dyn Chooser,
+    ui: &dyn Ui,
+    sys: &dyn SystemOps,
+    wait: Duration,
+) -> Result<i32> {
+    let started = Instant::now();
+    paths.ensure_dirs()?;
+    let client = http_client()?;
+    let index = ensure_index(&client, paths, src, DEFAULT_INDEX_MAX_AGE).await?;
+    let cat = Catalog::open(&index)?;
+    let db_file = paths.packages_file();
+    let mut db = PackageDb::load(&db_file)?;
+
+    let mut failures: Failures = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
+    let targets = resolve_targets(&cat, &db, paths, &args.pkgs, chooser, &mut failures)?;
+    let works = plan(&cat, &client, paths, src, sys, targets, &mut failures, &mut skipped).await?;
+
+    let mut shown_failures = 0usize;
+    let mut skipped_shown = false;
+    if !works.is_empty() {
+        let already_elevated = sys.is_elevated();
+        let admin = works.iter().filter(|w| matches!(w, Work::Uninstall { job, .. } if job.elevated)).count();
+        for w in &works {
+            ui.line(&match w {
+                Work::Uninstall { job, version, .. } => {
+                    format!("  - {} {version} [{}]", job.package_id, if job.elevated { "admin" } else { "user" })
+                }
+                Work::Drop { id } => format!("  - {id} (não instalado: só sai da lista)"),
+            });
+        }
+        report_problems(ui, &failures, &skipped);
+        (shown_failures, skipped_shown) = (failures.len(), true);
+        let uac = if admin > 0 && !already_elevated { " (1 UAC)" } else { "" };
+        ui.line(&format!(":: {} pacotes, {admin} exigem admin{uac}", works.len()));
+        if args.dry_run {
+            return Ok(i32::from(!failures.is_empty()));
+        }
+        if !args.yes && !ui.confirm("Continuar? [S/n]") {
+            ui.line("Cancelado.");
+            return Ok(1);
+        }
+    }
+
+    let mut removed = 0usize;
+    let mut changed = false;
+    let mut drop_from_list = |id: &str, failures: &mut Failures| {
+        let before = db.packages.len();
+        db.packages.retain(|p| !p.id.eq_ignore_ascii_case(id));
+        if db.packages.len() == before {
+            return;
+        }
+        changed = true;
+        if let Err(e) = db.save(&db_file) {
+            failures.push(("packages.toml".into(), format!("não foi possível gravar {}: {e:#}", db_file.display())));
+        }
+    };
+
+    let local = sys.local_executor(paths);
+    let elevated: Option<Result<Arc<dyn Executor>, ElevationError>> =
+        if !works.iter().any(|w| matches!(w, Work::Uninstall { job, .. } if job.elevated)) {
+            None
+        } else if sys.is_elevated() {
+            Some(Ok(local.clone()))
+        } else {
+            Some(sys.start_elevated(&paths.root).await)
+        };
+
+    for w in works {
+        let (job, managed) = match w {
+            Work::Drop { id } => {
+                drop_from_list(&id, &mut failures);
+                ui.line(&format!("  - {id} não estava instalado; removido da lista"));
+                removed += 1;
+                continue;
+            }
+            Work::Uninstall { job, managed, .. } => (job, managed),
+        };
+        let id = job.package_id.clone();
+        let exec = match (&elevated, job.elevated) {
+            (_, false) => local.clone(),
+            (Some(Ok(e)), true) => e.clone(),
+            (Some(Err(e)), true) => {
+                failures.push((id, format!("[elevação] {e}")));
+                continue;
+            }
+            (None, true) => unreachable!("o executor elevado é aberto quando algum job exige admin"),
+        };
+        let portable = job.action == UninstallAction::Portable;
+        let reboot = match exec.uninstall(job).await {
+            InstallOutcome::Success => false,
+            InstallOutcome::SuccessRebootRequired => true,
+            InstallOutcome::Failed { reason, .. } => {
+                failures.push((id, format!("[desinstalação] {reason}")));
+                continue;
+            }
+        };
+        if portable && let Err(e) = sys.unregister_portable(&id) {
+            failures.push((id, format!("não foi possível apagar a entrada do Windows: {e:#}")));
+            continue;
+        }
+        if !wait_until_gone(&cat, sys, &id, wait).await? {
+            failures.push((id, "o desinstalador terminou, mas o app continua instalado".into()));
+            continue;
+        }
+        if managed {
+            drop_from_list(&id, &mut failures);
+        }
+        let suffix = if reboot { " (reinicialização necessária)" } else { "" };
+        ui.line(&format!("  - {id} removido{suffix}"));
+        removed += 1;
+    }
+    if changed {
+        crate::sync::write_sync(paths, ui);
+    }
+
+    report_problems(ui, &failures[shown_failures..], if skipped_shown { &[] } else { &skipped });
+    ui.line(&format!(
+        ":: Pronto: {removed} removidos, {} falhas, {} pulados ({:.1}s)",
+        failures.len(),
+        skipped.len(),
+        started.elapsed().as_secs_f32()
+    ));
+    Ok(i32::from(!failures.is_empty()))
+}
+
+/// Cada nome vira um ID: primeiro o `packages.toml` (ID ou alias), senão o resolvedor do
+/// catálogo. Mantém a ordem do comando e tira os repetidos.
+fn resolve_targets(
+    cat: &Catalog,
+    db: &PackageDb,
+    paths: &Paths,
+    pkgs: &[String],
+    chooser: &dyn Chooser,
+    failures: &mut Failures,
+) -> Result<Vec<Target>> {
+    let managed_id = |input: &str| {
+        db.packages
+            .iter()
+            .find(|p| p.id.eq_ignore_ascii_case(input) || p.alias.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(input)))
+            .map(|p| p.id.clone())
+    };
+    let to_resolve: Vec<String> = pkgs.iter().filter(|p| managed_id(p).is_none()).cloned().collect();
+    let mut resolved: HashMap<String, String> = HashMap::new();
+    if !to_resolve.is_empty() {
+        let mut aliases = AliasDb::load(&paths.aliases_file())?;
+        let before = aliases.clone();
+        let res = resolve_all(cat, &aliases, &to_resolve)?;
+        let (ok, unresolved) = settle(res, chooser, &mut aliases);
+        if aliases != before {
+            aliases.save(&paths.aliases_file())?;
+        }
+        failures.extend(unresolved);
+        resolved.extend(ok.into_iter().map(|(input, pkg)| (input, pkg.id)));
+    }
+    let mut out: Vec<Target> = Vec::new();
+    for input in pkgs {
+        let Some(id) = managed_id(input).or_else(|| resolved.get(input).cloned()) else { continue };
+        if out.iter().any(|t| t.id.eq_ignore_ascii_case(&id)) {
+            continue;
+        }
+        let managed = db.get(&id).is_some();
+        out.push(Target { id, managed });
+    }
+    Ok(out)
+}
+
+/// Detecta a instalação, decide como desinstalar (buscando o manifest só quando o tipo do
+/// instalador importa) e pula os apps em uso.
+#[allow(clippy::too_many_arguments)]
+async fn plan(
+    cat: &Catalog,
+    client: &reqwest::Client,
+    paths: &Paths,
+    src: &CatalogSource,
+    sys: &dyn SystemOps,
+    targets: Vec<Target>,
+    failures: &mut Failures,
+    skipped: &mut Vec<String>,
+) -> Result<Vec<Work>> {
+    let entries = sys.installed_apps();
+    let ids: Vec<String> = targets.iter().map(|t| t.id.clone()).collect();
+    let mut detected = detect_ids(cat, &entries, &ids)?;
+
+    // `None`: só sai da lista (ou falha, se não for gerenciado).
+    let mut found: Vec<(Target, Option<Detected>)> = Vec::new();
+    for t in targets {
+        let d = detected
+            .remove(&t.id.to_lowercase())
+            .or_else(|| if t.managed { legacy_portable(paths, &t.id) } else { None });
+        found.push((t, d));
+    }
+
+    let manifests = futures_util::stream::iter(found.iter())
+        .map(|(t, d)| async move {
+            match d {
+                Some(d) if needs_installer_type(&d.entry) => Some(latest_manifest(cat, client, paths, src, &t.id).await),
+                _ => None,
+            }
+        })
+        .buffered(MANIFEST_FETCH_LIMIT)
+        .collect::<Vec<_>>()
+        .await;
+
+    let mut running: Option<Vec<PathBuf>> = None;
+    let mut works = Vec::new();
+    for ((t, d), m) in found.into_iter().zip(manifests) {
+        let id = t.id;
+        let Some(d) = d else {
+            if t.managed {
+                works.push(Work::Drop { id });
+            } else {
+                failures.push((id, "não está instalado".into()));
+            }
+            continue;
+        };
+        let (installer_type, default_loc) = match installer_of(m, &d.entry) {
+            Ok(x) => x,
+            Err(e) => {
+                failures.push((id, e));
+                continue;
+            }
+        };
+        let action = match plan_uninstall(&d.entry, installer_type.as_ref()) {
+            Ok(a) => a,
+            Err(e) => {
+                failures.push((id, e));
+                continue;
+            }
+        };
+        let running = running.get_or_insert_with(|| sys.running_executables());
+        if in_use(paths, &id, &d.entry, &action, default_loc.as_deref(), running) {
+            skipped.push(format!("{id}: em uso"));
+            continue;
+        }
+        let elevated = d.entry.scope == Scope::Machine && action != UninstallAction::Portable;
+        let version = d.version.unwrap_or_else(|| UNKNOWN_VERSION.to_string());
+        works.push(Work::Uninstall { job: UninstallJob { package_id: id, action, elevated }, version, managed: t.managed });
+    }
+    Ok(works)
+}
+
+/// Tipo e diretório padrão do instalador do latest, no escopo e tecnologia da instalação.
+/// `m == None`: o manifest não foi necessário.
+fn installer_of(m: Option<Result<Manifest>>, entry: &ArpEntry) -> Result<(Option<InstallerType>, Option<String>), String> {
+    let Some(m) = m else { return Ok((None, None)) };
+    let m = m.map_err(|e| format!("{e:#}"))?;
+    let inst = select_installer_for(&m, host_arch(), Some(entry.scope), Some(Tech::of_msi(entry.msi)))
+        .map_err(|e| e.to_string())?;
+    Ok((Some(inst.installer_type), inst.default_install_location))
+}
+
+async fn latest_manifest(
+    cat: &Catalog,
+    client: &reqwest::Client,
+    paths: &Paths,
+    src: &CatalogSource,
+    id: &str,
+) -> Result<Manifest> {
+    let pkg = cat.find_by_id(id)?.ok_or_else(|| anyhow::anyhow!("não encontrado no catálogo"))?;
+    let entry = fetch_version_entry(client, paths, src, &pkg).await?;
+    fetch_manifest(client, paths, src, &entry).await
+}
+
+/// Algum processo roda do diretório do app (ou do diretório padrão do manifest, ou de
+/// `apps\<id>` para portáteis).
+fn in_use(
+    paths: &Paths,
+    id: &str,
+    entry: &ArpEntry,
+    action: &UninstallAction,
+    default_loc: Option<&str>,
+    running: &[PathBuf],
+) -> bool {
+    app_dir(entry).is_some_and(|d| is_in_use(&d, running))
+        || default_loc.and_then(expand_install_location).is_some_and(|d| is_in_use(&d, running))
+        || (*action == UninstallAction::Portable
+            && safe_segment(id).is_ok_and(|s| is_in_use(&paths.apps_dir().join(s), running)))
+}
+
+/// Consulta o registro a cada 500 ms até nenhuma entrada do pacote restar (ou `wait` passar).
+async fn wait_until_gone(cat: &Catalog, sys: &dyn SystemOps, id: &str, wait: Duration) -> Result<bool> {
+    let deadline = Instant::now() + wait;
+    let ids = [id.to_string()];
+    loop {
+        if detect_ids(cat, &sys.installed_apps(), &ids)?.is_empty() {
+            return Ok(true);
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Ok(false);
+        }
+        tokio::time::sleep(POLL_INTERVAL.min(deadline - now)).await;
+    }
+}
+
+fn report_problems(ui: &dyn Ui, failures: &[(String, String)], skipped: &[String]) {
+    for s in skipped {
+        ui.line(&format!("  = {s}"));
+    }
+    for (name, reason) in failures {
+        ui.line(&format!("  ! {name}: {reason}"));
+    }
+}
