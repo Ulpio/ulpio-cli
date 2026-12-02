@@ -92,6 +92,24 @@ pub fn is_running(exe: &Path, running: &[PathBuf]) -> bool {
     !n.is_empty() && running.iter().any(|r| norm(r) == n)
 }
 
+/// Detecção de "em uso" comum a `update` e `remove`: processo rodando do diretório do app,
+/// do diretório padrão do manifest (`default_loc`, pode ter `%VAR%`) ou, para portáteis, de
+/// `apps\<id>` (`portable_dir`) ou de um alias em `bin\` (hard link: o processo aparece com o
+/// caminho do link).
+pub fn app_in_use(
+    entry: &ArpEntry,
+    default_loc: Option<&str>,
+    portable_dir: Option<&Path>,
+    links: &[PathBuf],
+    running: &[PathBuf],
+) -> bool {
+    app_dir(entry).is_some_and(|d| is_in_use(&d, running))
+        // MSI sem InstallLocation/DisplayIcon: o manifest informa o diretório padrão.
+        || default_loc.and_then(expand_install_location).is_some_and(|d| is_in_use(&d, running))
+        || portable_dir.is_some_and(|d| is_in_use(d, running))
+        || links.iter().any(|l| is_running(l, running))
+}
+
 /// Executáveis dos processos em execução (os que não puderem ser abertos são ignorados).
 pub fn running_executables() -> Vec<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
