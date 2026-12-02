@@ -20,6 +20,7 @@ use ulpio::download::DownloadEvent;
 use ulpio::elevate::{ElevationError, Executor, LocalExecutor};
 use ulpio::exec::InstallOutcome;
 use ulpio::exec::arp::PortableArp;
+use ulpio::exec::uninstall::UninstallJob;
 use ulpio::installed::ArpEntry;
 use ulpio::paths::Paths;
 use ulpio::scheduler::{JobResult, ProgressSink};
@@ -72,12 +73,17 @@ impl Ui for MemUi {
     fn finish(&self) {}
 }
 
+#[derive(Default)]
 pub struct FakeExec {
     pub calls: Mutex<Vec<String>>,
     /// Ação de cada job recebido (ex.: `via_msiexec`).
     pub actions: Mutex<Vec<JobAction>>,
     /// Antes de instalar, espera até 2 s que este arquivo contenha o texto; senão falha.
     pub wait_for: Option<(PathBuf, String)>,
+    /// `UninstallJob`s recebidos.
+    pub uninstalls: Mutex<Vec<UninstallJob>>,
+    /// Resultado das desinstalações (`None` = `Success`).
+    pub uninstall_outcome: Mutex<Option<InstallOutcome>>,
 }
 
 #[async_trait]
@@ -96,6 +102,10 @@ impl Executor for FakeExec {
         }
         InstallOutcome::Success
     }
+    async fn uninstall(&self, job: UninstallJob) -> InstallOutcome {
+        self.uninstalls.lock().unwrap().push(job);
+        self.uninstall_outcome.lock().unwrap().clone().unwrap_or(InstallOutcome::Success)
+    }
 }
 
 /// Executor local dos testes: portáteis de verdade (`LocalExecutor`), instaladores fingidos.
@@ -103,6 +113,8 @@ pub struct FakeLocal {
     real: LocalExecutor,
     runs: Arc<Mutex<Vec<String>>>,
     args: Arc<Mutex<Vec<String>>>,
+    uninstalls: Arc<Mutex<Vec<UninstallJob>>>,
+    uninstall_outcome: Arc<Mutex<Option<InstallOutcome>>>,
 }
 
 #[async_trait]
@@ -117,6 +129,10 @@ impl Executor for FakeLocal {
             }
         }
     }
+    async fn uninstall(&self, job: UninstallJob) -> InstallOutcome {
+        self.uninstalls.lock().unwrap().push(job);
+        self.uninstall_outcome.lock().unwrap().clone().unwrap_or(InstallOutcome::Success)
+    }
 }
 
 pub struct FakeSys {
@@ -126,6 +142,10 @@ pub struct FakeSys {
     pub local_runs: Arc<Mutex<Vec<String>>>,
     /// `raw_args` de cada instalador rodado pelo executor local.
     pub local_args: Arc<Mutex<Vec<String>>>,
+    /// `UninstallJob`s recebidos pelo executor local.
+    pub local_uninstalls: Arc<Mutex<Vec<UninstallJob>>>,
+    /// Resultado das desinstalações do executor local (`None` = `Success`).
+    pub local_uninstall_outcome: Arc<Mutex<Option<InstallOutcome>>>,
     pub start_calls: AtomicUsize,
     pub path_calls: Mutex<Vec<PathBuf>>,
     pub arp_calls: Mutex<Vec<PortableArp>>,
@@ -136,7 +156,7 @@ pub struct FakeSys {
 
 impl FakeSys {
     pub fn new(deny: bool) -> FakeSys {
-        FakeSys::with_exec(deny, FakeExec { calls: Mutex::new(Vec::new()), actions: Mutex::new(Vec::new()), wait_for: None })
+        FakeSys::with_exec(deny, FakeExec::default())
     }
     pub fn with_exec(deny: bool, exec: FakeExec) -> FakeSys {
         FakeSys {
@@ -145,6 +165,8 @@ impl FakeSys {
             exec: Arc::new(exec),
             local_runs: Arc::new(Mutex::new(Vec::new())),
             local_args: Arc::new(Mutex::new(Vec::new())),
+            local_uninstalls: Arc::new(Mutex::new(Vec::new())),
+            local_uninstall_outcome: Arc::new(Mutex::new(None)),
             start_calls: AtomicUsize::new(0),
             path_calls: Mutex::new(Vec::new()),
             arp_calls: Mutex::new(Vec::new()),
@@ -174,7 +196,13 @@ impl SystemOps for FakeSys {
         self.installed.clone()
     }
     fn local_executor(&self, paths: &Paths) -> Arc<dyn Executor> {
-        Arc::new(FakeLocal { real: LocalExecutor::new(paths.clone()), runs: self.local_runs.clone(), args: self.local_args.clone() })
+        Arc::new(FakeLocal {
+            real: LocalExecutor::new(paths.clone()),
+            runs: self.local_runs.clone(),
+            args: self.local_args.clone(),
+            uninstalls: self.local_uninstalls.clone(),
+            uninstall_outcome: self.local_uninstall_outcome.clone(),
+        })
     }
     async fn start_elevated(&self, _: &Path) -> Result<Arc<dyn Executor>, ElevationError> {
         self.start_calls.fetch_add(1, Ordering::SeqCst);

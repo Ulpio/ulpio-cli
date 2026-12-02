@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use ulpio::catalog::manifest::Scope;
 use ulpio::exec::arp::{PortableArp, write_portable_entry};
 use ulpio::installed::{
-    ArpKey, UninstallInfo, normalize_name, normalize_publisher, read_entries,
+    ArpKey, UninstallInfo, normalize_name, normalize_publisher, open_uninstall_key, read_entries, read_uninstall_info,
 };
 use winreg::RegKey;
 use winreg::enums::HKEY_CURRENT_USER;
@@ -146,4 +146,19 @@ fn key_reports_hive_and_view() {
     assert_eq!(e.key(), ArpKey { machine: true, wow32: true, key_name: "App".into() });
     let e = &read_entries(&b.key, Scope::User, false)[0];
     assert_eq!(e.key(), ArpKey { machine: false, wow32: false, key_name: "App".into() });
+}
+
+#[test]
+fn open_uninstall_key_rejects_empty_and_separators() {
+    for name in ["", "  ", "a\\b", "a/b"] {
+        let k = ArpKey { machine: false, wow32: false, key_name: name.into() };
+        let err = open_uninstall_key(&k).err().unwrap_or_else(|| panic!("{name:?} aceito"));
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{name:?}");
+    }
+}
+
+#[test]
+fn read_uninstall_info_none_for_missing_key() {
+    let k = ArpKey { machine: false, wow32: false, key_name: format!("ulpio-inexistente-{}", uuid::Uuid::new_v4()) };
+    assert_eq!(read_uninstall_info(&k), None);
 }
