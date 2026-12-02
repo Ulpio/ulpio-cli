@@ -208,6 +208,28 @@ async fn in_use_is_skipped() {
 }
 
 #[tokio::test]
+async fn portable_running_through_bin_alias_is_skipped() {
+    let e = setup().await;
+    manage(&e, &["jqlang.jq"]);
+    let app = e.paths.apps_dir().join("jqlang.jq");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(app.join("jq.exe"), b"MZ jq").unwrap();
+    let link = e.paths.bin_dir().join("jq.exe");
+    std::fs::hard_link(app.join("jq.exe"), &link).unwrap();
+    let mut sys = sys_with(vec![jq_entry()]);
+    sys.running = vec![link.clone()];
+    let ui = MemUi::yes();
+    let code = remove(&e.paths, &e.src, args(&["jq"]), &NeverChooser, &ui, &sys, WAIT).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("  = jqlang.jq: em uso"), "{t}");
+    assert!(sys.local_uninstalls.lock().unwrap().is_empty());
+    assert!(sys.unregistered.lock().unwrap().is_empty());
+    assert!(link.exists() && app.join("jq.exe").exists());
+    assert_eq!(managed_ids(&e), vec!["jqlang.jq".to_string()]);
+}
+
+#[tokio::test]
 async fn denied_elevation_fails_only_machine_jobs() {
     let e = setup().await;
     manage(&e, &["jqlang.jq"]);

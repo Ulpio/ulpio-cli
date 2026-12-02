@@ -17,9 +17,10 @@ use crate::commands::update::UNKNOWN_VERSION;
 use crate::detect::{Detected, detect_ids, legacy_portable};
 use crate::elevate::{ElevationError, Executor};
 use crate::exec::InstallOutcome;
+use crate::exec::portable::owned_links;
 use crate::exec::uninstall::{UninstallAction, UninstallJob, needs_installer_type, plan_uninstall};
 use crate::installed::ArpEntry;
-use crate::inuse::{app_dir, expand_install_location, is_in_use};
+use crate::inuse::app_in_use;
 use crate::paths::{Paths, safe_segment};
 use crate::resolve::{Chooser, resolve_all, settle};
 use crate::select::{Tech, host_arch, select_installer_for};
@@ -165,9 +166,16 @@ pub async fn remove(
             failures.push((id, format!("não foi possível apagar a entrada do Windows: {e:#}")));
             continue;
         }
-        if !wait_until_gone(&cat, sys, &id, wait).await? {
-            failures.push((id, "o desinstalador terminou, mas o app continua instalado".into()));
-            continue;
+        match wait_until_gone(&cat, sys, &id, wait).await {
+            Ok(true) => {}
+            Ok(false) => {
+                failures.push((id, "o desinstalador terminou, mas o app continua instalado".into()));
+                continue;
+            }
+            Err(e) => {
+                failures.push((id, format!("não foi possível confirmar a desinstalação: {e:#}")));
+                continue;
+            }
         }
         if managed {
             drop_from_list(&id, &mut failures);
@@ -328,8 +336,8 @@ async fn latest_manifest(
     fetch_manifest(client, paths, src, &entry).await
 }
 
-/// Algum processo roda do diretório do app (ou do diretório padrão do manifest, ou de
-/// `apps\<id>` para portáteis).
+/// Mesma detecção do `update`: diretório do app, diretório padrão do manifest e, para
+/// portáteis, `apps\<id>` e os aliases em `bin\` (hard links dos arquivos do app).
 fn in_use(
     paths: &Paths,
     id: &str,
@@ -338,10 +346,12 @@ fn in_use(
     default_loc: Option<&str>,
     running: &[PathBuf],
 ) -> bool {
-    app_dir(entry).is_some_and(|d| is_in_use(&d, running))
-        || default_loc.and_then(expand_install_location).is_some_and(|d| is_in_use(&d, running))
-        || (*action == UninstallAction::Portable
-            && safe_segment(id).is_ok_and(|s| is_in_use(&paths.apps_dir().join(s), running)))
+    let (dir, links) = if *action == UninstallAction::Portable {
+        (safe_segment(id).ok().map(|s| paths.apps_dir().join(s)), owned_links(paths, id))
+    } else {
+        (None, Vec::new())
+    };
+    app_in_use(entry, default_loc, dir.as_deref(), &links, running)
 }
 
 /// Consulta o registro a cada 500 ms até nenhuma entrada do pacote restar (ou `wait` passar).
