@@ -108,3 +108,17 @@ fn write_sync_without_path_does_nothing() {
     write_sync(&paths, &ui);
     assert!(ui.lines.lock().unwrap().is_empty());
 }
+
+#[test]
+fn write_sync_does_not_clobber_a_non_list_file() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = Paths::with_root(d.path().join("ulpio"));
+    let target = d.path().join("notas.txt");
+    std::fs::write(&target, "minhas notas").unwrap();
+    Config { sync_path: Some(target.clone()), ..Default::default() }.save(&paths.config_file()).unwrap();
+    let ui = MemUi::default();
+    write_sync(&paths, &ui);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "minhas notas");
+    let lines = ui.lines.lock().unwrap().join("\n");
+    assert!(lines.contains("aviso:") && lines.contains("não é uma lista do Ulpio"), "{lines}");
+}

@@ -6,7 +6,7 @@ mod fake;
 
 use fake::{Env, FakeSys, Kind, MemUi, Pkg, env, mount, portable_zip, sqlite};
 use ulpio::catalog::manifest::Scope;
-use ulpio::commands::restore::{RestoreArgs, restore};
+use ulpio::commands::restore::{RestoreArgs, fetch_list, restore};
 use ulpio::config::Config;
 use ulpio::installed::ArpEntry;
 use ulpio::state::PackageDb;
@@ -128,28 +128,43 @@ async fn invalid_file_changes_nothing() {
 }
 
 #[tokio::test]
-async fn url_404_is_a_clear_error() {
+async fn fetch_list_404_is_a_clear_error() {
     let e = env().await;
     Mock::given(method("GET")).and(path("/lista.toml")).respond_with(ResponseTemplate::new(404)).mount(&e.srv).await;
-    let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
     let url = format!("{}/lista.toml", e.srv.uri());
-    let code = restore(&e.paths, &e.src, args(Some(url)), &ui, &sys).await.unwrap();
-    assert_eq!(code, 1);
-    assert!(ui.text().contains("HTTP 404"), "{}", ui.text());
+    let err = fetch_list(&reqwest::Client::new(), &url).await.unwrap_err();
+    assert!(format!("{err:#}").contains("HTTP 404"), "{err:#}");
+}
+
+#[tokio::test]
+async fn fetch_list_returns_the_body() {
+    let e = env().await;
+    let body = format!("format = 1
+{}", pkg_toml("SQLite.SQLite", false, false));
+    Mock::given(method("GET")).and(path("/lista.toml")).respond_with(ResponseTemplate::new(200).set_body_string(body.clone())).mount(&e.srv).await;
+    let url = format!("{}/lista.toml", e.srv.uri());
+    assert_eq!(fetch_list(&reqwest::Client::new(), &url).await.unwrap(), body);
+}
+
+#[tokio::test]
+async fn http_urls_are_refused_in_any_case() {
+    let e = env().await;
+    for url in [format!("{}/lista.toml", e.srv.uri()), "HTTP://exemplo.invalid/lista.toml".to_string()] {
+        let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
+        let code = restore(&e.paths, &e.src, args(Some(url)), &ui, &sys).await.unwrap();
+        assert_eq!(code, 1);
+        assert!(ui.text().contains("erro: só aceito URLs https"), "{}", ui.text());
+    }
     assert!(!e.paths.packages_file().exists());
 }
 
 #[tokio::test]
-async fn url_is_fetched_and_restored() {
+async fn https_scheme_is_case_insensitive() {
     let e = env().await;
-    mount(&e, &sqlite(portable_zip())).await;
-    let body = format!("format = 1\n{}", pkg_toml("SQLite.SQLite", false, false));
-    Mock::given(method("GET")).and(path("/lista.toml")).respond_with(ResponseTemplate::new(200).set_body_string(body)).mount(&e.srv).await;
     let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
-    let url = format!("{}/lista.toml", e.srv.uri());
-    let code = restore(&e.paths, &e.src, args(Some(url)), &ui, &sys).await.unwrap();
-    assert_eq!(code, 0, "{}", ui.text());
-    assert!(PackageDb::load(&e.paths.packages_file()).unwrap().get("SQLite.SQLite").is_some());
+    let code = restore(&e.paths, &e.src, args(Some("HTTPS://exemplo.invalid/lista.toml".into())), &ui, &sys).await.unwrap();
+    assert_eq!(code, 1);
+    assert!(ui.text().contains("erro ao baixar a lista"), "{}", ui.text());
 }
 
 #[tokio::test]
@@ -208,6 +223,6 @@ async fn managed_and_installed_gets_file_pins() {
     sys.installed = vec![ArpEntry { ulpio_id: Some("SQLite.SQLite".into()), ..git_entry() }];
     let code = restore(&e.paths, &e.src, args(Some(f)), &ui, &sys).await.unwrap();
     assert_eq!(code, 0, "{}", ui.text());
-    assert!(ui.text().contains("já gerenciado"), "{}", ui.text());
+    assert!(ui.text().contains("já gerenciado; pins aplicados da lista"), "{}", ui.text());
     assert!(PackageDb::load(&e.paths.packages_file()).unwrap().get("SQLite.SQLite").unwrap().pinned);
 }

@@ -110,3 +110,30 @@ fn sync_path_must_be_absolute_and_writes_immediately() {
     assert_eq!(run_config(&paths, s("sync-path"), s("none"), &ui).unwrap(), 0);
     assert_eq!(Config::load(&paths.config_file()).unwrap().sync_path, None);
 }
+
+#[test]
+fn sync_path_keeps_an_existing_list() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = Paths::with_root(d.path().join("ulpio"));
+    let ui = MemUi::default();
+    let target = d.path().join("lista.toml");
+    let body = "format = 1\n\n[[package]]\nid = \"Git.Git\"\nsource = \"winget\"\n";
+    std::fs::write(&target, body).unwrap();
+    assert_eq!(run_config(&paths, s("sync-path"), s(target.to_str().unwrap()), &ui).unwrap(), 0);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), body);
+    assert_eq!(Config::load(&paths.config_file()).unwrap().sync_path.as_deref(), Some(target.as_path()));
+    assert!(ui.lines.lock().unwrap().iter().any(|l| l.contains("já existe; rode ulpio restore")));
+}
+
+#[test]
+fn sync_path_refuses_an_existing_non_list_file() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = Paths::with_root(d.path().join("ulpio"));
+    let ui = MemUi::default();
+    let target = d.path().join("notas.txt");
+    std::fs::write(&target, "minhas notas").unwrap();
+    assert_eq!(run_config(&paths, s("sync-path"), s(target.to_str().unwrap()), &ui).unwrap(), 1);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "minhas notas");
+    assert_eq!(Config::load(&paths.config_file()).unwrap().sync_path, None);
+    assert!(ui.lines.lock().unwrap().iter().any(|l| l.contains("existe e não é uma lista do Ulpio")));
+}
