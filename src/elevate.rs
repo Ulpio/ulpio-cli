@@ -36,7 +36,7 @@ use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELL
 use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 use windows::core::{PCWSTR, w};
 
-use crate::exec::uninstall::{UninstallAction, UninstallJob, is_guid, run_uninstall};
+use crate::exec::uninstall::{KNOWN_UNINSTALL_SWITCHES, UninstallAction, UninstallJob, is_guid, run_uninstall};
 use crate::exec::{InstallOutcome, run_job};
 use crate::paths::Paths;
 use crate::select::InstallJob;
@@ -70,8 +70,9 @@ fn uninstall_allowed(job: &UninstallJob) -> bool {
     match &job.action {
         UninstallAction::Portable => false,
         UninstallAction::Msi { product_code } => is_guid(product_code),
-        UninstallAction::Quiet { key } | UninstallAction::Command { key, .. } => {
-            key.machine && !key.key_name.trim().is_empty()
+        UninstallAction::Quiet { key } => key.machine && !key.key_name.trim().is_empty(),
+        UninstallAction::Command { key, switches } => {
+            key.machine && !key.key_name.trim().is_empty() && KNOWN_UNINSTALL_SWITCHES.contains(&switches.as_str())
         }
     }
 }

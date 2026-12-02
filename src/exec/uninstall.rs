@@ -30,6 +30,10 @@ pub const UNINSTALL_SUCCESS_CODES: &[i64] = &[1605];
 
 const INNO_SWITCHES: &str = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART";
 
+/// Únicos switches que podem ser acrescentados ao `UninstallString` (todo valor de
+/// `silent_uninstall_switches`); o helper elevado e `uninstall_command` recusam qualquer outro.
+pub const KNOWN_UNINSTALL_SWITCHES: &[&str] = &[INNO_SWITCHES, "/S", "/quiet /norestart"];
+
 pub fn silent_uninstall_switches(t: &InstallerType) -> Option<&'static str> {
     match t {
         InstallerType::Inno => Some(INNO_SWITCHES),
@@ -137,6 +141,9 @@ pub fn uninstall_command(
         UninstallAction::Quiet { .. } => {
             let q = info.ok_or_else(gone)?.quiet.as_deref().ok_or_else(gone)?;
             parse(q)
+        }
+        UninstallAction::Command { switches, .. } if !KNOWN_UNINSTALL_SWITCHES.contains(&switches.as_str()) => {
+            Err("switches de desinstalação não permitidos".into())
         }
         UninstallAction::Command { switches, .. } => {
             let c = info.ok_or_else(gone)?.command.as_deref().ok_or_else(gone)?;
