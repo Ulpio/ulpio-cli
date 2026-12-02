@@ -92,3 +92,16 @@ fn already_pinned_message() {
     assert_eq!(pin(&paths, &names(&["A.B"]), true, &ui).unwrap(), 0);
     assert_eq!(ui.lines.lock().unwrap()[0], "  * A.B: já estava fixado");
 }
+
+#[test]
+fn pin_rewrites_sync_file() {
+    let (d, paths) = setup(vec![mp("jqlang.jq", Some("jq"), false, false)]);
+    let target = d.path().join("lista.toml");
+    ulpio::config::Config { sync_path: Some(target.clone()), ..Default::default() }
+        .save(&paths.config_file())
+        .unwrap();
+    let ui = MemUi::default();
+    assert_eq!(pin(&paths, &names(&["jq"]), true, &ui).unwrap(), 0);
+    let text = std::fs::read_to_string(&target).unwrap();
+    assert!(text.contains("pinned = true"), "{text}");
+}

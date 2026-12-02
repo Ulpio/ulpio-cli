@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -188,14 +189,20 @@ pub async fn install(
         hint_command: "install",
     };
     let problems = Problems { failures, skipped };
-    let hook = SaveToDb { db: Mutex::new(db), file: paths.packages_file() };
-    pipeline::execute(paths, &client, planned, problems, opts, ui, sys, &hook, started).await
+    let hook = SaveToDb { db: Mutex::new(db), file: paths.packages_file(), changed: AtomicBool::new(false) };
+    let result = pipeline::execute(paths, &client, planned, problems, opts, ui, sys, &hook, started).await;
+    if hook.changed.load(Ordering::SeqCst) {
+        crate::sync::write_sync(paths, ui);
+    }
+    result
 }
 
 /// Registra cada pacote instalado em `packages.toml` assim que ele termina.
 struct SaveToDb {
     db: Mutex<PackageDb>,
     file: PathBuf,
+    /// Marcado a cada pacote registrado: o `install` reescreve a lista sincronizada no fim.
+    changed: AtomicBool,
 }
 
 impl OnInstalled for SaveToDb {
@@ -209,6 +216,7 @@ impl OnInstalled for SaveToDb {
             pinned: p.job.auto_pin,
             auto_pinned: p.job.auto_pin,
         });
+        self.changed.store(true, Ordering::SeqCst);
         db.save(&self.file).with_context(|| format!("não foi possível gravar {}", self.file.display()))
     }
 }

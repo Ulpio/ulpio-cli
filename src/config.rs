@@ -1,6 +1,6 @@
 //! Configuração do usuário em `config.toml`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -33,6 +33,9 @@ pub struct Config {
     pub update_scope: UpdateScope,
     #[serde(default)]
     pub first_run_asked: bool,
+    /// Onde o export da lista é mantido em dia (ex.: pasta do OneDrive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_path: Option<PathBuf>,
 }
 
 impl Config {

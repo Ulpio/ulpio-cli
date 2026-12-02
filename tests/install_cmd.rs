@@ -252,3 +252,18 @@ async fn each_installed_package_is_saved_before_the_run_ends() {
     let toml = std::fs::read_to_string(e.paths.packages_file()).unwrap();
     assert!(toml.contains("SQLite.SQLite") && toml.contains("GoLang.Go"), "{toml}");
 }
+
+#[tokio::test]
+async fn install_rewrites_sync_file() {
+    let e = env().await;
+    mount(&e, &sqlite(portable_zip())).await;
+    let target = e.paths.root.join("sync").join("lista.toml");
+    ulpio::config::Config { sync_path: Some(target.clone()), ..Default::default() }
+        .save(&e.paths.config_file())
+        .unwrap();
+    let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
+    let code = install(&e.paths, &e.src, args(&["SQLite.SQLite"]), &NeverChooser, &ui, &sys).await.unwrap();
+    assert_eq!(code, 0, "{}", ui.text());
+    let text = std::fs::read_to_string(&target).unwrap();
+    assert!(text.contains("SQLite.SQLite"), "{text}");
+}
