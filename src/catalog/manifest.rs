@@ -231,9 +231,23 @@ pub struct NestedFile {
     pub portable_command_alias: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct AppsAndFeaturesEntry {
+    pub display_version: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct InstallationMetadata {
+    pub default_install_location: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct Installer {
+    pub installation_metadata: Option<InstallationMetadata>,
+    pub apps_and_features_entries: Option<Vec<AppsAndFeaturesEntry>>,
     #[serde(default)]
     pub architecture: Option<String>,
     pub installer_type: Option<InstallerType>,
@@ -257,8 +271,10 @@ pub struct Installer {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct Manifest {
+    pub installation_metadata: Option<InstallationMetadata>,
     pub package_identifier: String,
     pub package_version: String,
+    pub apps_and_features_entries: Option<Vec<AppsAndFeaturesEntry>>,
     pub installer_type: Option<InstallerType>,
     pub nested_installer_type: Option<InstallerType>,
     pub nested_installer_files: Option<Vec<NestedFile>>,
@@ -286,6 +302,18 @@ fn has_package_dependencies(v: &Option<serde_yaml::Value>) -> bool {
 }
 
 impl Manifest {
+    /// Todos os `AppsAndFeaturesEntries[].DisplayVersion` não vazios (raiz e instaladores).
+    pub fn arp_display_versions(&self) -> Vec<String> {
+        let root = self.apps_and_features_entries.iter().flatten();
+        let inst = self.installers.iter().flat_map(|i| i.apps_and_features_entries.iter().flatten());
+        root.chain(inst)
+            .filter_map(|e| e.display_version.as_deref())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(String::from)
+            .collect()
+    }
+
     /// O manifest (raiz ou algum instalador) declara `Dependencies.PackageDependencies`.
     pub fn declares_package_dependencies(&self) -> bool {
         has_package_dependencies(&self.dependencies)
@@ -309,6 +337,8 @@ pub struct EffectiveInstaller {
     pub commands: Vec<String>,
     pub install_modes: Vec<String>,
     pub require_explicit_upgrade: bool,
+    /// `InstallationMetadata.DefaultInstallLocation` (pode conter `%VAR%`).
+    pub default_install_location: Option<String>,
 }
 
 impl Manifest {
@@ -377,6 +407,11 @@ impl Manifest {
             commands: i.commands.clone().or_else(|| self.commands.clone()).unwrap_or_default(),
             install_modes: i.install_modes.clone().or_else(|| self.install_modes.clone()).unwrap_or_default(),
             require_explicit_upgrade: i.require_explicit_upgrade.or(self.require_explicit_upgrade).unwrap_or(false),
+            default_install_location: i
+                .installation_metadata
+                .as_ref()
+                .and_then(|m| m.default_install_location.clone())
+                .or_else(|| self.installation_metadata.as_ref().and_then(|m| m.default_install_location.clone())),
         })
     }
 }

@@ -1,0 +1,476 @@
+//! Testes do comando `update` de ponta a ponta: registro (Apps & Features) fixo no `FakeSys`,
+//! versões do catálogo no índice de teste e manifests/instaladores em wiremock.
+
+mod common;
+#[path = "common/fake.rs"]
+mod fake;
+
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+
+use fake::{Env, FakeSys, Kind, MemUi, Pkg, env, go, mount, portable_zip, sqlite};
+use ulpio::catalog::manifest::Scope;
+use ulpio::commands::update::{UpdateArgs, update};
+use ulpio::config::{Config, UpdateScope};
+use ulpio::installed::ArpEntry;
+use ulpio::select::JobAction;
+use ulpio::resolve::NeverChooser;
+use ulpio::state::{ManagedPackage, PackageDb};
+
+const GO_KEY: &str = "{9FEBB373-7C3F-4693-A296-BEBB83EDF4A4}";
+
+fn entry(key: &str, name: &str, ver: Option<&str>, publisher: Option<&str>, scope: Scope) -> ArpEntry {
+    ArpEntry {
+        key_name: key.into(),
+        display_name: name.into(),
+        display_version: ver.map(Into::into),
+        publisher: publisher.map(Into::into),
+        install_location: None,
+        display_icon: None,
+        scope,
+        ulpio_id: None,
+        msi: false,
+    }
+}
+
+/// SQLite portátil registrado pelo Ulpio (marcador `UlpioPackageId`).
+fn sqlite_entry(ver: Option<&str>) -> ArpEntry {
+    ArpEntry { ulpio_id: Some("SQLite.SQLite".into()), ..entry("Ulpio.SQLite.SQLite", "SQLite", ver, None, Scope::User) }
+}
+
+fn go_entry(ver: &str, scope: Scope) -> ArpEntry {
+    entry(GO_KEY, "Go Programming Language", Some(ver), Some("https://go.dev"), scope)
+}
+
+fn manage(e: &Env, ids: &[(&str, bool)]) {
+    let mut db = PackageDb::default();
+    for (id, pinned) in ids {
+        db.upsert(ManagedPackage { id: id.to_string(), source: "winget".into(), alias: None, pinned: *pinned, auto_pinned: false });
+    }
+    db.save(&e.paths.packages_file()).unwrap();
+}
+
+fn set_scope(e: &Env, scope: UpdateScope) {
+    Config { update_scope: scope, first_run_asked: true }.save(&e.paths.config_file()).unwrap();
+}
+
+fn args(pkgs: &[&str]) -> UpdateArgs {
+    UpdateArgs { pkgs: pkgs.iter().map(|s| s.to_string()).collect(), yes: true, dry_run: false, ignore_hash: None }
+}
+
+fn sys_with(installed: Vec<ArpEntry>) -> FakeSys {
+    let mut s = FakeSys::new(false);
+    s.installed = installed;
+    s
+}
+
+fn no_download(mut p: Pkg) -> Pkg {
+    p.expect_downloads = Some(0);
+    p
+}
+
+#[tokio::test]
+async fn outdated_managed_package_is_updated() {
+    let e = env().await;
+    mount(&e, &sqlite(portable_zip())).await;
+    manage(&e, &[("SQLite.SQLite", false)]);
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![sqlite_entry(Some("3.40.0"))]));
+    let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("  SQLite.SQLite  3.40.0 → 3.45.0 [user]"), "{t}");
+    assert!(t.contains("+ SQLite.SQLite 3.45.0"), "{t}");
+    assert!(t.contains("Pronto: 1 atualizados, 0 falhas"), "{t}");
+    assert!(e.paths.bin_dir().join("sqlite3.exe").exists());
+}
+
+#[tokio::test]
+async fn up_to_date_says_nothing_to_update_without_prompt() {
+    let e = env().await;
+    mount(&e, &no_download(sqlite(portable_zip()))).await;
+    manage(&e, &[("SQLite.SQLite", false)]);
+    let ui = MemUi::default();
+    let sys = sys_with(vec![sqlite_entry(Some("3.45.0"))]);
+    let mut a = args(&[]);
+    a.yes = false;
+    set_scope(&e, UpdateScope::Ulpio);
+    let code = update(&e.paths, &e.src, a, &NeverChooser, &ui, &sys).await.unwrap();
+    assert_eq!(code, 0, "{}", ui.text());
+    assert!(ui.text().contains(":: Nada para atualizar"), "{}", ui.text());
+    assert_eq!(ui.prompts.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn pinned_is_skipped_even_when_named() {
+    let e = env().await;
+    let discord = Pkg { id: "Discord.Discord", version: "1.0.9", kind: Kind::Elevated, body: b"d".to_vec(), declared: None, expect_downloads: Some(0), deps: false, extra: "" };
+    mount(&e, &discord).await;
+    manage(&e, &[("Discord.Discord", true)]);
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![entry("Discord", "Discord", Some("1.0.1"), Some("Discord Inc."), Scope::User)]));
+    let code = update(&e.paths, &e.src, args(&["discord"]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("= Discord.Discord: fixado (ulpio unpin Discord.Discord para liberar)"), "{t}");
+}
+
+#[tokio::test]
+async fn running_app_is_skipped() {
+    let e = env().await;
+    mount(&e, &no_download(go())).await;
+    manage(&e, &[("GoLang.Go", false)]);
+    let mut g = go_entry("1.21.0", Scope::Machine);
+    g.install_location = Some(PathBuf::from(r"C:\Apps\Go"));
+    let mut sys = sys_with(vec![g]);
+    sys.running = vec![PathBuf::from(r"C:\Apps\Go\bin\go.exe")];
+    let ui = MemUi::yes();
+    let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("= GoLang.Go: em uso"), "{t}");
+    assert!(sys.exec.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn manifest_arp_version_counts_as_current() {
+    let e = env().await;
+    let mut p = no_download(sqlite(portable_zip()));
+    p.version = "2025.1";
+    p.extra = "AppsAndFeaturesEntries:\n- DisplayVersion: \"25.1.0\"\n";
+    mount(&e, &p).await;
+    manage(&e, &[("SQLite.SQLite", false)]);
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![sqlite_entry(Some("25.1.0"))]));
+    let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    assert_eq!(code, 0, "{}", ui.text());
+    assert!(ui.text().contains(":: Nada para atualizar"), "{}", ui.text());
+}
+
+#[tokio::test]
+async fn non_comparable_version_is_skipped() {
+    let e = env().await;
+    mount(&e, &no_download(sqlite(portable_zip()))).await;
+    manage(&e, &[("SQLite.SQLite", false)]);
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![sqlite_entry(None)]));
+    let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("= SQLite.SQLite: versão desconhecida"), "{t}");
+}
+
+#[tokio::test]
+async fn unmanaged_ignored_by_default_scope() {
+    let e = env().await;
+    mount(&e, &no_download(go())).await;
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![go_entry("1.21.0", Scope::Machine)]));
+    let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains(":: Nada para atualizar") && !t.contains("GoLang.Go"), "{t}");
+}
+
+#[tokio::test]
+async fn all_scope_updates_unmanaged_but_not_self_updating() {
+    let e = env().await;
+    mount(&e, &go()).await;
+    set_scope(&e, UpdateScope::All);
+    let claude = entry("{claude}", "Claude", Some("1.0.0"), Some("Anthropic"), Scope::User);
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![go_entry("1.21.0", Scope::Machine), claude]));
+    let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("  GoLang.Go  1.21.0 → 1.22.0 [admin]"), "{t}");
+    assert!(!t.contains("Anthropic.Claude  "), "{t}");
+    assert!(t.contains("= Anthropic.Claude: se atualiza sozinho"), "{t}");
+    assert_eq!(*sys.exec.calls.lock().unwrap(), vec!["GoLang.Go".to_string()]);
+    let toml = std::fs::read_to_string(e.paths.packages_file()).unwrap_or_default();
+    assert!(!toml.contains("GoLang.Go"), "{toml}");
+}
+
+#[tokio::test]
+async fn all_scope_skips_unmanaged_require_explicit_upgrade() {
+    let e = env().await;
+    let mut p = no_download(go());
+    p.extra = "RequireExplicitUpgrade: true\n";
+    mount(&e, &p).await;
+    set_scope(&e, UpdateScope::All);
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![go_entry("1.21.0", Scope::Machine)]));
+    let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("= GoLang.Go: se atualiza sozinho"), "{t}");
+}
+
+#[tokio::test]
+async fn machine_install_uses_machine_scope() {
+    let e = env().await;
+    mount(&e, &go()).await;
+    manage(&e, &[("GoLang.Go", false)]);
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![go_entry("1.21.0", Scope::Machine)]));
+    let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("[admin]") && t.contains("1 exigem admin (1 UAC)"), "{t}");
+    assert_eq!(sys.start_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(*sys.exec.calls.lock().unwrap(), vec!["GoLang.Go".to_string()]);
+}
+
+#[tokio::test]
+async fn never_installs_in_the_opposite_scope() {
+    let e = env().await;
+    mount(&e, &no_download(go())).await; // manifest só tem instalador machine
+    manage(&e, &[("GoLang.Go", false)]);
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![go_entry("1.21.0", Scope::User)]));
+    let code = update(&e.paths, &e.src, args(&["GoLang.Go"]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 1, "{t}");
+    assert!(t.contains("! GoLang.Go: nenhum instalador para o escopo user"), "{t}");
+}
+
+#[tokio::test]
+async fn mass_update_skips_package_without_installer_for_scope() {
+    let e = env().await;
+    mount(&e, &no_download(go())).await; // manifest só tem instalador machine
+    manage(&e, &[("GoLang.Go", false)]);
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![go_entry("1.21.0", Scope::User)]));
+    let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("= GoLang.Go: sem instalador para o escopo user"), "{t}");
+    assert!(!t.contains("! GoLang.Go"), "{t}");
+}
+
+#[tokio::test]
+async fn named_but_not_installed_fails() {
+    let e = env().await;
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![]));
+    let code = update(&e.paths, &e.src, args(&["SQLite.SQLite"]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 1, "{t}");
+    assert!(t.contains("! SQLite.SQLite: não está instalado (use ulpio install)"), "{t}");
+}
+
+#[tokio::test]
+async fn managed_but_missing_is_skipped() {
+    let e = env().await;
+    manage(&e, &[("SQLite.SQLite", false)]);
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![]));
+    let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("= SQLite.SQLite: não encontrado no sistema"), "{t}");
+}
+
+#[tokio::test]
+async fn hash_mismatch_hint_uses_update() {
+    let e = env().await;
+    let mut p = sqlite(portable_zip());
+    p.declared = Some([9; 32]);
+    mount(&e, &p).await;
+    manage(&e, &[("SQLite.SQLite", false)]);
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![sqlite_entry(Some("3.40.0"))]));
+    let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 1, "{t}");
+    assert!(t.contains("ulpio update SQLite.SQLite --ignore-hash"), "{t}");
+}
+
+#[tokio::test]
+async fn first_run_question_not_asked_with_yes() {
+    let e = env().await;
+    let ui = MemUi { interactive: true, answer: true, ..Default::default() };
+    let sys = sys_with(vec![]);
+    let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    assert_eq!(code, 0, "{}", ui.text());
+    assert_eq!(ui.prompts.load(Ordering::SeqCst), 0);
+    assert!(!Config::load(&e.paths.config_file()).unwrap().first_run_asked);
+}
+
+#[tokio::test]
+async fn first_run_question_saves_answer() {
+    let e = env().await;
+    let ui = MemUi { interactive: true, answer: true, ..Default::default() };
+    let sys = sys_with(vec![]);
+    let mut a = args(&[]);
+    a.yes = false;
+    update(&e.paths, &e.src, a, &NeverChooser, &ui, &sys).await.unwrap();
+    assert!(ui.text().contains("Incluir todos os programas do PC nas atualizações em massa? [s/N]"), "{}", ui.text());
+    let cfg = Config::load(&e.paths.config_file()).unwrap();
+    assert!(cfg.first_run_asked);
+    assert_eq!(cfg.update_scope, UpdateScope::All);
+}
+
+#[tokio::test]
+async fn first_run_question_not_asked_without_terminal() {
+    let e = env().await;
+    let ui = MemUi { interactive: false, answer: true, ..Default::default() };
+    let sys = sys_with(vec![]);
+    let mut a = args(&[]);
+    a.yes = false;
+    update(&e.paths, &e.src, a, &NeverChooser, &ui, &sys).await.unwrap();
+    assert_eq!(ui.prompts.load(Ordering::SeqCst), 0);
+    assert!(!Config::load(&e.paths.config_file()).unwrap().first_run_asked);
+}
+
+#[tokio::test]
+async fn named_unmanaged_self_updating_is_updated() {
+    let e = env().await;
+    let claude = Pkg { id: "Anthropic.Claude", version: "1.5.0", kind: Kind::Elevated, body: b"claude".to_vec(), declared: None, expect_downloads: None, deps: false, extra: "" };
+    mount(&e, &claude).await;
+    let entry = entry("{claude}", "Claude", Some("1.0.0"), Some("Anthropic"), Scope::Machine);
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![entry]));
+    let code = update(&e.paths, &e.src, args(&["Anthropic.Claude"]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("  Anthropic.Claude  1.0.0 → 1.5.0 [admin]") && !t.contains("se atualiza sozinho"), "{t}");
+    assert_eq!(*sys.exec.calls.lock().unwrap(), vec!["Anthropic.Claude".to_string()]);
+}
+
+#[tokio::test]
+async fn named_unmanaged_require_explicit_upgrade_is_updated() {
+    let e = env().await;
+    let mut p = go();
+    p.extra = "RequireExplicitUpgrade: true\n";
+    mount(&e, &p).await;
+    set_scope(&e, UpdateScope::All);
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![go_entry("1.21.0", Scope::Machine)]));
+    let code = update(&e.paths, &e.src, args(&["GoLang.Go"]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("  GoLang.Go  1.21.0 → 1.22.0 [admin]") && !t.contains("se atualiza sozinho"), "{t}");
+    assert_eq!(*sys.exec.calls.lock().unwrap(), vec!["GoLang.Go".to_string()]);
+}
+
+/// Portátil instalado pelo P1 (sem entrada em Apps & Features): só existe `apps\<id>`.
+#[tokio::test]
+async fn legacy_portable_without_arp_entry_is_reinstalled() {
+    let e = env().await;
+    mount(&e, &sqlite(portable_zip())).await;
+    manage(&e, &[("SQLite.SQLite", false)]);
+    std::fs::create_dir_all(e.paths.apps_dir().join("SQLite.SQLite")).unwrap();
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![]));
+    let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("  SQLite.SQLite  versão desconhecida → 3.45.0 [user]"), "{t}");
+    assert!(t.contains("+ SQLite.SQLite 3.45.0"), "{t}");
+    assert!(!t.contains("não encontrado"), "{t}");
+    assert_eq!(sys.start_calls.load(Ordering::SeqCst), 0);
+    let arp = sys.arp_calls.lock().unwrap();
+    assert_eq!(arp.len(), 1);
+    assert_eq!(arp[0].id, "SQLite.SQLite");
+    assert!(e.paths.bin_dir().join("sqlite3.exe").exists());
+}
+
+#[tokio::test]
+async fn legacy_portable_respects_pin() {
+    let e = env().await;
+    mount(&e, &no_download(sqlite(portable_zip()))).await;
+    manage(&e, &[("SQLite.SQLite", true)]);
+    std::fs::create_dir_all(e.paths.apps_dir().join("SQLite.SQLite")).unwrap();
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![]));
+    let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    assert_eq!(code, 0, "{}", ui.text());
+    assert!(ui.text().contains("= SQLite.SQLite: fixado"), "{}", ui.text());
+}
+
+/// Instalação em HKCU + instalador sem `Scope`: atualiza por usuário, sem UAC.
+#[tokio::test]
+async fn user_install_with_unscoped_inno_is_not_elevated() {
+    let e = env().await;
+    let p = Pkg { id: "GoLang.Go", version: "1.22.0", kind: Kind::Inno, body: b"go-inno".to_vec(), declared: None, expect_downloads: None, deps: false, extra: "" };
+    mount(&e, &p).await;
+    manage(&e, &[("GoLang.Go", false)]);
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![go_entry("1.21.0", Scope::User)]));
+    let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("  GoLang.Go  1.21.0 → 1.22.0 [user]"), "{t}");
+    assert_eq!(sys.start_calls.load(Ordering::SeqCst), 0);
+    assert!(sys.exec.calls.lock().unwrap().is_empty());
+    let a = sys.local_args.lock().unwrap();
+    assert_eq!(a.len(), 1);
+    assert!(a[0].contains("/CURRENTUSER"), "{a:?}");
+}
+
+/// O alias no PATH é um hard link em `bin\`: o processo roda de lá, não de `apps\<id>`.
+#[tokio::test]
+async fn portable_running_through_alias_is_skipped() {
+    let e = env().await;
+    mount(&e, &no_download(sqlite(portable_zip()))).await;
+    manage(&e, &[("SQLite.SQLite", false)]);
+    let mut sys = sys_with(vec![sqlite_entry(Some("3.40.0"))]);
+    let exe = e.paths.bin_dir().join("SQLITE3.EXE");
+    sys.running = vec![PathBuf::from(exe.to_string_lossy().to_uppercase())];
+    let ui = MemUi::yes();
+    let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("= SQLite.SQLite: em uso"), "{t}");
+}
+
+/// Instalação MSI (`WindowsInstaller`=1) + manifest com nullsoft e MSI: o update usa o MSI
+/// (senão o nullsoft criaria uma segunda entrada em Apps & Features, como no 7-Zip).
+#[tokio::test]
+async fn msi_install_is_updated_with_msi_installer() {
+    let e = env().await;
+    let p = Pkg { kind: Kind::ExeAndMsi, ..go() };
+    mount(&e, &p).await;
+    manage(&e, &[("GoLang.Go", false)]);
+    let g = ArpEntry { msi: true, ..go_entry("1.21.0", Scope::Machine) };
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![g]));
+    let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("  GoLang.Go  1.21.0 → 1.22.0 [admin]"), "{t}");
+    let actions = sys.exec.actions.lock().unwrap();
+    assert!(matches!(actions.as_slice(), [JobAction::Run { via_msiexec: true, .. }]), "{actions:?}");
+}
+
+#[tokio::test]
+async fn mass_update_skips_exe_install_with_msi_only_manifest() {
+    let e = env().await;
+    mount(&e, &no_download(Pkg { kind: Kind::Msi, ..go() })).await;
+    manage(&e, &[("GoLang.Go", false)]);
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![go_entry("1.21.0", Scope::Machine)]));
+    let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("= GoLang.Go: sem instalador compatível com a instalação atual (exe)"), "{t}");
+    assert!(!t.contains("! GoLang.Go"), "{t}");
+    assert!(sys.exec.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn named_exe_install_with_msi_only_manifest_fails() {
+    let e = env().await;
+    mount(&e, &no_download(Pkg { kind: Kind::Msi, ..go() })).await;
+    manage(&e, &[("GoLang.Go", false)]);
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![go_entry("1.21.0", Scope::Machine)]));
+    let code = update(&e.paths, &e.src, args(&["GoLang.Go"]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 1, "{t}");
+    assert!(t.contains("! GoLang.Go: sem instalador compatível com a instalação atual (exe)"), "{t}");
+    assert!(sys.exec.calls.lock().unwrap().is_empty());
+}
+
+/// MSI sem InstallLocation/DisplayIcon (7-Zip): o diretório vem do `DefaultInstallLocation` do manifest.
+#[tokio::test]
+async fn msi_in_use_detected_via_manifest_default_install_location() {
+    let e = env().await;
+    let mut p = Pkg { kind: Kind::Msi, ..go() };
+    p.extra = "  InstallationMetadata:
+    DefaultInstallLocation: '%ProgramFiles%\\FooApp'
+";
+    mount(&e, &no_download(p)).await;
+    manage(&e, &[("GoLang.Go", false)]);
+    let mut g = ArpEntry { msi: true, ..go_entry("1.21.0", Scope::Machine) };
+    g.install_location = None;
+    g.display_icon = None;
+    let mut sys = sys_with(vec![g]);
+    let pf = std::env::var("ProgramFiles").unwrap();
+    sys.running = vec![PathBuf::from(format!(r"{pf}\FooApp\foo.exe"))];
+    let ui = MemUi::yes();
+    let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("= GoLang.Go: em uso"), "{t}");
+}

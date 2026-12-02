@@ -1,0 +1,352 @@
+//! `ulpio update`: compara a versão instalada (registro do Windows) com a do catálogo e
+//! reinstala por cima os pacotes desatualizados, no mesmo escopo da instalação existente.
+
+use std::cmp::Ordering;
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::time::Instant;
+
+use anyhow::Result;
+use futures_util::StreamExt;
+
+use crate::autopin::KNOWN_SELF_UPDATING;
+use crate::catalog::CatalogSource;
+use crate::catalog::index::{Catalog, CatalogPackage, DEFAULT_INDEX_MAX_AGE, ensure_index};
+use crate::catalog::manifest::{Manifest, fetch_manifest, fetch_version_entry};
+use crate::commands::install::{MANIFEST_FETCH_LIMIT, SystemOps, http_client, ignore_set};
+use crate::commands::pipeline::{self, OnInstalled, Planned, Problems, RunOptions};
+use crate::config::{Config, UpdateScope};
+use crate::detect::{detect_all, detect_ids, legacy_portable};
+use crate::installed::ArpEntry;
+use crate::inuse::{app_dir, expand_install_location, is_in_use, is_running};
+use crate::paths::{Paths, safe_segment};
+use crate::resolve::{Chooser, resolve_all, settle};
+use crate::select::{InstallJob, JobAction, SelectError, Tech, build_job_for_scope, host_arch, select_installer_for};
+use crate::state::{AliasDb, PackageDb};
+use crate::ui::Ui;
+use crate::version::{compare, is_comparable};
+
+/// Texto para versão instalada desconhecida (mesmo em `list` e `info`).
+pub const UNKNOWN_VERSION: &str = "versão desconhecida";
+
+const FIRST_RUN_PROMPT: &str = "Incluir todos os programas do PC nas atualizações em massa? [s/N]";
+
+#[derive(Debug, Clone, clap::Args)]
+pub struct UpdateArgs {
+    /// Pacotes (ID, moniker, nome ou alias); sem nenhum, atualiza todos
+    #[arg(value_name = "PKGS")]
+    pub pkgs: Vec<String>,
+    /// Não pede confirmação nem escolha entre candidatos
+    #[arg(short = 'y', long)]
+    pub yes: bool,
+    /// Mostra o plano e sai sem baixar nada
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Tolera hash divergente: sem valores, vale para todos os pacotes do comando
+    #[arg(long, num_args = 0.., value_name = "IDS")]
+    pub ignore_hash: Option<Vec<String>>,
+}
+
+/// Um pacote a examinar: nome digitado (ou o ID), ID do catálogo, se foi citado e se é gerenciado.
+struct Target {
+    input: String,
+    id: String,
+    named: bool,
+    managed: bool,
+    pinned: bool,
+}
+
+/// Passou nas checagens baratas e parece desatualizado: falta olhar o manifest do latest.
+struct Outdated {
+    input: String,
+    pkg: CatalogPackage,
+    entry: ArpEntry,
+    /// `None`: portátil antigo sem entrada no registro (reinstala o latest para se registrar).
+    installed: Option<String>,
+    managed: bool,
+    /// Citado no comando: as checagens "se atualiza sozinho" valem só para a atualização em massa.
+    named: bool,
+}
+
+/// O update não mexe no `packages.toml`: não adota pacotes nem altera pins.
+struct NoStateChange;
+
+impl OnInstalled for NoStateChange {
+    fn installed(&self, _: &Planned, _: bool) -> Result<()> {
+        Ok(())
+    }
+}
+
+pub async fn update(
+    paths: &Paths,
+    src: &CatalogSource,
+    args: UpdateArgs,
+    chooser: &dyn Chooser,
+    ui: &dyn Ui,
+    sys: &dyn SystemOps,
+) -> Result<i32> {
+    let started = Instant::now();
+    paths.ensure_dirs()?;
+    let client = http_client()?;
+    let index = ensure_index(&client, paths, src, DEFAULT_INDEX_MAX_AGE).await?;
+
+    let cfg_file = paths.config_file();
+    let mut cfg = Config::load(&cfg_file)?;
+    if !cfg.first_run_asked && !args.yes && args.pkgs.is_empty() && ui.interactive() {
+        cfg.update_scope = if ui.confirm_default_no(FIRST_RUN_PROMPT) { UpdateScope::All } else { UpdateScope::Ulpio };
+        cfg.first_run_asked = true;
+        cfg.save(&cfg_file)?;
+    }
+    let db = PackageDb::load(&paths.packages_file())?;
+    let entries = sys.installed_apps();
+
+    let mut failures: Vec<(String, String, Option<String>)> = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
+    let outdated = {
+        let cat = Catalog::open(&index)?;
+        let targets = collect_targets(&cat, &db, paths, &args.pkgs, chooser, &mut failures)?;
+        let mass = args.pkgs.is_empty();
+        cheap_checks(&cat, &db, paths, &entries, targets, cfg.update_scope, mass, &mut failures, &mut skipped)?
+    };
+
+    let manifests = futures_util::stream::iter(outdated.iter())
+        .map(|o| latest_manifest(&client, paths, src, &o.pkg))
+        .buffered(MANIFEST_FETCH_LIMIT)
+        .collect::<Vec<_>>()
+        .await;
+    let mut running: Option<Vec<PathBuf>> = None;
+    let mut planned: Vec<Planned> = Vec::new();
+    for (o, m) in outdated.into_iter().zip(manifests) {
+        let id = o.pkg.id.clone();
+        let m = match m {
+            Ok(m) => m,
+            Err(e) => {
+                failures.push((id, format!("{e:#}"), None));
+                continue;
+            }
+        };
+        if let Some(installed) = &o.installed
+            && m.arp_display_versions().iter().any(|v| compare(v, installed) == Ordering::Equal)
+        {
+            continue;
+        }
+        let scope = o.entry.scope;
+        // Mesmo escopo e mesma tecnologia (MSI ou não) da instalação: senão o app duplica.
+        let tech = Tech::of_msi(o.entry.msi);
+        let inst = match select_installer_for(&m, host_arch(), Some(scope), Some(tech)) {
+            Ok(i) => i,
+            // Na atualização em massa, falta de instalador compatível com a instalação é pulo, não falha.
+            Err(SelectError::NoInstallerForScope(s)) if !o.named => {
+                skipped.push(format!("{id}: sem instalador para o escopo {s}"));
+                continue;
+            }
+            Err(e @ SelectError::NoInstallerForTech(_)) if !o.named => {
+                skipped.push(format!("{id}: {e}"));
+                continue;
+            }
+            Err(e) => {
+                failures.push((id, e.to_string(), None));
+                continue;
+            }
+        };
+        if !o.managed && !o.named && inst.require_explicit_upgrade {
+            skipped.push(format!("{id}: se atualiza sozinho"));
+            continue;
+        }
+        let mut job = match build_job_for_scope(&m, &inst, Some(scope)) {
+            Ok(j) => j,
+            Err(e) => {
+                failures.push((id, e.to_string(), None));
+                continue;
+            }
+        };
+        // Portátil antigo: só se o latest ainda for portátil (instalado por usuário, sem UAC).
+        if o.installed.is_none() && (job.elevated || !matches!(job.action, JobAction::Portable { .. })) {
+            skipped.push(format!("{id}: não encontrado no sistema"));
+            continue;
+        }
+        let running = running.get_or_insert_with(|| sys.running_executables());
+        if in_use(paths, &o.entry, &job, inst.default_install_location.as_deref(), running) {
+            skipped.push(format!("{id}: em uso"));
+            continue;
+        }
+        // O update não grava pins: a marca "(auto-pin)" do resumo não se aplica.
+        job.auto_pin = false;
+        let line = format!(
+            "  {id}  {} → {} [{}]",
+            o.installed.as_deref().unwrap_or(UNKNOWN_VERSION),
+            job.version,
+            if job.elevated { "admin" } else { "user" }
+        );
+        planned.push(Planned { input: o.input, name: o.pkg.name, job, line });
+    }
+
+    if planned.is_empty() && failures.is_empty() {
+        ui.line(":: Nada para atualizar");
+        for s in &skipped {
+            ui.line(&format!("  = {s}"));
+        }
+        return Ok(0);
+    }
+    let opts = RunOptions {
+        yes: args.yes,
+        dry_run: args.dry_run,
+        ignore_hash: ignore_set(args.ignore_hash.as_deref(), &planned),
+        done_verb: "atualizados",
+        hint_command: "update",
+    };
+    let problems = Problems { failures, skipped };
+    pipeline::execute(paths, &client, planned, problems, opts, ui, sys, &NoStateChange, started).await
+}
+
+/// Com `pkgs`: cada nome vira um ID (ID/alias do `packages.toml`, senão o resolvedor do catálogo).
+/// Sem `pkgs`: os pacotes do `packages.toml` (os não gerenciados entram em `cheap_checks`).
+fn collect_targets(
+    cat: &Catalog,
+    db: &PackageDb,
+    paths: &Paths,
+    pkgs: &[String],
+    chooser: &dyn Chooser,
+    failures: &mut Vec<(String, String, Option<String>)>,
+) -> Result<Vec<Target>> {
+    let target = |input: String, id: String, named: bool| {
+        let m = db.get(&id);
+        Target { input, id, named, managed: m.is_some(), pinned: m.is_some_and(|m| m.pinned) }
+    };
+    if pkgs.is_empty() {
+        return Ok(db.packages.iter().map(|p| target(p.id.clone(), p.id.clone(), false)).collect());
+    }
+    let mut out = Vec::new();
+    let mut to_resolve = Vec::new();
+    for input in pkgs {
+        let managed = db.packages.iter().find(|p| {
+            p.id.eq_ignore_ascii_case(input) || p.alias.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(input))
+        });
+        match managed {
+            Some(p) => out.push(target(input.clone(), p.id.clone(), true)),
+            None => to_resolve.push(input.clone()),
+        }
+    }
+    if !to_resolve.is_empty() {
+        let mut aliases = AliasDb::load(&paths.aliases_file())?;
+        let before = aliases.clone();
+        let res = resolve_all(cat, &aliases, &to_resolve)?;
+        let (resolved, unresolved) = settle(res, chooser, &mut aliases);
+        if aliases != before {
+            aliases.save(&paths.aliases_file())?;
+        }
+        failures.extend(unresolved.into_iter().map(|(input, reason)| (input, reason, None)));
+        out.extend(resolved.into_iter().map(|(input, pkg)| target(input, pkg.id, true)));
+    }
+    let mut seen = HashSet::new();
+    out.retain(|t| seen.insert(t.id.to_lowercase()));
+    Ok(out)
+}
+
+/// Checagens que não exigem rede, na ordem do plano: pin, "se atualiza sozinho", detecção,
+/// versões comparáveis e `instalada < catálogo`. Devolve só os que parecem desatualizados.
+#[allow(clippy::too_many_arguments)]
+fn cheap_checks(
+    cat: &Catalog,
+    db: &PackageDb,
+    paths: &Paths,
+    entries: &[ArpEntry],
+    mut targets: Vec<Target>,
+    scope: UpdateScope,
+    mass: bool,
+    failures: &mut Vec<(String, String, Option<String>)>,
+    skipped: &mut Vec<String>,
+) -> Result<Vec<Outdated>> {
+    let ids: Vec<String> = targets.iter().map(|t| t.id.clone()).collect();
+    let mut detected = detect_ids(cat, entries, &ids)?;
+    if mass && scope == UpdateScope::All {
+        let mut extra: Vec<_> = detect_all(cat, entries)?
+            .into_iter()
+            .filter(|(k, d)| !detected.contains_key(k) && db.get(&d.id).is_none())
+            .collect();
+        extra.sort_by(|a, b| a.0.cmp(&b.0));
+        for (k, d) in extra {
+            targets.push(Target { input: d.id.clone(), id: d.id.clone(), named: false, managed: false, pinned: false });
+            detected.insert(k, d);
+        }
+    }
+
+    let mut out = Vec::new();
+    for t in targets {
+        let id = &t.id;
+        if t.pinned {
+            skipped.push(format!("{id}: fixado (ulpio unpin {id} para liberar)"));
+            continue;
+        }
+        if !t.managed && !t.named && KNOWN_SELF_UPDATING.iter().any(|k| k.eq_ignore_ascii_case(id)) {
+            skipped.push(format!("{id}: se atualiza sozinho"));
+            continue;
+        }
+        let Some(pkg) = cat.find_by_id(id)? else {
+            // `detect_all` pode trazer um ID de marcador `UlpioPackageId` fora do catálogo.
+            if t.managed || t.named {
+                skipped.push(format!("{id}: não encontrado no catálogo"));
+            }
+            continue;
+        };
+        let Some(d) = detected.remove(&id.to_lowercase()) else {
+            if t.managed
+                && let Some(d) = legacy_portable(paths, &pkg.id)
+            {
+                let input = t.input;
+                out.push(Outdated { input, pkg, entry: d.entry, installed: None, managed: true, named: t.named });
+                continue;
+            }
+            if t.named {
+                failures.push((pkg.id.clone(), "não está instalado (use ulpio install)".into(), None));
+            } else {
+                skipped.push(format!("{id}: não encontrado no sistema"));
+            }
+            continue;
+        };
+        let latest = &pkg.latest_version;
+        let installed = match d.version.as_deref() {
+            Some(v) if is_comparable(v) && is_comparable(latest) => v.to_string(),
+            Some(v) => {
+                skipped.push(format!("{id}: versão não comparável ({v} / {latest})"));
+                continue;
+            }
+            None => {
+                skipped.push(format!("{id}: {UNKNOWN_VERSION}"));
+                continue;
+            }
+        };
+        if compare(&installed, latest) != Ordering::Less {
+            continue;
+        }
+        out.push(Outdated { input: t.input, pkg, entry: d.entry, installed: Some(installed), managed: t.managed, named: t.named });
+    }
+    Ok(out)
+}
+
+/// Algum processo roda do diretório do app ou, para portáteis, de `apps\<id>` ou de um
+/// alias em `bin\` (hard link: o processo aparece com o caminho do link).
+fn in_use(paths: &Paths, entry: &ArpEntry, job: &InstallJob, default_loc: Option<&str>, running: &[PathBuf]) -> bool {
+    if app_dir(entry).is_some_and(|d| is_in_use(&d, running)) {
+        return true;
+    }
+    // MSI sem InstallLocation/DisplayIcon: o manifest informa o diretório padrão.
+    if default_loc.and_then(expand_install_location).is_some_and(|d| is_in_use(&d, running)) {
+        return true;
+    }
+    let JobAction::Portable { files, .. } = &job.action else {
+        return false;
+    };
+    safe_segment(&job.package_id).is_ok_and(|id| is_in_use(&paths.apps_dir().join(id), running))
+        || files.iter().any(|f| is_running(&paths.bin_dir().join(format!("{}.exe", f.alias)), running))
+}
+
+async fn latest_manifest(
+    client: &reqwest::Client,
+    paths: &Paths,
+    src: &CatalogSource,
+    pkg: &CatalogPackage,
+) -> Result<Manifest> {
+    let entry = fetch_version_entry(client, paths, src, pkg).await?;
+    fetch_manifest(client, paths, src, &entry).await
+}

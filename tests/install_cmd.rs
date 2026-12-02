@@ -2,246 +2,16 @@
 //! `Ui` em memória e `SystemOps` falso (sem registro do Windows nem UAC).
 
 mod common;
+#[path = "common/fake.rs"]
+mod fake;
 
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
+use std::sync::atomic::Ordering;
 
-use async_trait::async_trait;
-use sha2::{Digest, Sha256};
-use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
-
-use ulpio::catalog::CatalogSource;
-use ulpio::commands::install::{InstallArgs, SystemOps, install};
-use ulpio::download::DownloadEvent;
-use ulpio::elevate::{ElevationError, Executor};
-use ulpio::exec::InstallOutcome;
-use ulpio::paths::Paths;
+use fake::{FakeExec, FakeSys, MemUi, env, go, lint, mount, portable_zip, sqlite};
+use ulpio::commands::install::{InstallArgs, install};
 use ulpio::resolve::NeverChooser;
-use ulpio::scheduler::{JobResult, ProgressSink};
-use ulpio::select::InstallJob;
 use ulpio::state::{ManagedPackage, PackageDb};
-use ulpio::ui::Ui;
-
-#[derive(Default)]
-struct MemUi {
-    lines: Mutex<Vec<String>>,
-    answer: bool,
-    prompts: AtomicUsize,
-}
-
-impl MemUi {
-    fn yes() -> MemUi {
-        MemUi { answer: true, ..Default::default() }
-    }
-    fn text(&self) -> String {
-        self.lines.lock().unwrap().join("\n")
-    }
-}
-
-impl ProgressSink for MemUi {
-    fn download(&self, _: &DownloadEvent) {}
-    fn install_started(&self, _: &str) {}
-    fn install_finished(&self, _: &JobResult) {}
-}
-
-impl Ui for MemUi {
-    fn line(&self, s: &str) {
-        self.lines.lock().unwrap().push(s.to_string());
-    }
-    fn confirm(&self, _: &str) -> bool {
-        self.lines.lock().unwrap().push("<confirm>".into());
-        self.prompts.fetch_add(1, Ordering::SeqCst);
-        self.answer
-    }
-    fn begin_installs(&self, _: usize) {}
-    fn finish(&self) {}
-}
-
-struct FakeExec {
-    calls: Mutex<Vec<String>>,
-}
-
-#[async_trait]
-impl Executor for FakeExec {
-    async fn execute(&self, job: InstallJob, _: PathBuf, _: bool) -> InstallOutcome {
-        self.calls.lock().unwrap().push(job.package_id);
-        InstallOutcome::Success
-    }
-}
-
-struct FakeSys {
-    deny: bool,
-    exec: Arc<FakeExec>,
-    start_calls: AtomicUsize,
-    path_calls: Mutex<Vec<PathBuf>>,
-}
-
-impl FakeSys {
-    fn new(deny: bool) -> FakeSys {
-        FakeSys {
-            deny,
-            exec: Arc::new(FakeExec { calls: Mutex::new(Vec::new()) }),
-            start_calls: AtomicUsize::new(0),
-            path_calls: Mutex::new(Vec::new()),
-        }
-    }
-}
-
-#[async_trait]
-impl SystemOps for FakeSys {
-    fn ensure_on_path(&self, dir: &Path) -> anyhow::Result<bool> {
-        self.path_calls.lock().unwrap().push(dir.to_path_buf());
-        Ok(true)
-    }
-    async fn start_elevated(&self, _: &Path) -> Result<Arc<dyn Executor>, ElevationError> {
-        self.start_calls.fetch_add(1, Ordering::SeqCst);
-        if self.deny { Err(ElevationError::Denied) } else { Ok(self.exec.clone()) }
-    }
-}
-
-/// MSZIP de um bloco só: cabeçalho de 24 bytes + `[u32 tamanho]"CK"deflate`.
-fn mszip(data: &[u8]) -> Vec<u8> {
-    let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
-    enc.write_all(data).unwrap();
-    let body = enc.finish().unwrap();
-    let mut out = Vec::new();
-    out.extend_from_slice(&0xC0E5_510Au32.to_le_bytes());
-    out.extend_from_slice(&[0; 4]);
-    out.extend_from_slice(&(data.len() as u64).to_le_bytes());
-    out.extend_from_slice(&[0; 8]);
-    out.extend_from_slice(&((body.len() + 2) as u32).to_le_bytes());
-    out.extend_from_slice(b"CK");
-    out.extend_from_slice(&body);
-    out
-}
-
-fn portable_zip() -> Vec<u8> {
-    let mut zw = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    zw.start_file("sqlite3.exe", zip::write::SimpleFileOptions::default()).unwrap();
-    zw.write_all(b"MZ fake portable").unwrap();
-    zw.finish().unwrap().into_inner()
-}
-
-#[derive(Clone, Copy)]
-enum Kind {
-    Portable,
-    Elevated,
-}
-
-struct Pkg {
-    id: &'static str,
-    version: &'static str,
-    kind: Kind,
-    /// Corpo servido para o instalador.
-    body: Vec<u8>,
-    /// SHA256 declarado no manifest (None = o do corpo).
-    declared: Option<[u8; 32]>,
-    /// Número esperado de requisições ao instalador.
-    expect_downloads: Option<u64>,
-    /// Manifest declara `Dependencies.PackageDependencies`.
-    deps: bool,
-}
-
-fn sqlite(kind_body: Vec<u8>) -> Pkg {
-    Pkg {
-        id: "SQLite.SQLite",
-       
-        version: "3.45.0",
-        kind: Kind::Portable,
-        body: kind_body,
-        declared: None,
-        expect_downloads: None,
-        deps: false,
-    }
-}
-
-fn go() -> Pkg {
-    Pkg { id: "GoLang.Go", version: "1.22.0", kind: Kind::Elevated, body: b"go-installer".to_vec(), declared: None, expect_downloads: None, deps: false }
-}
-
-fn lint() -> Pkg {
-    Pkg { id: "Foo.GolangCILint", version: "1.0.0", kind: Kind::Elevated, body: b"lint-installer".to_vec(), declared: None, expect_downloads: None, deps: false }
-}
-
-async fn mount(e: &Env, p: &Pkg) {
-    let srv = &e.srv;
-    let base = srv.uri();
-    let sha = p.declared.unwrap_or_else(|| Sha256::digest(&p.body).into());
-    let url = format!("{base}/dl/{}.bin", p.id);
-    let manifest = match p.kind {
-        Kind::Portable => format!(
-            "PackageIdentifier: {id}\nPackageVersion: {v}\nInstallerType: zip\nNestedInstallerType: portable\n\
-             NestedInstallerFiles:\n- RelativeFilePath: sqlite3.exe\n  PortableCommandAlias: sqlite3\n\
-             Installers:\n- Architecture: neutral\n  InstallerUrl: {url}\n  InstallerSha256: {sha}\n",
-            id = p.id, v = p.version, sha = hex::encode(sha)
-        ),
-        Kind::Elevated => format!(
-            "PackageIdentifier: {id}\nPackageVersion: {v}\nInstallerType: exe\nScope: machine\n\
-             InstallerSwitches:\n  Silent: /S\n\
-             Installers:\n- Architecture: neutral\n  InstallerUrl: {url}\n  InstallerSha256: {sha}\n",
-            id = p.id, v = p.version, sha = hex::encode(sha)
-        ),
-    };
-    let manifest = if p.deps {
-        manifest + "Dependencies:
-  PackageDependencies:
-  - PackageIdentifier: Microsoft.VCRedist.2015+.x64
-"
-    } else {
-        manifest
-    };
-    let rel = format!("manifests/{}/{}.yaml", p.id, p.version);
-    let version_data = format!(
-        "vD:\n- v: \"{}\"\n  rP: {}\n  s256H: {}\n",
-        p.version,
-        rel,
-        hex::encode(Sha256::digest(manifest.as_bytes()))
-    );
-    // O índice guarda o SHA256 do versionData bruto: grava o hash real no índice de teste.
-    let vd_bytes = mszip(version_data.as_bytes());
-    let vd_hash = Sha256::digest(&vd_bytes);
-    rusqlite::Connection::open(e.paths.index_db())
-        .unwrap()
-        .execute("UPDATE packages SET hash=?1 WHERE id=?2", rusqlite::params![vd_hash.to_vec(), p.id])
-        .unwrap();
-    Mock::given(method("GET"))
-        .and(path(format!("/packages/{}/{}/versionData.mszyml", p.id, hex::encode(&vd_hash[..4]))))
-        .respond_with(ResponseTemplate::new(200).set_body_bytes(vd_bytes))
-        .mount(srv)
-        .await;
-    Mock::given(method("GET"))
-        .and(path(format!("/{rel}")))
-        .respond_with(ResponseTemplate::new(200).set_body_string(manifest))
-        .mount(srv)
-        .await;
-    let mut m = Mock::given(method("GET"))
-        .and(path(format!("/dl/{}.bin", p.id)))
-        .respond_with(ResponseTemplate::new(200).set_body_bytes(p.body.clone()));
-    if let Some(n) = p.expect_downloads {
-        m = m.expect(n);
-    }
-    m.mount(srv).await;
-}
-
-struct Env {
-    _dir: tempfile::TempDir,
-    paths: Paths,
-    src: CatalogSource,
-    srv: MockServer,
-}
-
-async fn env() -> Env {
-    let dir = tempfile::tempdir().unwrap();
-    let paths = Paths::with_root(dir.path().join("ulpio"));
-    paths.ensure_dirs().unwrap();
-    common::build_index_db(&paths.catalog_dir()); // índice recente: nada de source2.msix
-    let srv = MockServer::start().await;
-    let src = CatalogSource { base_url: srv.uri() };
-    Env { _dir: dir, paths, src, srv }
-}
 
 fn args(pkgs: &[&str]) -> InstallArgs {
     InstallArgs { pkgs: pkgs.iter().map(|s| s.to_string()).collect(), yes: true, ignore_hash: None, dry_run: false }
@@ -261,6 +31,20 @@ async fn installs_portable_and_records_without_version() {
     assert_eq!(*sys.path_calls.lock().unwrap(), vec![e.paths.bin_dir()]);
     assert_eq!(sys.start_calls.load(Ordering::SeqCst), 0);
     assert!(ui.text().contains("Pronto: 1 instalados, 0 falhas, 0 pulados"), "{}", ui.text());
+}
+
+#[tokio::test]
+async fn portable_install_registers_in_windows() {
+    let e = env().await;
+    mount(&e, &sqlite(portable_zip())).await;
+    let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
+    let code = install(&e.paths, &e.src, args(&["SQLite.SQLite"]), &NeverChooser, &ui, &sys).await.unwrap();
+    assert_eq!(code, 0, "{}", ui.text());
+    let calls = sys.arp_calls.lock().unwrap();
+    assert_eq!(calls.len(), 1, "{}", ui.text());
+    assert_eq!(calls[0].id, "SQLite.SQLite");
+    assert_eq!(calls[0].version, "3.45.0");
+    assert_eq!(calls[0].install_dir, e.paths.apps_dir().join("SQLite.SQLite"));
 }
 
 #[tokio::test]
@@ -430,4 +214,40 @@ async fn declared_package_dependencies_produce_a_warning() {
     let code = install(&e.paths, &e.src, args(&["SQLite.SQLite"]), &NeverChooser, &ui, &sys).await.unwrap();
     assert_eq!(code, 0);
     assert!(ui.text().contains("SQLite.SQLite declara dependências que o Ulpio ainda não instala automaticamente"), "{}", ui.text());
+}
+
+#[tokio::test]
+async fn already_elevated_runs_elevated_jobs_locally_without_uac_note() {
+    let e = env().await;
+    mount(&e, &go()).await;
+    let ui = MemUi::yes();
+    let mut sys = FakeSys::new(false);
+    sys.elevated = true;
+    let code = install(&e.paths, &e.src, args(&["GoLang.Go"]), &NeverChooser, &ui, &sys).await.unwrap();
+    assert_eq!(code, 0, "{}", ui.text());
+    assert_eq!(sys.start_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(*sys.local_runs.lock().unwrap(), vec!["GoLang.Go".to_string()]);
+    let t = ui.text();
+    assert!(t.contains(":: 1 pacotes, 1 exigem admin") && !t.contains("UAC"), "{t}");
+    let toml = std::fs::read_to_string(e.paths.packages_file()).unwrap();
+    assert!(toml.contains("GoLang.Go"), "{toml}");
+}
+
+#[tokio::test]
+async fn each_installed_package_is_saved_before_the_run_ends() {
+    let e = env().await;
+    mount(&e, &sqlite(portable_zip())).await;
+    mount(&e, &go()).await;
+    let ui = MemUi::yes();
+    let exec = FakeExec {
+        calls: Mutex::new(Vec::new()),
+        actions: Mutex::new(Vec::new()),
+        wait_for: Some((e.paths.packages_file(), "SQLite.SQLite".into())),
+    };
+    let sys = FakeSys::with_exec(false, exec);
+    let code = install(&e.paths, &e.src, args(&["SQLite.SQLite", "GoLang.Go"]), &NeverChooser, &ui, &sys).await.unwrap();
+    assert_eq!(code, 0, "{}", ui.text());
+    assert!(ui.text().contains("+ GoLang.Go"), "{}", ui.text());
+    let toml = std::fs::read_to_string(e.paths.packages_file()).unwrap();
+    assert!(toml.contains("SQLite.SQLite") && toml.contains("GoLang.Go"), "{toml}");
 }

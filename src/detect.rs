@@ -1,0 +1,111 @@
+//! Casa as entradas de Apps & Features com os pacotes do catálogo do winget.
+
+use std::cmp::Ordering;
+use std::collections::HashMap;
+
+use anyhow::Result;
+
+use crate::catalog::index::Catalog;
+use crate::catalog::manifest::Scope;
+use crate::installed::{ArpEntry, normalize_name, normalize_publisher};
+use crate::paths::{Paths, safe_segment};
+use crate::version;
+
+/// Sufixo das chaves Uninstall que o próprio winget grava para os portáteis que ele instalou.
+const WINGET_PORTABLE_SUFFIX: &str = "_microsoft.winget.source_8wekyb3d8bbwe";
+
+/// Portátil gerenciado pelo winget (chave `<id>_Microsoft.Winget.Source_8wekyb3d8bbwe`).
+pub fn is_winget_portable(e: &ArpEntry) -> bool {
+    e.key_name.to_lowercase().ends_with(WINGET_PORTABLE_SUFFIX)
+}
+
+/// Um pacote do catálogo encontrado instalado, com a entrada de maior versão.
+#[derive(Debug, Clone)]
+pub struct Detected {
+    pub id: String,
+    pub version: Option<String>,
+    pub entry: ArpEntry,
+}
+
+/// Ids candidatos para a entrada: marcador do Ulpio, depois ProductCode, depois nome + publisher.
+/// Para no primeiro passo que devolver algo.
+pub fn candidates(cat: &Catalog, e: &ArpEntry) -> Result<Vec<String>> {
+    if let Some(id) = e.ulpio_id.as_deref().filter(|s| !s.is_empty()) {
+        return Ok(vec![id.to_string()]);
+    }
+    let by_code = cat.ids_by_product_code(&e.key_name)?;
+    if !by_code.is_empty() {
+        return Ok(by_code);
+    }
+    let name = normalize_name(&e.display_name);
+    let publisher = e.publisher.as_deref().map(normalize_publisher).unwrap_or_default();
+    if name.is_empty() || publisher.is_empty() {
+        return Ok(vec![]);
+    }
+    cat.ids_by_name_publisher(&name, &publisher)
+}
+
+fn newer(new: &Option<String>, old: &Option<String>) -> bool {
+    match (new, old) {
+        (Some(a), Some(b)) => version::compare(a, b) == Ordering::Greater,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
+fn offer(map: &mut HashMap<String, Detected>, id: &str, e: &ArpEntry) {
+    let key = id.to_lowercase();
+    let better = match map.get(&key) {
+        Some(cur) => newer(&e.display_version, &cur.version),
+        None => true,
+    };
+    if better {
+        map.insert(key, Detected { id: id.to_string(), version: e.display_version.clone(), entry: e.clone() });
+    }
+}
+
+/// Entradas que casam com os `ids` pedidos (mesmo sendo ambíguas para outros pacotes).
+pub fn detect_ids(cat: &Catalog, entries: &[ArpEntry], ids: &[String]) -> Result<HashMap<String, Detected>> {
+    let mut out = HashMap::new();
+    for e in entries {
+        for c in candidates(cat, e)? {
+            if let Some(id) = ids.iter().find(|i| i.eq_ignore_ascii_case(&c)) {
+                offer(&mut out, id, e);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Todas as entradas com exatamente um candidato (menos os portáteis do winget, que são dele).
+pub fn detect_all(cat: &Catalog, entries: &[ArpEntry]) -> Result<HashMap<String, Detected>> {
+    let mut out = HashMap::new();
+    for e in entries.iter().filter(|e| !is_winget_portable(e)) {
+        let c = candidates(cat, e)?;
+        if let [id] = c.as_slice() {
+            offer(&mut out, id, e);
+        }
+    }
+    Ok(out)
+}
+
+/// Portátil gerenciado instalado sem entrada em Apps & Features (versões antigas do Ulpio):
+/// existe `apps\<id>`. Devolve uma entrada sintética de escopo `User`, com versão desconhecida.
+pub fn legacy_portable(paths: &Paths, id: &str) -> Option<Detected> {
+    let dir = paths.apps_dir().join(safe_segment(id).ok()?);
+    if !dir.is_dir() {
+        return None;
+    }
+    let entry = ArpEntry {
+        key_name: format!("Ulpio_{id}"),
+        display_name: id.to_string(),
+        display_version: None,
+        publisher: None,
+        install_location: Some(dir),
+        display_icon: None,
+        scope: Scope::User,
+        ulpio_id: Some(id.to_string()),
+        msi: false,
+    };
+    Some(Detected { id: id.to_string(), version: None, entry })
+}

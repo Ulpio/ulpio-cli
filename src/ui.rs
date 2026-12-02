@@ -2,7 +2,7 @@
 //! implementação em memória.
 
 use std::collections::HashMap;
-use std::io::{BufRead, Write};
+use std::io::{BufRead, IsTerminal, Write};
 use std::sync::Mutex;
 
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
@@ -15,6 +15,10 @@ pub trait Ui: ProgressSink {
     fn line(&self, s: &str);
     /// Pergunta `[S/n]`; vazio ou "s"/"sim"/"y" confirma.
     fn confirm(&self, prompt: &str) -> bool;
+    /// Pergunta `[s/N]`; só "s"/"sim"/"y" confirma; vazio ou fim de entrada é não.
+    fn confirm_default_no(&self, prompt: &str) -> bool;
+    /// `true` se o stdin é um terminal (dá para fazer perguntas).
+    fn interactive(&self) -> bool;
     /// Anuncia quantos pacotes serão instalados (para "Instalando k/N").
     fn begin_installs(&self, total: usize);
     /// Encerra as barras de progresso.
@@ -130,6 +134,25 @@ impl Ui for RealUi {
         })
     }
 
+    fn confirm_default_no(&self, prompt: &str) -> bool {
+        self.mp.suspend(|| {
+            print!("{prompt} ");
+            let _ = std::io::stdout().flush();
+            let mut buf = String::new();
+            match std::io::stdin().lock().read_line(&mut buf) {
+                Ok(n) if n > 0 => answer_is_explicit_yes(&buf),
+                _ => {
+                    println!();
+                    false
+                }
+            }
+        })
+    }
+
+    fn interactive(&self) -> bool {
+        std::io::stdin().is_terminal()
+    }
+
     fn begin_installs(&self, total: usize) {
         self.totals.lock().unwrap().total = total;
     }
@@ -143,6 +166,11 @@ impl Ui for RealUi {
 /// Interpreta a resposta de `[S/n]`: linha vazia confirma; fim de entrada (`bytes_read == 0`) não.
 pub fn answer_is_yes(bytes_read: usize, line: &str) -> bool {
     bytes_read > 0 && matches!(line.trim().to_lowercase().as_str(), "" | "s" | "sim" | "y" | "yes")
+}
+
+/// Interpreta a resposta de `[s/N]`: só "s"/"sim"/"y"/"yes" confirma.
+pub fn answer_is_explicit_yes(line: &str) -> bool {
+    matches!(line.trim().to_lowercase().as_str(), "s" | "sim" | "y" | "yes")
 }
 
 #[cfg(test)]
@@ -169,6 +197,18 @@ mod tests {
             (0, "", false), // EOF
         ] {
             assert_eq!(answer_is_yes(n, l), want, "{l:?}");
+        }
+    }
+
+    #[test]
+    fn explicit_answers() {
+        for (l, want) in [("
+", false), ("", false), ("s
+", true), ("SIM
+", true), ("y
+", true), ("n
+", false)] {
+            assert_eq!(answer_is_explicit_yes(l), want, "{l:?}");
         }
     }
 

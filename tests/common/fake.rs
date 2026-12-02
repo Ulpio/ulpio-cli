@@ -1,0 +1,353 @@
+//! Fakes compartilhados pelos testes de comando (`install_cmd`, `update_cmd`): `Ui` em memória,
+//! `SystemOps` falso (sem registro do Windows nem UAC) e CDN do catálogo em wiremock.
+//! Incluído com `#[path = "common/fake.rs"] mod fake;` só por quem usa.
+#![allow(dead_code)]
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use sha2::{Digest, Sha256};
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use ulpio::catalog::CatalogSource;
+use ulpio::commands::install::SystemOps;
+use ulpio::download::DownloadEvent;
+use ulpio::elevate::{ElevationError, Executor, LocalExecutor};
+use ulpio::exec::InstallOutcome;
+use ulpio::exec::arp::PortableArp;
+use ulpio::installed::ArpEntry;
+use ulpio::paths::Paths;
+use ulpio::scheduler::{JobResult, ProgressSink};
+use ulpio::select::{InstallJob, JobAction};
+use ulpio::ui::Ui;
+
+#[derive(Default)]
+pub struct MemUi {
+    pub lines: Mutex<Vec<String>>,
+    /// Resposta de `confirm` e `confirm_default_no`.
+    pub answer: bool,
+    /// Finge que o stdin é um terminal.
+    pub interactive: bool,
+    pub prompts: AtomicUsize,
+}
+
+impl MemUi {
+    pub fn yes() -> MemUi {
+        MemUi { answer: true, ..Default::default() }
+    }
+    pub fn text(&self) -> String {
+        self.lines.lock().unwrap().join("\n")
+    }
+}
+
+impl ProgressSink for MemUi {
+    fn download(&self, _: &DownloadEvent) {}
+    fn install_started(&self, _: &str) {}
+    fn install_finished(&self, _: &JobResult) {}
+}
+
+impl Ui for MemUi {
+    fn line(&self, s: &str) {
+        self.lines.lock().unwrap().push(s.to_string());
+    }
+    fn confirm(&self, _: &str) -> bool {
+        self.lines.lock().unwrap().push("<confirm>".into());
+        self.prompts.fetch_add(1, Ordering::SeqCst);
+        self.answer
+    }
+    fn confirm_default_no(&self, prompt: &str) -> bool {
+        self.lines.lock().unwrap().push(format!("<confirm_default_no> {prompt}"));
+        self.prompts.fetch_add(1, Ordering::SeqCst);
+        self.answer
+    }
+    fn interactive(&self) -> bool {
+        self.interactive
+    }
+    fn begin_installs(&self, _: usize) {}
+    fn finish(&self) {}
+}
+
+pub struct FakeExec {
+    pub calls: Mutex<Vec<String>>,
+    /// Ação de cada job recebido (ex.: `via_msiexec`).
+    pub actions: Mutex<Vec<JobAction>>,
+    /// Antes de instalar, espera até 2 s que este arquivo contenha o texto; senão falha.
+    pub wait_for: Option<(PathBuf, String)>,
+}
+
+#[async_trait]
+impl Executor for FakeExec {
+    async fn execute(&self, job: InstallJob, _: PathBuf, _: bool) -> InstallOutcome {
+        self.actions.lock().unwrap().push(job.action.clone());
+        self.calls.lock().unwrap().push(job.package_id);
+        if let Some((file, text)) = &self.wait_for {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !std::fs::read_to_string(file).is_ok_and(|s| s.contains(text.as_str())) {
+                if Instant::now() > deadline {
+                    return InstallOutcome::Failed { code: None, reason: format!("{} sem {text}", file.display()) };
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+        InstallOutcome::Success
+    }
+}
+
+/// Executor local dos testes: portáteis de verdade (`LocalExecutor`), instaladores fingidos.
+pub struct FakeLocal {
+    real: LocalExecutor,
+    runs: Arc<Mutex<Vec<String>>>,
+    args: Arc<Mutex<Vec<String>>>,
+}
+
+#[async_trait]
+impl Executor for FakeLocal {
+    async fn execute(&self, job: InstallJob, file: PathBuf, verify: bool) -> InstallOutcome {
+        match job.action {
+            JobAction::Portable { .. } => self.real.execute(job, file, verify).await,
+            JobAction::Run { raw_args, .. } => {
+                self.args.lock().unwrap().push(raw_args);
+                self.runs.lock().unwrap().push(job.package_id);
+                InstallOutcome::Success
+            }
+        }
+    }
+}
+
+pub struct FakeSys {
+    pub deny: bool,
+    pub elevated: bool,
+    pub exec: Arc<FakeExec>,
+    pub local_runs: Arc<Mutex<Vec<String>>>,
+    /// `raw_args` de cada instalador rodado pelo executor local.
+    pub local_args: Arc<Mutex<Vec<String>>>,
+    pub start_calls: AtomicUsize,
+    pub path_calls: Mutex<Vec<PathBuf>>,
+    pub arp_calls: Mutex<Vec<PortableArp>>,
+    pub running: Vec<PathBuf>,
+    /// Entradas de Apps & Features devolvidas por `installed_apps`.
+    pub installed: Vec<ArpEntry>,
+}
+
+impl FakeSys {
+    pub fn new(deny: bool) -> FakeSys {
+        FakeSys::with_exec(deny, FakeExec { calls: Mutex::new(Vec::new()), actions: Mutex::new(Vec::new()), wait_for: None })
+    }
+    pub fn with_exec(deny: bool, exec: FakeExec) -> FakeSys {
+        FakeSys {
+            deny,
+            elevated: false,
+            exec: Arc::new(exec),
+            local_runs: Arc::new(Mutex::new(Vec::new())),
+            local_args: Arc::new(Mutex::new(Vec::new())),
+            start_calls: AtomicUsize::new(0),
+            path_calls: Mutex::new(Vec::new()),
+            arp_calls: Mutex::new(Vec::new()),
+            running: Vec::new(),
+            installed: Vec::new(),
+        }
+    }
+}
+
+#[async_trait]
+impl SystemOps for FakeSys {
+    fn ensure_on_path(&self, dir: &Path) -> anyhow::Result<bool> {
+        self.path_calls.lock().unwrap().push(dir.to_path_buf());
+        Ok(true)
+    }
+    fn register_portable(&self, rec: &PortableArp) -> anyhow::Result<()> {
+        self.arp_calls.lock().unwrap().push(rec.clone());
+        Ok(())
+    }
+    fn is_elevated(&self) -> bool {
+        self.elevated
+    }
+    fn running_executables(&self) -> Vec<PathBuf> {
+        self.running.clone()
+    }
+    fn installed_apps(&self) -> Vec<ArpEntry> {
+        self.installed.clone()
+    }
+    fn local_executor(&self, paths: &Paths) -> Arc<dyn Executor> {
+        Arc::new(FakeLocal { real: LocalExecutor::new(paths.clone()), runs: self.local_runs.clone(), args: self.local_args.clone() })
+    }
+    async fn start_elevated(&self, _: &Path) -> Result<Arc<dyn Executor>, ElevationError> {
+        self.start_calls.fetch_add(1, Ordering::SeqCst);
+        if self.deny { Err(ElevationError::Denied) } else { Ok(self.exec.clone()) }
+    }
+}
+
+/// MSZIP de um bloco só: cabeçalho de 24 bytes + `[u32 tamanho]"CK"deflate`.
+pub fn mszip(data: &[u8]) -> Vec<u8> {
+    let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+    enc.write_all(data).unwrap();
+    let body = enc.finish().unwrap();
+    let mut out = Vec::new();
+    out.extend_from_slice(&0xC0E5_510Au32.to_le_bytes());
+    out.extend_from_slice(&[0; 4]);
+    out.extend_from_slice(&(data.len() as u64).to_le_bytes());
+    out.extend_from_slice(&[0; 8]);
+    out.extend_from_slice(&((body.len() + 2) as u32).to_le_bytes());
+    out.extend_from_slice(b"CK");
+    out.extend_from_slice(&body);
+    out
+}
+
+pub fn portable_zip() -> Vec<u8> {
+    let mut zw = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    zw.start_file("sqlite3.exe", zip::write::SimpleFileOptions::default()).unwrap();
+    zw.write_all(b"MZ fake portable").unwrap();
+    zw.finish().unwrap().into_inner()
+}
+
+#[derive(Clone, Copy)]
+pub enum Kind {
+    Portable,
+    Elevated,
+    /// Inno sem `Scope` nem `ElevationRequirement`.
+    Inno,
+    /// Só MSI, `Scope: machine`.
+    Msi,
+    /// Nullsoft e MSI, ambos `Scope: machine` (como o 7-Zip).
+    ExeAndMsi,
+}
+
+pub struct Pkg {
+    pub id: &'static str,
+    /// Versão do manifest; `mount` também a grava como `latest_version` no índice.
+    pub version: &'static str,
+    pub kind: Kind,
+    /// Corpo servido para o instalador.
+    pub body: Vec<u8>,
+    /// SHA256 declarado no manifest (None = o do corpo).
+    pub declared: Option<[u8; 32]>,
+    /// Número esperado de requisições ao instalador.
+    pub expect_downloads: Option<u64>,
+    /// Manifest declara `Dependencies.PackageDependencies`.
+    pub deps: bool,
+    /// YAML extra acrescentado à raiz do manifest (ex.: `AppsAndFeaturesEntries`).
+    pub extra: &'static str,
+}
+
+pub fn sqlite(kind_body: Vec<u8>) -> Pkg {
+    Pkg {
+        id: "SQLite.SQLite",
+        version: "3.45.0",
+        kind: Kind::Portable,
+        body: kind_body,
+        declared: None,
+        expect_downloads: None,
+        deps: false,
+        extra: "",
+    }
+}
+
+pub fn go() -> Pkg {
+    Pkg { id: "GoLang.Go", version: "1.22.0", kind: Kind::Elevated, body: b"go-installer".to_vec(), declared: None, expect_downloads: None, deps: false, extra: "" }
+}
+
+pub fn lint() -> Pkg {
+    Pkg { id: "Foo.GolangCILint", version: "1.0.0", kind: Kind::Elevated, body: b"lint-installer".to_vec(), declared: None, expect_downloads: None, deps: false, extra: "" }
+}
+
+pub async fn mount(e: &Env, p: &Pkg) {
+    let srv = &e.srv;
+    let base = srv.uri();
+    let sha = p.declared.unwrap_or_else(|| Sha256::digest(&p.body).into());
+    let url = format!("{base}/dl/{}.bin", p.id);
+    let manifest = match p.kind {
+        Kind::Portable => format!(
+            "PackageIdentifier: {id}\nPackageVersion: {v}\nInstallerType: zip\nNestedInstallerType: portable\n\
+             NestedInstallerFiles:\n- RelativeFilePath: sqlite3.exe\n  PortableCommandAlias: sqlite3\n\
+             Installers:\n- Architecture: neutral\n  InstallerUrl: {url}\n  InstallerSha256: {sha}\n",
+            id = p.id, v = p.version, sha = hex::encode(sha)
+        ),
+        Kind::Elevated => format!(
+            "PackageIdentifier: {id}\nPackageVersion: {v}\nInstallerType: exe\nScope: machine\n\
+             InstallerSwitches:\n  Silent: /S\n\
+             Installers:\n- Architecture: neutral\n  InstallerUrl: {url}\n  InstallerSha256: {sha}\n",
+            id = p.id, v = p.version, sha = hex::encode(sha)
+        ),
+        Kind::Inno => format!(
+            "PackageIdentifier: {id}\nPackageVersion: {v}\nInstallerType: inno\n\
+             Installers:\n- Architecture: neutral\n  InstallerUrl: {url}\n  InstallerSha256: {sha}\n",
+            id = p.id, v = p.version, sha = hex::encode(sha)
+        ),
+        Kind::Msi => format!(
+            "PackageIdentifier: {id}\nPackageVersion: {v}\nScope: machine\n\
+             Installers:\n- Architecture: x64\n  InstallerType: msi\n  InstallerUrl: {url}\n  InstallerSha256: {sha}\n",
+            id = p.id, v = p.version, sha = hex::encode(sha)
+        ),
+        Kind::ExeAndMsi => format!(
+            "PackageIdentifier: {id}\nPackageVersion: {v}\nScope: machine\n\
+             Installers:\n- Architecture: x64\n  InstallerType: nullsoft\n  InstallerUrl: {url}\n  InstallerSha256: {sha}\n\
+             - Architecture: x64\n  InstallerType: msi\n  InstallerUrl: {url}\n  InstallerSha256: {sha}\n",
+            id = p.id, v = p.version, sha = hex::encode(sha)
+        ),
+    };
+    let manifest = if p.deps {
+        manifest + "Dependencies:
+  PackageDependencies:
+  - PackageIdentifier: Microsoft.VCRedist.2015+.x64
+"
+    } else {
+        manifest
+    };
+    let manifest = manifest + p.extra;
+    let rel = format!("manifests/{}/{}.yaml", p.id, p.version);
+    let version_data = format!(
+        "vD:\n- v: \"{}\"\n  rP: {}\n  s256H: {}\n",
+        p.version,
+        rel,
+        hex::encode(Sha256::digest(manifest.as_bytes()))
+    );
+    // O índice guarda o SHA256 do versionData bruto: grava o hash real (e a versão) no índice de teste.
+    let vd_bytes = mszip(version_data.as_bytes());
+    let vd_hash = Sha256::digest(&vd_bytes);
+    rusqlite::Connection::open(e.paths.index_db())
+        .unwrap()
+        .execute(
+            "UPDATE packages SET hash=?1, latest_version=?2 WHERE id=?3",
+            rusqlite::params![vd_hash.to_vec(), p.version, p.id],
+        )
+        .unwrap();
+    Mock::given(method("GET"))
+        .and(path(format!("/packages/{}/{}/versionData.mszyml", p.id, hex::encode(&vd_hash[..4]))))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(vd_bytes))
+        .mount(srv)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/{rel}")))
+        .respond_with(ResponseTemplate::new(200).set_body_string(manifest))
+        .mount(srv)
+        .await;
+    let mut m = Mock::given(method("GET"))
+        .and(path(format!("/dl/{}.bin", p.id)))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(p.body.clone()));
+    if let Some(n) = p.expect_downloads {
+        m = m.expect(n);
+    }
+    m.mount(srv).await;
+}
+
+pub struct Env {
+    pub _dir: tempfile::TempDir,
+    pub paths: Paths,
+    pub src: CatalogSource,
+    pub srv: MockServer,
+}
+
+pub async fn env() -> Env {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::with_root(dir.path().join("ulpio"));
+    paths.ensure_dirs().unwrap();
+    crate::common::build_index_db(&paths.catalog_dir()); // índice recente: nada de source2.msix
+    let srv = MockServer::start().await;
+    let src = CatalogSource { base_url: srv.uri() };
+    Env { _dir: dir, paths, src, srv }
+}

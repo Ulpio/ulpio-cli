@@ -90,6 +90,26 @@ impl Catalog {
         Ok(v)
     }
 
+    /// Ids dos pacotes cujo ProductCode (guardado em minúsculas no índice) é `code`.
+    pub fn ids_by_product_code(&self, code: &str) -> Result<Vec<String>> {
+        let sql = format!(
+            "SELECT p.id FROM productcodes2 c JOIN packages p ON p.rowid = c.package              WHERE c.productcode = ?1 AND {HASH_OK} ORDER BY p.id"
+        );
+        let mut st = self.conn.prepare_cached(&sql)?;
+        let v = st.query_map(params![code.to_lowercase()], |r| r.get::<_, String>(0))?.collect::<Result<_, _>>()?;
+        Ok(v)
+    }
+
+    /// Ids dos pacotes presentes em `norm_names2` e `norm_publishers2` com os valores dados.
+    pub fn ids_by_name_publisher(&self, norm_name: &str, norm_publisher: &str) -> Result<Vec<String>> {
+        let sql = format!(
+            "SELECT p.id FROM norm_names2 n              JOIN norm_publishers2 u ON u.package = n.package              JOIN packages p ON p.rowid = n.package              WHERE n.norm_name = ?1 AND u.norm_publisher = ?2 AND {HASH_OK} ORDER BY p.id"
+        );
+        let mut st = self.conn.prepare_cached(&sql)?;
+        let v = st.query_map(params![norm_name, norm_publisher], |r| r.get::<_, String>(0))?.collect::<Result<_, _>>()?;
+        Ok(v)
+    }
+
     pub fn search(&self, term: &str, limit: usize) -> Result<Vec<CatalogPackage>> {
         let tokens: Vec<String> = term
             .split(|c: char| matches!(c, '-' | '_' | '.') || c.is_whitespace())

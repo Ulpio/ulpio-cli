@@ -1,0 +1,264 @@
+//! Pipeline comum a `install` e `update`: mostra o plano, confirma, baixa, instala e resume.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use anyhow::Result;
+
+use crate::commands::install::SystemOps;
+use crate::download::{DownloadEvent, DownloadFailure, DownloadOptions, spawn_downloads};
+use crate::elevate::{ElevationError, Executor};
+use crate::exec::arp::PortableArp;
+use crate::paths::{Paths, safe_segment};
+use crate::scheduler::{self, JobResult, ProgressSink, SchedulerConfig, Stage};
+use crate::select::{InstallJob, JobAction};
+use crate::ui::Ui;
+
+/// Um pacote do plano. `line` é a linha do plano, já formatada pelo comando.
+pub struct Planned {
+    pub input: String,
+    /// `CatalogPackage::name`.
+    pub name: String,
+    pub job: InstallJob,
+    pub line: String,
+}
+
+/// Problemas anteriores à instalação: `(nome, motivo, dica)` e `"<id>: <motivo>"`.
+#[derive(Default)]
+pub struct Problems {
+    pub failures: Vec<(String, String, Option<String>)>,
+    pub skipped: Vec<String>,
+}
+
+pub struct RunOptions {
+    pub yes: bool,
+    pub dry_run: bool,
+    /// IDs (minúsculos) cujo hash divergente é tolerado; nunca é persistido.
+    pub ignore_hash: HashSet<String>,
+    /// `"instalados"` ou `"atualizados"`.
+    pub done_verb: &'static str,
+    /// Comando sugerido na dica de hash divergente (`"install"` ou `"update"`).
+    pub hint_command: &'static str,
+}
+
+/// Chamado assim que cada job termina com sucesso (não no fim da execução).
+pub trait OnInstalled: Send + Sync {
+    fn installed(&self, p: &Planned, reboot: bool) -> Result<()>;
+}
+
+/// Repassa os eventos à `Ui`, lembra quais downloads falharam por hash divergente e avisa
+/// o `OnInstalled` a cada job instalado.
+struct Tee<'a> {
+    ui: &'a dyn Ui,
+    paths: &'a Paths,
+    sys: &'a dyn SystemOps,
+    planned: &'a [Planned],
+    hook: &'a dyn OnInstalled,
+    /// package_id → índices do plano ainda sem resultado.
+    pending: Mutex<HashMap<String, VecDeque<usize>>>,
+    mismatches: Mutex<HashSet<String>>,
+    hook_errors: Mutex<Vec<String>>,
+    arp_warnings: Mutex<Vec<String>>,
+}
+
+impl Tee<'_> {
+    fn register(&self, p: &Planned) -> Result<()> {
+        let id = safe_segment(&p.job.package_id)?;
+        self.sys.register_portable(&PortableArp {
+            id: p.job.package_id.clone(),
+            name: p.name.clone(),
+            version: p.job.version.clone(),
+            install_dir: self.paths.apps_dir().join(id),
+            ulpio_exe: std::env::current_exe().unwrap_or_else(|_| "ulpio.exe".into()),
+        })
+    }
+}
+
+impl ProgressSink for Tee<'_> {
+    fn download(&self, ev: &DownloadEvent) {
+        if let DownloadEvent::Failed { package_id, reason: DownloadFailure::HashMismatch { .. } } = ev {
+            self.mismatches.lock().unwrap().insert(package_id.clone());
+        }
+        self.ui.download(ev);
+    }
+    fn install_started(&self, id: &str) {
+        self.ui.install_started(id);
+    }
+    fn install_finished(&self, r: &JobResult) {
+        let (JobResult::Installed { id, .. } | JobResult::Failed { id, .. }) = r;
+        let idx = self.pending.lock().unwrap().get_mut(id).and_then(|q| q.pop_front());
+        if let (JobResult::Installed { .. }, Some(idx)) = (r, idx)
+            && matches!(self.planned[idx].job.action, JobAction::Portable { .. })
+            && let Err(e) = self.register(&self.planned[idx])
+        {
+            self.arp_warnings.lock().unwrap().push(format!("aviso: não foi possível registrar {id} no Windows: {e:#}"));
+        }
+        if let (JobResult::Installed { reboot, .. }, Some(idx)) = (r, idx)
+            && let Err(e) = self.hook.installed(&self.planned[idx], *reboot)
+        {
+            let msg = format!("{e:#}");
+            let mut errs = self.hook_errors.lock().unwrap();
+            if !errs.contains(&msg) {
+                errs.push(msg);
+            }
+        }
+        self.ui.install_finished(r);
+    }
+}
+
+fn stage_name(s: Stage) -> &'static str {
+    match s {
+        Stage::Download => "download",
+        Stage::Elevation => "elevação",
+        Stage::Install => "instalação",
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn execute(
+    paths: &Paths,
+    client: &reqwest::Client,
+    planned: Vec<Planned>,
+    problems: Problems,
+    opts: RunOptions,
+    ui: &dyn Ui,
+    sys: &dyn SystemOps,
+    hook: &dyn OnInstalled,
+    started: Instant,
+) -> Result<i32> {
+    let Problems { mut failures, skipped } = problems;
+    let already_elevated = sys.is_elevated();
+
+    // Problemas anteriores à instalação (nome ambíguo/não encontrado, já gerenciado, manifest)
+    // saem junto do plano, antes da confirmação; o resumo final mostra só os posteriores.
+    let mut shown_failures = 0usize;
+    let mut skipped_shown = false;
+    if !planned.is_empty() {
+        let admin = planned.iter().filter(|p| p.job.elevated).count();
+        for p in &planned {
+            ui.line(&p.line);
+        }
+        let uac = if admin > 0 && !already_elevated { " (1 UAC)" } else { "" };
+        report_problems(ui, &failures, &skipped);
+        (shown_failures, skipped_shown) = (failures.len(), true);
+        ui.line(&format!(":: {} pacotes, {admin} exigem admin{uac}", planned.len()));
+        if opts.dry_run {
+            return Ok(i32::from(!failures.is_empty()));
+        }
+        if !opts.yes && !ui.confirm("Continuar? [S/n]") {
+            ui.line("Cancelado.");
+            return Ok(1);
+        }
+    }
+
+    let mut installed_lines: Vec<String> = Vec::new();
+    let mut installed_count = 0usize;
+    if !planned.is_empty() {
+        let jobs: Vec<InstallJob> = planned.iter().map(|p| p.job.clone()).collect();
+        let local: Arc<dyn Executor> = sys.local_executor(paths);
+        let elevated: Result<Arc<dyn Executor>, ElevationError> = if !jobs.iter().any(|j| j.elevated) {
+            Err(ElevationError::Failed("nenhum job exige elevação".into()))
+        } else if already_elevated {
+            Ok(local.clone())
+        } else {
+            sys.start_elevated(&paths.root).await
+        };
+        let rx = spawn_downloads(
+            client.clone(),
+            paths,
+            jobs.clone(),
+            DownloadOptions { ignore_hash: opts.ignore_hash, ..DownloadOptions::default() },
+        );
+        let mut pending: HashMap<String, VecDeque<usize>> = HashMap::new();
+        for (i, j) in jobs.iter().enumerate() {
+            pending.entry(j.package_id.clone()).or_default().push_back(i);
+        }
+        ui.begin_installs(jobs.len());
+        let tee = Tee {
+            ui,
+            paths,
+            sys,
+            planned: &planned,
+            hook,
+            pending: Mutex::new(pending),
+            mismatches: Mutex::new(HashSet::new()),
+            hook_errors: Mutex::new(Vec::new()),
+            arp_warnings: Mutex::new(Vec::new()),
+        };
+        let results = scheduler::run(jobs, rx, local, elevated, SchedulerConfig::default(), &tee).await;
+        ui.finish();
+        for w in tee.arp_warnings.lock().unwrap().iter() {
+            ui.line(w);
+        }
+
+        let mut portable_installed = false;
+        for (p, r) in planned.iter().zip(results) {
+            match r {
+                JobResult::Installed { id, reboot, hash_ignored } => {
+                    installed_count += 1;
+                    portable_installed |= matches!(p.job.action, JobAction::Portable { .. });
+                    let mut line = format!("  + {id} {}", p.job.version);
+                    if p.job.auto_pin {
+                        line.push_str(" (auto-pin)");
+                    }
+                    if reboot {
+                        line.push_str(" (reinicialização necessária)");
+                    }
+                    if hash_ignored {
+                        line.push_str(" (hash ignorado)");
+                    }
+                    installed_lines.push(line);
+                }
+                JobResult::Failed { id, stage, reason } => {
+                    let hint = tee
+                        .mismatches
+                        .lock()
+                        .unwrap()
+                        .contains(&id)
+                        .then(|| format!("ulpio {} {id} --ignore-hash", opts.hint_command));
+                    failures.push((id, format!("[{}] {reason}", stage_name(stage)), hint));
+                }
+            }
+        }
+        // Falha ao gravar o estado não impede o resumo: vira uma linha de falha (exit 1).
+        for e in tee.hook_errors.into_inner().unwrap() {
+            failures.push(("packages.toml".into(), e, None));
+        }
+        if portable_installed {
+            match sys.ensure_on_path(&paths.bin_dir()) {
+                Ok(true) => ui.line("PATH atualizado: abra um novo terminal para usar os comandos instalados."),
+                Ok(false) => {}
+                Err(e) => ui.line(&format!(
+                    "aviso: não foi possível adicionar {} ao PATH: {e:#}",
+                    paths.bin_dir().display()
+                )),
+            }
+        }
+    }
+
+    for l in &installed_lines {
+        ui.line(l);
+    }
+    report_problems(ui, &failures[shown_failures..], if skipped_shown { &[] } else { &skipped });
+    ui.line(&format!(
+        ":: Pronto: {installed_count} {}, {} falhas, {} pulados ({:.1}s)",
+        opts.done_verb,
+        failures.len(),
+        skipped.len(),
+        started.elapsed().as_secs_f32()
+    ));
+    Ok(i32::from(!failures.is_empty()))
+}
+
+fn report_problems(ui: &dyn Ui, failures: &[(String, String, Option<String>)], skipped: &[String]) {
+    for s in skipped {
+        ui.line(&format!("  = {s}"));
+    }
+    for (name, reason, hint) in failures {
+        ui.line(&format!("  ! {name}: {reason}"));
+        if let Some(h) = hint {
+            ui.line(&format!("      dica: {h}"));
+        }
+    }
+}

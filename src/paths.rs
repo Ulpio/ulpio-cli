@@ -59,6 +59,10 @@ impl Paths {
         self.root.join("packages.toml")
     }
 
+    pub fn config_file(&self) -> PathBuf {
+        self.root.join("config.toml")
+    }
+
     pub fn aliases_file(&self) -> PathBuf {
         self.root.join("aliases.toml")
     }
