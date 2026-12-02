@@ -40,7 +40,7 @@ pub fn silent_uninstall_switches(t: &InstallerType) -> Option<&'static str> {
 }
 
 /// `{8-4-4-4-12}` hexadecimal.
-fn is_guid(s: &str) -> bool {
+pub fn is_guid(s: &str) -> bool {
     let Some(inner) = s.strip_prefix('{').and_then(|s| s.strip_suffix('}')) else { return false };
     let parts: Vec<&str> = inner.split('-').collect();
     parts.len() == 5
@@ -97,15 +97,39 @@ pub fn split_command(cmd: &str) -> Option<(PathBuf, String)> {
     Some((PathBuf::from(&cmd[..end]), cmd[end..].trim().to_string()))
 }
 
+/// Expande `%VAR%` (valores REG_EXPAND_SZ chegam crus do registro).
+fn expand_env(s: &str) -> Result<String, String> {
+    let unknown = || "variável de ambiente desconhecida no comando de desinstalação".to_string();
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find('%') {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i + 1..];
+        let j = tail.find('%').ok_or_else(unknown)?;
+        let val = std::env::var(&tail[..j]).ok().filter(|v| !v.is_empty()).ok_or_else(unknown)?;
+        out.push_str(&val);
+        rest = &tail[j + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
 pub fn uninstall_command(
     job: &UninstallJob,
     info: Option<&UninstallInfo>,
     log: &Path,
 ) -> Result<(PathBuf, String), String> {
     let gone = || "o app não está mais registrado".to_string();
-    let parse = |c: &str| split_command(c).ok_or_else(|| format!("comando de desinstalação não reconhecido: {c}"));
+    let parse = |c: &str| {
+        let (prog, args) =
+            split_command(c).ok_or_else(|| format!("comando de desinstalação não reconhecido: {c}"))?;
+        Ok::<_, String>((PathBuf::from(expand_env(&prog.to_string_lossy())?), args))
+    };
     match &job.action {
         UninstallAction::Portable => Err("desinstalação portátil não usa comando".into()),
+        UninstallAction::Msi { product_code } if !is_guid(product_code) => {
+            Err(format!("código de produto inválido: {product_code}"))
+        }
         UninstallAction::Msi { product_code } => Ok((
             PathBuf::from("msiexec.exe"),
             format!("/x {product_code} /qn /norestart /l*v \"{}\"", log.display()),

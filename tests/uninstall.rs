@@ -111,10 +111,79 @@ fn command_appends_switches_and_missing_key_fails() {
 fn msi_command_uses_msiexec() {
     let job = UninstallJob {
         package_id: "7zip.7zip".into(),
-        action: UninstallAction::Msi { product_code: "{A}".into() },
+        action: UninstallAction::Msi { product_code: "{23170F69-40C1-2702-2606-000001000000}".into() },
         elevated: true,
     };
     let (prog, args) = uninstall_command(&job, None, std::path::Path::new("C:\\l.log")).unwrap();
     assert_eq!(prog, std::path::PathBuf::from("msiexec.exe"));
-    assert_eq!(args, "/x {A} /qn /norestart /l*v \"C:\\l.log\"");
+    assert_eq!(args, "/x {23170F69-40C1-2702-2606-000001000000} /qn /norestart /l*v \"C:\\l.log\"");
+}
+
+#[test]
+fn non_guid_product_code_is_refused() {
+    let job = UninstallJob {
+        package_id: "X.Y".into(),
+        action: UninstallAction::Msi { product_code: "x /i evil.msi".into() },
+        elevated: true,
+    };
+    assert!(uninstall_command(&job, None, std::path::Path::new("C:\\l.log")).is_err());
+}
+
+#[test]
+fn quiet_command_is_split_and_env_expanded() {
+    let e = entry("Squirrel", false, Some("x"), None);
+    let job = UninstallJob {
+        package_id: "A.B".into(),
+        action: UninstallAction::Quiet { key: e.key() },
+        elevated: false,
+    };
+    let info = UninstallInfo { quiet: Some("\"%SystemRoot%\\x\\un.exe\" /S".into()), command: None };
+    let (prog, args) = uninstall_command(&job, Some(&info), std::path::Path::new("l")).unwrap();
+    let root = std::env::var("SystemRoot").unwrap();
+    let p = prog.to_string_lossy().to_string();
+    assert!(p.starts_with(&root) && !p.contains('%'), "{p}");
+    assert_eq!(args, "/S");
+    let bad = UninstallInfo { quiet: Some("\"%NOPE_ULPIO_X%\\un.exe\"".into()), command: None };
+    assert!(uninstall_command(&job, Some(&bad), std::path::Path::new("l")).unwrap_err().contains("variável de ambiente desconhecida"));
+}
+
+#[test]
+fn run_uninstall_failures() {
+    use ulpio::exec::InstallOutcome;
+    use ulpio::installed::ArpKey;
+    let d = tempfile::tempdir().unwrap();
+    let paths = ulpio::paths::Paths::with_root(d.path().join("root"));
+    paths.ensure_dirs().unwrap();
+    let key = ArpKey { machine: false, wow32: false, key_name: "UlpioNoSuchKey_9f3a1c".into() };
+    for action in [
+        UninstallAction::Quiet { key: key.clone() },
+        UninstallAction::Command { key: key.clone(), switches: "/S".into() },
+    ] {
+        let job = UninstallJob { package_id: "A.B".into(), action, elevated: false };
+        match run_uninstall(&paths, &job) {
+            InstallOutcome::Failed { reason, .. } => assert!(reason.contains("não está mais registrado"), "{reason}"),
+            o => panic!("{o:?}"),
+        }
+    }
+    for id in ["..", "a\\b"] {
+        let job = UninstallJob { package_id: id.into(), action: UninstallAction::Portable, elevated: false };
+        assert!(matches!(run_uninstall(&paths, &job), InstallOutcome::Failed { .. }), "{id}");
+    }
+}
+
+#[test]
+fn run_uninstall_portable_succeeds() {
+    use ulpio::exec::InstallOutcome;
+    use ulpio::select::PortableFile;
+    let d = tempfile::tempdir().unwrap();
+    let paths = ulpio::paths::Paths::with_root(d.path().join("root"));
+    paths.ensure_dirs().unwrap();
+    let src = d.path().join("dl.exe");
+    std::fs::write(&src, b"bin").unwrap();
+    let files = [PortableFile { rel_path: None, alias: "tool".into() }];
+    ulpio::exec::portable::install(&paths, "P.A", &files, &src, false).unwrap();
+    let job = UninstallJob { package_id: "P.A".into(), action: UninstallAction::Portable, elevated: false };
+    assert_eq!(run_uninstall(&paths, &job), InstallOutcome::Success);
+    assert!(!paths.apps_dir().join("P.A").exists());
+    assert!(!paths.bin_dir().join("tool.exe").exists());
 }
