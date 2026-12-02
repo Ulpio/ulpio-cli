@@ -97,7 +97,8 @@ async fn already_managed_is_skipped() {
     let mut db = PackageDb::default();
     db.upsert(ulpio::state::ManagedPackage { id: "SQLite.SQLite".into(), source: "winget".into(), alias: None, pinned: false, auto_pinned: false });
     db.save(&e.paths.packages_file()).unwrap();
-    let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
+    let (ui, mut sys) = (MemUi::yes(), FakeSys::new(false));
+    sys.installed = vec![ArpEntry { ulpio_id: Some("SQLite.SQLite".into()), ..git_entry() }];
     let code = restore(&e.paths, &e.src, args(Some(f)), &ui, &sys).await.unwrap();
     assert_eq!(code, 0, "{}", ui.text());
     assert!(ui.text().contains("já gerenciado"), "{}", ui.text());
@@ -170,4 +171,43 @@ async fn defaults_to_sync_path() {
     let code = restore(&e.paths, &e.src, args(None), &ui, &sys).await.unwrap();
     assert_eq!(code, 0, "{}", ui.text());
     assert!(PackageDb::load(&e.paths.packages_file()).unwrap().get("SQLite.SQLite").is_some());
+}
+
+fn managed(e: &Env, pinned: bool) {
+    let mut db = PackageDb::default();
+    db.upsert(ulpio::state::ManagedPackage { id: "SQLite.SQLite".into(), source: "winget".into(), alias: None, pinned, auto_pinned: false });
+    db.save(&e.paths.packages_file()).unwrap();
+}
+
+#[tokio::test]
+async fn managed_but_missing_is_reinstalled() {
+    let e = env().await;
+    let mut p = sqlite(portable_zip());
+    p.expect_downloads = Some(1);
+    mount(&e, &p).await;
+    managed(&e, false);
+    let f = list_file(&e, &format!("format = 1
+{}", pkg_toml("SQLite.SQLite", true, false)));
+    let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
+    let code = restore(&e.paths, &e.src, args(Some(f)), &ui, &sys).await.unwrap();
+    assert_eq!(code, 0, "{}", ui.text());
+    assert!(e.paths.bin_dir().join("sqlite3.exe").exists());
+    assert!(PackageDb::load(&e.paths.packages_file()).unwrap().get("SQLite.SQLite").unwrap().pinned);
+}
+
+#[tokio::test]
+async fn managed_and_installed_gets_file_pins() {
+    let e = env().await;
+    let mut p = sqlite(portable_zip());
+    p.expect_downloads = Some(0);
+    mount(&e, &p).await;
+    managed(&e, false);
+    let f = list_file(&e, &format!("format = 1
+{}", pkg_toml("SQLite.SQLite", true, false)));
+    let (ui, mut sys) = (MemUi::yes(), FakeSys::new(false));
+    sys.installed = vec![ArpEntry { ulpio_id: Some("SQLite.SQLite".into()), ..git_entry() }];
+    let code = restore(&e.paths, &e.src, args(Some(f)), &ui, &sys).await.unwrap();
+    assert_eq!(code, 0, "{}", ui.text());
+    assert!(ui.text().contains("já gerenciado"), "{}", ui.text());
+    assert!(PackageDb::load(&e.paths.packages_file()).unwrap().get("SQLite.SQLite").unwrap().pinned);
 }

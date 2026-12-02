@@ -101,14 +101,20 @@ pub async fn restore(
         let cat = Catalog::open(&index)?;
         let mut seen: HashSet<String> = HashSet::new();
         let entries: Vec<_> = list.packages.iter().filter(|p| seen.insert(p.id.to_lowercase())).collect();
-        let unmanaged: Vec<String> =
-            entries.iter().filter(|p| db.get(&p.id).is_none()).map(|p| p.id.clone()).collect();
-        let installed = detect_ids(&cat, &sys.installed_apps(), &unmanaged)?;
+        let wanted: Vec<String> = entries.iter().map(|p| p.id.clone()).collect();
+        let installed = detect_ids(&cat, &sys.installed_apps(), &wanted)?;
         for p in entries {
             pins.insert(p.id.to_lowercase(), (p.pinned, p.auto_pinned));
-            if db.get(&p.id).is_some() {
+            let is_installed = installed.contains_key(&p.id.to_lowercase());
+            if let (Some(m), true) = (db.get(&p.id), is_installed) {
+                if (m.pinned, m.auto_pinned) != (p.pinned, p.auto_pinned) {
+                    let mut m = m.clone();
+                    (m.pinned, m.auto_pinned) = (p.pinned, p.auto_pinned);
+                    db.upsert(m);
+                    adopted = true;
+                }
                 skipped.push(format!("{}: já gerenciado pelo Ulpio", p.id));
-            } else if installed.contains_key(&p.id.to_lowercase()) {
+            } else if is_installed {
                 db.upsert(ManagedPackage {
                     id: p.id.clone(),
                     source: p.source.clone(),
