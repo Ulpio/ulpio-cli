@@ -92,6 +92,24 @@ fn split_quoted_and_unquoted() {
 }
 
 #[test]
+fn known_switches_cover_every_silent_output_and_unknown_is_refused() {
+    for t in [InstallerType::Inno, InstallerType::Nullsoft, InstallerType::Burn] {
+        assert!(KNOWN_UNINSTALL_SWITCHES.contains(&silent_uninstall_switches(&t).unwrap()), "{t:?}");
+    }
+    let e = entry("Steam", false, None, None);
+    let info = UninstallInfo { quiet: None, command: Some("\"C:\\a\\un.exe\"".into()) };
+    for sw in ["/i x.msi /qn", ""] {
+        let job = UninstallJob {
+            package_id: "Valve.Steam".into(),
+            action: UninstallAction::Command { key: e.key(), switches: sw.into() },
+            elevated: true,
+        };
+        let err = uninstall_command(&job, Some(&info), std::path::Path::new("C:\\l.log")).unwrap_err();
+        assert_eq!(err, "switches de desinstalação não permitidos");
+    }
+}
+
+#[test]
 fn command_appends_switches_and_missing_key_fails() {
     let e = entry("Steam", false, None, None);
     let job = UninstallJob {
