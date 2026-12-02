@@ -133,7 +133,8 @@ fn msi_command_uses_msiexec() {
         elevated: true,
     };
     let (prog, args) = uninstall_command(&job, None, std::path::Path::new("C:\\l.log")).unwrap();
-    assert_eq!(prog, std::path::PathBuf::from("msiexec.exe"));
+    assert_eq!(prog, ulpio::exec::msiexec_path());
+    assert!(prog.is_absolute() && prog.ends_with(r"System32\msiexec.exe"), "{prog:?}");
     assert_eq!(args, "/x {23170F69-40C1-2702-2606-000001000000} /qn /norestart /l*v \"C:\\l.log\"");
 }
 

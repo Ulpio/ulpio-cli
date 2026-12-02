@@ -40,6 +40,7 @@ pub fn run_config(
         return Ok(0);
     };
     if key == "sync-path" {
+        let mut existing: Option<PathBuf> = None;
         if value == "none" {
             cfg.sync_path = None;
         } else {
@@ -48,11 +49,26 @@ pub fn run_config(
                 ui.line("erro: sync-path precisa ser um caminho absoluto");
                 return Ok(1);
             }
+            if p.exists() {
+                let ok = std::fs::read_to_string(&p).ok().is_some_and(|t| crate::sync::parse(&t).is_ok());
+                if !ok {
+                    ui.line(&format!("erro: {} existe e não é uma lista do Ulpio", p.display()));
+                    return Ok(1);
+                }
+                existing = Some(p.clone());
+            }
             cfg.sync_path = Some(p);
         }
         cfg.save(&file)?;
         show(&cfg, "sync-path", ui);
-        crate::sync::write_sync(paths, ui);
+        match existing {
+            // Nunca sobrescreve uma lista existente com a desta máquina (pode estar vazia).
+            Some(p) => ui.line(&format!(
+                "a lista em {} já existe; rode ulpio restore para instalar os pacotes dela",
+                p.display()
+            )),
+            None => crate::sync::write_sync(paths, ui),
+        }
         return Ok(0);
     }
     cfg.update_scope = match value.as_str() {

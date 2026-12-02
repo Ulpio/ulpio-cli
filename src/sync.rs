@@ -64,6 +64,13 @@ pub fn parse(text: &str) -> Result<ExportFile> {
 pub fn write_sync(paths: &Paths, ui: &dyn Ui) {
     let Ok(cfg) = Config::load(&paths.config_file()) else { return };
     let Some(target) = cfg.sync_path else { return };
+    if target.exists() && !std::fs::read_to_string(&target).ok().is_some_and(|t| parse(&t).is_ok()) {
+        ui.line(&format!(
+            "aviso: {} existe e não é uma lista do Ulpio; a lista sincronizada não foi atualizada",
+            target.display()
+        ));
+        return;
+    }
     let result = PackageDb::load(&paths.packages_file())
         .and_then(|db| render(&export_of(&db)))
         .and_then(|text| atomic_write(&target, &text));

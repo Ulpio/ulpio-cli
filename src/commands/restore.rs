@@ -24,7 +24,7 @@ pub const MAX_LIST_BYTES: usize = 1 << 20;
 
 #[derive(Debug, Clone, clap::Args)]
 pub struct RestoreArgs {
-    /// Arquivo ou URL (http/https) da lista; sem valor, usa o sync-path
+    /// Arquivo ou URL (https) da lista; sem valor, usa o sync-path
     pub source: Option<String>,
     /// Não pede confirmação
     #[arg(short = 'y', long)]
@@ -37,7 +37,7 @@ pub struct RestoreArgs {
     pub ignore_hash: Option<Vec<String>>,
 }
 
-async fn fetch_list(client: &reqwest::Client, url: &str) -> Result<String> {
+pub async fn fetch_list(client: &reqwest::Client, url: &str) -> Result<String> {
     let resp = client.get(url).send().await.with_context(|| format!("erro ao baixar a lista: {url}"))?;
     if !resp.status().is_success() {
         bail!("erro ao baixar a lista: HTTP {}", resp.status().as_u16());
@@ -56,9 +56,33 @@ async fn fetch_list(client: &reqwest::Client, url: &str) -> Result<String> {
     String::from_utf8(body).context("a lista não é um texto UTF-8 válido")
 }
 
-async fn load_list(paths: &Paths, client: &reqwest::Client, source: Option<&str>) -> Result<ExportFile> {
+/// Cliente só para baixar a lista: recusa redirecionamentos que saiam de https.
+fn list_client() -> Result<reqwest::Client> {
+    let policy = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.url().scheme() != "https" {
+            attempt.error("redirecionamento para um endereço que não é https")
+        } else if attempt.previous().len() >= 10 {
+            attempt.error("redirecionamentos demais")
+        } else {
+            attempt.follow()
+        }
+    });
+    Ok(reqwest::Client::builder()
+        .user_agent(concat!("ulpio/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .read_timeout(std::time::Duration::from_secs(60))
+        .redirect(policy)
+        .build()?)
+}
+
+fn has_scheme(s: &str, scheme: &str) -> bool {
+    s.get(..scheme.len()).is_some_and(|p| p.eq_ignore_ascii_case(scheme))
+}
+
+async fn load_list(paths: &Paths, source: Option<&str>) -> Result<ExportFile> {
     let text = match source {
-        Some(s) if s.starts_with("http://") || s.starts_with("https://") => fetch_list(client, s).await?,
+        Some(s) if has_scheme(s, "http://") => bail!("só aceito URLs https"),
+        Some(s) if has_scheme(s, "https://") => fetch_list(&list_client()?, s).await?,
         Some(s) => std::fs::read_to_string(s).with_context(|| format!("não foi possível ler {s}"))?,
         None => {
             let Some(p) = Config::load(&paths.config_file())?.sync_path else {
@@ -82,7 +106,7 @@ pub async fn restore(
     let client = http_client()?;
 
     // Tudo que pode falhar na origem acontece antes de instalar qualquer coisa.
-    let list = match load_list(paths, &client, args.source.as_deref()).await {
+    let list = match load_list(paths, args.source.as_deref()).await {
         Ok(l) => l,
         Err(e) => {
             ui.line(&format!("erro: {e:#}"));
@@ -112,8 +136,10 @@ pub async fn restore(
                     (m.pinned, m.auto_pinned) = (p.pinned, p.auto_pinned);
                     db.upsert(m);
                     adopted = true;
+                    skipped.push(format!("{}: já gerenciado; pins aplicados da lista", p.id));
+                } else {
+                    skipped.push(format!("{}: já gerenciado pelo Ulpio", p.id));
                 }
-                skipped.push(format!("{}: já gerenciado pelo Ulpio", p.id));
             } else if is_installed {
                 db.upsert(ManagedPackage {
                     id: p.id.clone(),

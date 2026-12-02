@@ -135,7 +135,7 @@ pub fn uninstall_command(
             Err(format!("código de produto inválido: {product_code}"))
         }
         UninstallAction::Msi { product_code } => Ok((
-            PathBuf::from("msiexec.exe"),
+            super::msiexec_path(),
             format!("/x {product_code} /qn /norestart /l*v \"{}\"", log.display()),
         )),
         UninstallAction::Quiet { .. } => {
