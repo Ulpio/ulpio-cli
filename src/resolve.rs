@@ -37,10 +37,10 @@ fn last_segment(id: &str) -> &str {
 
 pub fn resolve_one(cat: &Catalog, aliases: &AliasDb, input: &str) -> Result<Resolution> {
     let input = input.trim();
-    if let Some(id) = aliases.get(input) {
-        if let Some(pkg) = cat.find_by_id(id)? {
-            return Ok(found(input, pkg, Via::Alias));
-        }
+    if let Some(id) = aliases.get(input)
+        && let Some(pkg) = cat.find_by_id(id)?
+    {
+        return Ok(found(input, pkg, Via::Alias));
     }
     if let Some(pkg) = cat.find_by_id(input)? {
         return Ok(found(input, pkg, Via::Id));
@@ -122,11 +122,14 @@ impl Chooser for TerminalChooser {
     }
 }
 
+/// Entrada que não virou pacote, com o motivo.
+pub type Failure = (String, String);
+
 pub fn settle(
     res: Vec<Resolution>,
     chooser: &dyn Chooser,
     aliases: &mut AliasDb,
-) -> (Vec<(String, CatalogPackage)>, Vec<(String, String)>) {
+) -> (Vec<(String, CatalogPackage)>, Vec<Failure>) {
     let mut settled = Vec::new();
     let mut failed = Vec::new();
     for r in res {

@@ -73,10 +73,10 @@ impl ProgressSink for RealUi {
                 t.per_pkg.insert(package_id.clone(), (*bytes, *total));
             }
             DownloadEvent::Done { package_id, .. } | DownloadEvent::Failed { package_id, .. } => {
-                if let Some(e) = t.per_pkg.get_mut(package_id) {
-                    if let Some(total) = e.1 {
-                        e.0 = total;
-                    }
+                if let Some(e) = t.per_pkg.get_mut(package_id)
+                    && let Some(total) = e.1
+                {
+                    e.0 = total;
                 }
                 return;
             }
