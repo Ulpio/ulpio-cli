@@ -40,6 +40,7 @@ pub fn pin(paths: &Paths, names: &[String], on: bool, ui: &dyn Ui) -> Result<i32
     }
     if changed {
         db.save(&file)?;
+        crate::sync::write_sync(paths, ui);
     }
     Ok(code)
 }

@@ -35,6 +35,10 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
             rt.block_on(ulpio::elevate::run_elevated_helper(&pipe, root))?;
             Ok(0)
         }
+        Command::Export { file } => {
+            let paths = Paths::from_env()?;
+            ulpio::commands::export::export(&paths, file, &RealUi::new())
+        }
         Command::Config { key, value } => {
             let paths = Paths::from_env()?;
             ulpio::commands::config::run_config(&paths, key, value, &RealUi::new())

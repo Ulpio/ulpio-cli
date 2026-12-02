@@ -53,7 +53,7 @@ fn manage(e: &Env, ids: &[(&str, bool)]) {
 }
 
 fn set_scope(e: &Env, scope: UpdateScope) {
-    Config { update_scope: scope, first_run_asked: true }.save(&e.paths.config_file()).unwrap();
+    Config { update_scope: scope, first_run_asked: true, ..Default::default() }.save(&e.paths.config_file()).unwrap();
 }
 
 fn args(pkgs: &[&str]) -> UpdateArgs {

@@ -37,6 +37,11 @@ pub enum Command {
         /// ID, moniker, nome ou alias
         pkg: String,
     },
+    /// Exporta a lista de pacotes (TOML) para um arquivo, `-` (tela) ou o sync-path
+    Export {
+        /// Arquivo de destino; `-` imprime na tela
+        file: Option<PathBuf>,
+    },
     /// Mostra ou altera configurações (ex.: `ulpio config update-scope all`)
     Config {
         /// Chave (ex.: update-scope)

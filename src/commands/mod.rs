@@ -1,6 +1,7 @@
 //! Comandos do usuário.
 
 pub mod config;
+pub mod export;
 pub mod info;
 pub mod list;
 pub mod install;
