@@ -1,6 +1,6 @@
 //! `ulpio install`: resolve nomes, busca manifests, mostra o plano, baixa e instala.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -202,7 +202,12 @@ pub async fn install(
         hint_command: "install",
     };
     let problems = Problems { failures, skipped };
-    let hook = SaveToDb { db: Mutex::new(db), file: paths.packages_file(), changed: AtomicBool::new(false) };
+    let hook = SaveToDb {
+        db: Mutex::new(db),
+        file: paths.packages_file(),
+        changed: AtomicBool::new(false),
+        pins: HashMap::new(),
+    };
     let result = pipeline::execute(paths, &client, planned, problems, opts, ui, sys, &hook, started).await;
     if hook.changed.load(Ordering::SeqCst) {
         crate::sync::write_sync(paths, ui);
@@ -211,23 +216,27 @@ pub async fn install(
 }
 
 /// Registra cada pacote instalado em `packages.toml` assim que ele termina.
-struct SaveToDb {
-    db: Mutex<PackageDb>,
-    file: PathBuf,
-    /// Marcado a cada pacote registrado: o `install` reescreve a lista sincronizada no fim.
-    changed: AtomicBool,
+pub(crate) struct SaveToDb {
+    pub db: Mutex<PackageDb>,
+    pub file: PathBuf,
+    /// Marcado a cada pacote registrado: o comando reescreve a lista sincronizada no fim.
+    pub changed: AtomicBool,
+    /// ID minúsculo → `(pinned, auto_pinned)`: valores do arquivo do `restore`, que
+    /// substituem os do `job.auto_pin`. Vazio no `install`.
+    pub pins: HashMap<String, (bool, bool)>,
 }
 
 impl OnInstalled for SaveToDb {
     fn installed(&self, p: &Planned, _reboot: bool) -> Result<()> {
         let id = &p.job.package_id;
         let mut db = self.db.lock().unwrap();
+        let (pinned, auto_pinned) = self.pins.get(&id.to_lowercase()).copied().unwrap_or((p.job.auto_pin, p.job.auto_pin));
         db.upsert(ManagedPackage {
             id: id.clone(),
             source: "winget".into(),
             alias: (!p.input.eq_ignore_ascii_case(id)).then(|| p.input.clone()),
-            pinned: p.job.auto_pin,
-            auto_pinned: p.job.auto_pin,
+            pinned,
+            auto_pinned,
         });
         self.changed.store(true, Ordering::SeqCst);
         db.save(&self.file).with_context(|| format!("não foi possível gravar {}", self.file.display()))
