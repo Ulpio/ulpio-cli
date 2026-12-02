@@ -82,7 +82,7 @@ fn uninstall_info(k: &RegKey) -> UninstallInfo {
 
 /// Abre `Uninstall\<key_name>` para leitura, na hive e vista indicadas por `k`.
 pub fn open_uninstall_key(k: &ArpKey) -> std::io::Result<RegKey> {
-    if k.key_name.contains(['\\', '/']) {
+    if k.key_name.trim().is_empty() || k.key_name.contains(['\\', '/']) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "nome de chave inválido",

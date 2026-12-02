@@ -16,6 +16,8 @@ use ulpio::elevate::{
     LocalExecutor,
 };
 use ulpio::exec::InstallOutcome;
+use ulpio::exec::uninstall::{UninstallAction, UninstallJob};
+use ulpio::installed::ArpKey;
 use ulpio::paths::Paths;
 use ulpio::select::{InstallJob, JobAction, PortableFile};
 
@@ -34,6 +36,12 @@ fn job(id: &str) -> InstallJob {
     }
 }
 
+fn uninstall_job(action: UninstallAction) -> UninstallJob {
+    UninstallJob { package_id: "Foo.Bar".into(), action, elevated: true }
+}
+
+const MSI_CODE: &str = "{23170F69-40C1-2702-2606-000001000000}";
+
 /// Executor do "lado elevado": o atraso depende do id, então as respostas saem fora de ordem.
 struct EchoExec;
 
@@ -50,6 +58,9 @@ impl Executor for EchoExec {
             code: Some(delay),
             reason: format!("{}|{}|{}", job.package_id, file.display(), verify_hash),
         }
+    }
+    async fn uninstall(&self, job: UninstallJob) -> InstallOutcome {
+        InstallOutcome::Failed { code: Some(7), reason: format!("uninstall|{}", job.package_id) }
     }
 }
 
@@ -196,4 +207,48 @@ async fn local_executor_runs_real_exe_while_hash_lock_is_held() {
     j.action = JobAction::Run { via_msiexec: false, raw_args: "/c exit 0".into() };
     let out = LocalExecutor::new(paths).execute(j, file, true).await;
     assert_eq!(out, InstallOutcome::Success);
+}
+
+/// Servidor com `LocalExecutor` real sobre um duplex; devolve o cliente e a raiz de dados.
+fn local_helper() -> (ElevatedExecutor, Paths, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::with_root(dir.path().join("root"));
+    let (a, b) = tokio::io::duplex(4096);
+    tokio::spawn(serve_requests(b, Arc::new(LocalExecutor::new(paths.clone()))));
+    (ElevatedExecutor::from_stream(a), paths, dir)
+}
+
+#[tokio::test]
+async fn uninstall_request_round_trips() {
+    let (a, b) = tokio::io::duplex(4096);
+    tokio::spawn(serve_requests(b, Arc::new(EchoExec)));
+    let exec = ElevatedExecutor::from_stream(a);
+    let out = exec.uninstall(uninstall_job(UninstallAction::Msi { product_code: MSI_CODE.into() })).await;
+    assert_eq!(out, InstallOutcome::Failed { code: Some(7), reason: "uninstall|Foo.Bar".into() });
+}
+
+#[tokio::test]
+async fn helper_refuses_user_scope_or_portable_uninstall() {
+    let (exec, paths, _dir) = local_helper();
+    let key = |machine: bool, name: &str| ArpKey { machine, wow32: false, key_name: name.into() };
+    let bad = [
+        UninstallAction::Quiet { key: key(false, "App") },
+        UninstallAction::Command { key: key(false, "App"), switches: "/S".into() },
+        UninstallAction::Quiet { key: key(true, "") },
+        UninstallAction::Command { key: key(true, "  "), switches: "/S".into() },
+        UninstallAction::Portable,
+        UninstallAction::Msi { product_code: "notepad.exe & calc".into() },
+        UninstallAction::Msi { product_code: "".into() },
+    ];
+    for action in bad {
+        let out = tokio::time::timeout(Duration::from_secs(10), exec.uninstall(uninstall_job(action.clone())))
+            .await
+            .unwrap();
+        assert_eq!(
+            out,
+            InstallOutcome::Failed { code: None, reason: "requisição de desinstalação inválida para o helper elevado".into() },
+            "{action:?}"
+        );
+    }
+    assert!(!paths.logs_dir().exists(), "nada pode ter sido executado");
 }
