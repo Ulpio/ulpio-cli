@@ -127,3 +127,25 @@ fn extract_zip(src: &Path, dest: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+/// Remove `apps/{id}` e os links de `bin/` que apontam para arquivos dele; links de outros
+/// programas ficam intactos. Diretório ausente não é erro.
+pub fn uninstall(paths: &Paths, id: &str) -> Result<()> {
+    let id = safe_segment(id)?;
+    let dest = paths.apps_dir().join(id);
+    if !dest.exists() {
+        return Ok(());
+    }
+    let mut owned = Vec::new();
+    collect_identities(&dest, &mut owned);
+    if let Ok(rd) = std::fs::read_dir(paths.bin_dir()) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_file() && file_identity(&p).is_some_and(|i| owned.contains(&i)) {
+                std::fs::remove_file(&p).with_context(|| format!("removendo {}", p.display()))?;
+            }
+        }
+    }
+    std::fs::remove_dir_all(&dest).with_context(|| format!("removendo {}", dest.display()))?;
+    Ok(())
+}

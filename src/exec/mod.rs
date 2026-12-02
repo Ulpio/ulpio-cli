@@ -3,6 +3,7 @@
 pub mod arp;
 pub mod env_path;
 pub mod portable;
+pub mod uninstall;
 
 use std::fs::File;
 use std::os::windows::process::CommandExt;
