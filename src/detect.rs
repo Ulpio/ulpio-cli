@@ -7,7 +7,7 @@ use anyhow::Result;
 
 use crate::catalog::index::Catalog;
 use crate::catalog::manifest::Scope;
-use crate::installed::{ArpEntry, normalize_name, normalize_publisher};
+use crate::installed::{ArpEntry, UninstallInfo, normalize_name, normalize_publisher};
 use crate::paths::{Paths, safe_segment};
 use crate::version;
 
@@ -106,6 +106,8 @@ pub fn legacy_portable(paths: &Paths, id: &str) -> Option<Detected> {
         scope: Scope::User,
         ulpio_id: Some(id.to_string()),
         msi: false,
+        wow32: false,
+        uninstall: UninstallInfo::default(),
     };
     Some(Detected { id: id.to_string(), version: None, entry })
 }

@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use ulpio::exec::arp::{PortableArp, write_portable_entry};
+use ulpio::exec::arp::{PortableArp, delete_portable_entry, write_portable_entry};
 use winreg::RegKey;
 use winreg::enums::{HKEY_CURRENT_USER, KEY_READ};
 
@@ -51,8 +51,8 @@ fn writes_entry_with_package_marker() {
     );
     assert_eq!(k.get_value::<u32, _>("NoModify").unwrap(), 1);
     assert_eq!(k.get_value::<u32, _>("NoRepair").unwrap(), 1);
-    // `ulpio remove` só chega no P3: o Desinstalar de Configurações ficaria quebrado.
-    assert_eq!(k.get_value::<u32, _>("NoRemove").unwrap(), 1);
+    // A entrada é removível: o Desinstalar de Configurações chama `ulpio remove`.
+    assert!(k.get_value::<u32, _>("NoRemove").is_err());
     let un: String = k.get_value("UninstallString").unwrap();
     assert_eq!(un, r#""C:\ulpio\ulpio.exe" remove jqlang.jq"#);
 }
@@ -64,4 +64,23 @@ fn rewrite_updates_version() {
     write_portable_entry(&b.key, &rec("1.8.2")).unwrap();
     let k = b.key.open_subkey_with_flags("Ulpio_jqlang.jq", KEY_READ).unwrap();
     assert_eq!(k.get_value::<String, _>("DisplayVersion").unwrap(), "1.8.2");
+}
+
+#[test]
+fn rewrite_drops_no_remove_left_by_p2() {
+    let b = TestBase::new();
+    let (k, _) = b.key.create_subkey("Ulpio_jqlang.jq").unwrap();
+    k.set_value("NoRemove", &1u32).unwrap();
+    write_portable_entry(&b.key, &rec("1.8.2")).unwrap();
+    let k = b.key.open_subkey_with_flags("Ulpio_jqlang.jq", KEY_READ).unwrap();
+    assert!(k.get_value::<u32, _>("NoRemove").is_err());
+}
+
+#[test]
+fn delete_portable_entry_removes_key_and_ignores_missing() {
+    let b = TestBase::new();
+    write_portable_entry(&b.key, &rec("1.8.2")).unwrap();
+    delete_portable_entry(&b.key, "jqlang.jq").unwrap();
+    assert!(b.key.open_subkey_with_flags("Ulpio_jqlang.jq", KEY_READ).is_err());
+    delete_portable_entry(&b.key, "jqlang.jq").unwrap();
 }
