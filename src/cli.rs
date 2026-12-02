@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 
 use crate::commands::install::InstallArgs;
+use crate::commands::remove::RemoveArgs;
 use crate::commands::update::UpdateArgs;
 
 #[derive(Debug, Parser)]
@@ -20,6 +21,8 @@ pub enum Command {
     Install(InstallArgs),
     /// Atualiza os pacotes desatualizados (todos, ou os citados)
     Update(UpdateArgs),
+    /// Desinstala pacotes em silêncio e os tira da lista
+    Remove(RemoveArgs),
     /// Fixa pacotes: `ulpio update` não os atualiza
     Pin {
         #[arg(required = true)]

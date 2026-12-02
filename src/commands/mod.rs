@@ -7,4 +7,5 @@ pub mod list;
 pub mod install;
 pub mod pin;
 pub mod pipeline;
+pub mod remove;
 pub mod update;

@@ -5,6 +5,7 @@ use clap::Parser;
 use ulpio::catalog::CatalogSource;
 use ulpio::cli::{Cli, Command};
 use ulpio::commands::install::{RealSystem, install};
+use ulpio::commands::remove::{REMOVAL_WAIT, remove};
 use ulpio::commands::update::{UpdateArgs, update};
 use ulpio::paths::Paths;
 use ulpio::resolve::{Chooser, NeverChooser, TerminalChooser};
@@ -68,6 +69,14 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
                 if args.yes { Box::new(NeverChooser) } else { Box::new(TerminalChooser) };
             let ui = RealUi::new();
             rt.block_on(install(&paths, &src, args, chooser.as_ref(), &ui, &RealSystem))
+        }
+        Command::Remove(args) => {
+            let paths = Paths::from_env()?;
+            let src = CatalogSource::from_env();
+            let chooser: Box<dyn Chooser> =
+                if args.yes { Box::new(NeverChooser) } else { Box::new(TerminalChooser) };
+            let ui = RealUi::new();
+            rt.block_on(remove(&paths, &src, args, chooser.as_ref(), &ui, &RealSystem, REMOVAL_WAIT))
         }
         Command::Update(args) => {
             let paths = Paths::from_env()?;
