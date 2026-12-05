@@ -137,3 +137,31 @@ fn sync_path_refuses_an_existing_non_list_file() {
     assert_eq!(Config::load(&paths.config_file()).unwrap().sync_path, None);
     assert!(ui.lines.lock().unwrap().iter().any(|l| l.contains("existe e não é uma lista do Ulpio")));
 }
+
+#[test]
+fn downloads_is_validated_and_shown() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = Paths::with_root(d.path().to_path_buf());
+    let ui = MemUi::default();
+    run_config(&paths, None, None, &ui).unwrap();
+    assert!(ui.lines.lock().unwrap().iter().any(|l| l == "downloads = 6"));
+    assert_eq!(run_config(&paths, s("downloads"), s("8"), &ui).unwrap(), 0);
+    assert_eq!(Config::load(&paths.config_file()).unwrap().downloads, Some(8));
+    assert!(ui.lines.lock().unwrap().iter().any(|l| l == "downloads = 8"));
+    for bad in ["0", "17", "abc"] {
+        assert_eq!(run_config(&paths, s("downloads"), s(bad), &ui).unwrap(), 1, "{bad}");
+        assert_eq!(ui.lines.lock().unwrap().last().unwrap(), "erro: downloads precisa estar entre 1 e 16");
+        assert_eq!(Config::load(&paths.config_file()).unwrap().downloads, Some(8));
+    }
+    assert_eq!(run_config(&paths, s("downloads"), s("default"), &ui).unwrap(), 0);
+    assert_eq!(Config::load(&paths.config_file()).unwrap().downloads, None);
+    assert_eq!(ui.lines.lock().unwrap().last().unwrap(), "downloads = 6");
+}
+
+#[test]
+fn old_config_without_downloads_still_loads() {
+    let d = tempfile::tempdir().unwrap();
+    let f = d.path().join("config.toml");
+    std::fs::write(&f, "update_scope = \"all\"\nfirst_run_asked = true\n").unwrap();
+    assert_eq!(Config::load(&f).unwrap().downloads, None);
+}

@@ -50,3 +50,30 @@ async fn nothing_found_exits_1() {
     assert_eq!(code, 1);
     assert!(ui.text().contains("Nada encontrado para 'zzzz'"), "{}", ui.text());
 }
+
+#[tokio::test]
+async fn search_says_when_results_are_cut() {
+    let e = env().await;
+    mount(&e, &sqlite(portable_zip())).await;
+    let conn = rusqlite::Connection::open(e.paths.index_db()).unwrap();
+    for i in 0..31 {
+        conn.execute(
+            "INSERT INTO packages(rowid,id,name,moniker,latest_version,hash) VALUES (?1,?2,?3,NULL,'1.0',zeroblob(32))",
+            rusqlite::params![200 + i, format!("Bulk.P{i:02}"), format!("bulkpkg {i}")],
+        )
+        .unwrap();
+    }
+    drop(conn);
+    let ui = MemUi::default();
+    let code = search(&e.paths, &e.src, &["bulkpkg".to_string()], &ui).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert_eq!(t.lines().filter(|l| l.starts_with("Bulk.P")).count(), 30, "{t}");
+    assert!(t.trim_end().ends_with(":: mais de 30 resultados; refine a busca"), "{t}");
+
+    // Exatamente 30 resultados: sem aviso.
+    let ui = MemUi::default();
+    rusqlite::Connection::open(e.paths.index_db()).unwrap().execute("DELETE FROM packages WHERE id = 'Bulk.P30'", []).unwrap();
+    search(&e.paths, &e.src, &["bulkpkg".to_string()], &ui).await.unwrap();
+    assert!(!ui.text().contains("mais de 30"), "{}", ui.text());
+}

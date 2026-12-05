@@ -39,6 +39,20 @@ pub fn write_portable_entry(base: &RegKey, rec: &PortableArp) -> Result<()> {
     Ok(())
 }
 
+/// Apaga `NoRemove` de toda subchave `Ulpio_*` sob `base` (entradas do P2 não tinham botão
+/// Desinstalar) e devolve quantas mudou. Falha numa chave não impede as outras.
+pub fn clear_legacy_no_remove(base: &RegKey) -> usize {
+    use winreg::enums::{KEY_READ, KEY_SET_VALUE};
+    let mut changed = 0;
+    for name in base.enum_keys().flatten().filter(|n| n.starts_with("Ulpio_")) {
+        let Ok(k) = base.open_subkey_with_flags(&name, KEY_READ | KEY_SET_VALUE) else { continue };
+        if k.delete_value("NoRemove").is_ok() {
+            changed += 1;
+        }
+    }
+    changed
+}
+
 /// Apaga a subchave `Ulpio_<id>` sob `base`; ausente não é erro.
 pub fn delete_portable_entry(base: &RegKey, id: &str) -> Result<()> {
     match base.delete_subkey_all(format!("Ulpio_{id}")) {

@@ -104,6 +104,7 @@ pub async fn update(
         cfg.save(&cfg_file)?;
     }
     let db = PackageDb::load(&paths.packages_file())?;
+    sys.clear_legacy_no_remove();
     let entries = sys.installed_apps();
 
     let mut failures: Vec<(String, String, Option<String>)> = Vec::new();
@@ -207,6 +208,7 @@ pub async fn update(
     let opts = RunOptions {
         yes: args.yes,
         dry_run: args.dry_run,
+        concurrency: cfg.concurrency(),
         ignore_hash: ignore_set(args.ignore_hash.as_deref(), &planned),
         done_verb: "atualizados",
         hint_command: "update",

@@ -34,6 +34,8 @@ pub struct Problems {
 pub struct RunOptions {
     pub yes: bool,
     pub dry_run: bool,
+    /// Downloads simultâneos (`downloads` da configuração).
+    pub concurrency: usize,
     /// IDs (minúsculos) cujo hash divergente é tolerado; nunca é persistido.
     pub ignore_hash: HashSet<String>,
     /// `"instalados"` ou `"atualizados"`.
@@ -179,7 +181,7 @@ pub async fn execute(
             client.clone(),
             paths,
             jobs.clone(),
-            DownloadOptions { ignore_hash: opts.ignore_hash, ..DownloadOptions::default() },
+            DownloadOptions { concurrency: opts.concurrency, ignore_hash: opts.ignore_hash },
         );
         let mut pending: HashMap<String, VecDeque<usize>> = HashMap::new();
         for (i, j) in jobs.iter().enumerate() {

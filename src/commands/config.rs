@@ -14,6 +14,7 @@ fn show(cfg: &Config, key: &str, ui: &dyn Ui) {
             Some(p) => ui.line(&format!("sync-path = {}", p.display())),
             None => ui.line("sync-path = (não configurado)"),
         },
+        "downloads" => ui.line(&format!("downloads = {}", cfg.concurrency())),
         _ => ui.line(&format!("update-scope = {}", cfg.update_scope.as_str())),
     }
 }
@@ -29,9 +30,10 @@ pub fn run_config(
     let Some(key) = key else {
         show(&cfg, "update-scope", ui);
         show(&cfg, "sync-path", ui);
+        show(&cfg, "downloads", ui);
         return Ok(0);
     };
-    if key != "update-scope" && key != "sync-path" {
+    if !matches!(key.as_str(), "update-scope" | "sync-path" | "downloads") {
         ui.line(&format!("erro: chave desconhecida: {key}"));
         return Ok(1);
     }
@@ -39,6 +41,22 @@ pub fn run_config(
         show(&cfg, &key, ui);
         return Ok(0);
     };
+    if key == "downloads" {
+        cfg.downloads = if value == "default" {
+            None
+        } else {
+            match value.parse::<usize>() {
+                Ok(n) if (1..=16).contains(&n) => Some(n),
+                _ => {
+                    ui.line("erro: downloads precisa estar entre 1 e 16");
+                    return Ok(1);
+                }
+            }
+        };
+        cfg.save(&file)?;
+        show(&cfg, "downloads", ui);
+        return Ok(0);
+    }
     if key == "sync-path" {
         let mut existing: Option<PathBuf> = None;
         if value == "none" {

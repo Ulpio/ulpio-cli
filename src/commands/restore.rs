@@ -179,6 +179,7 @@ pub async fn restore(
     let opts = RunOptions {
         yes: args.yes,
         dry_run: args.dry_run,
+        concurrency: Config::load(&paths.config_file())?.concurrency(),
         ignore_hash: ignore_set(args.ignore_hash.as_deref(), &planned),
         done_verb: "instalados",
         hint_command: "restore",

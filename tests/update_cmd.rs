@@ -101,6 +101,9 @@ async fn up_to_date_says_nothing_to_update_without_prompt() {
     assert_eq!(code, 0, "{}", ui.text());
     assert!(ui.text().contains(":: Nada para atualizar"), "{}", ui.text());
     assert_eq!(ui.prompts.load(Ordering::SeqCst), 0);
+    // Limpeza do NoRemove do P2: uma vez por execução, em silêncio.
+    assert_eq!(sys.clear_calls.load(Ordering::SeqCst), 1);
+    assert!(!ui.text().contains("NoRemove"), "{}", ui.text());
 }
 
 #[tokio::test]

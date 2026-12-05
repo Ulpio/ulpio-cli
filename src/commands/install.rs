@@ -14,6 +14,7 @@ use crate::catalog::CatalogSource;
 use crate::catalog::index::{Catalog, CatalogPackage, DEFAULT_INDEX_MAX_AGE, ensure_index};
 use crate::catalog::manifest::{PackageDependency, fetch_manifest, fetch_version_entry};
 use crate::commands::pipeline::{self, OnInstalled, Planned, Problems, RunOptions, via_winget};
+use crate::config::Config;
 use crate::detect::detect_ids;
 use crate::elevate::{ElevationError, Executor, LocalExecutor};
 use crate::exec::arp::{PortableArp, UNINSTALL_KEY, delete_portable_entry, write_portable_entry};
@@ -53,6 +54,8 @@ pub trait SystemOps: Send + Sync {
     /// Apaga a entrada `Ulpio_<id>` de Apps & Features (HKCU); ausente não é erro.
     fn unregister_portable(&self, id: &str) -> Result<()>;
     /// `true` se o processo já roda elevado (aí nenhum helper/UAC é necessário).
+    /// Apaga o `NoRemove` das entradas `Ulpio_*` do P2 em Apps & Features (HKCU).
+    fn clear_legacy_no_remove(&self) -> usize;
     fn is_elevated(&self) -> bool;
     /// `true` se o `winget.exe` existe para o fallback de instaladores não suportados.
     fn winget_available(&self) -> bool;
@@ -89,6 +92,15 @@ impl SystemOps for RealSystem {
             Err(e) => return Err(e.into()),
         };
         delete_portable_entry(&base, id)
+    }
+
+    fn clear_legacy_no_remove(&self) -> usize {
+        use winreg::RegKey;
+        use winreg::enums::{HKEY_CURRENT_USER, KEY_READ};
+        match RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(UNINSTALL_KEY, KEY_READ) {
+            Ok(base) => crate::exec::arp::clear_legacy_no_remove(&base),
+            Err(_) => 0,
+        }
     }
 
     fn is_elevated(&self) -> bool {
@@ -383,6 +395,7 @@ pub async fn install(
     let opts = RunOptions {
         yes: args.yes,
         dry_run: args.dry_run,
+        concurrency: Config::load(&paths.config_file())?.concurrency(),
         ignore_hash: ignore_set(args.ignore_hash.as_deref(), &planned),
         done_verb: "instalados",
         hint_command: "install",
