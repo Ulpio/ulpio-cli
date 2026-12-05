@@ -226,3 +226,43 @@ fn msi_and_nullsoft() -> ulpio::catalog::manifest::Manifest {
     let b = select_installer(&m, Arch::X64, None).unwrap();
     assert_eq!(a.installer_type, b.installer_type);
 }
+
+// --- fallback pelo winget ---
+
+#[test] fn still_unsupported_types_are_unsupported() {
+    // `Unsupported` é o gatilho do fallback: PWA, fonte e zip sem portátil aninhado.
+    for (ty, extra, name) in [("pwa", "", "Pwa"), ("font", "", "Font"), ("zip", "NestedInstallerType: exe\n", "Zip")] {
+        let m = unscoped(ty, extra);
+        match select_installer(&m, Arch::X64, None) {
+            Err(SelectError::Unsupported(t)) => assert_eq!(t, name),
+            other => panic!("{ty}: {other:?}"),
+        }
+    }
+}
+#[test] fn fallback_job_only_for_eligible_errors() {
+    let m = unscoped("pwa", "");
+    let err = select_installer(&m, Arch::X64, None).unwrap_err();
+    let j = fallback_job(&m, &err, WingetMode::Install, None).unwrap();
+    assert_eq!(j.action, JobAction::Winget { mode: WingetMode::Install, scope: None });
+    assert_eq!((j.package_id.as_str(), j.version.as_str()), ("A.B", "1.0"));
+    assert_eq!((j.url.as_str(), j.sha256, j.file_ext.as_str()), ("", [0; 32], ""));
+    assert!(j.msi_lane && j.elevated && !j.auto_pin);
+    assert_eq!(j.success_codes, vec![0]);
+    assert_eq!(j.fallback_reason.as_deref(), Some("tipo de instalador não suportado: Pwa"));
+
+    let user = fallback_job(&m, &SelectError::NoSilentSwitch, WingetMode::Upgrade, Some(Scope::User)).unwrap();
+    assert!(!user.elevated);
+    assert_eq!(user.action, JobAction::Winget { mode: WingetMode::Upgrade, scope: Some(Scope::User) });
+    let machine = fallback_job(&m, &SelectError::NoInstaller { arch: "x64".into(), reasons: vec![] }, WingetMode::Install, Some(Scope::Machine));
+    assert!(machine.unwrap().elevated);
+
+    // Escopo ou tecnologia incompatível nunca vira fallback (o app duplicaria).
+    assert!(fallback_job(&m, &SelectError::NoInstallerForScope("user".into()), WingetMode::Upgrade, None).is_none());
+    assert!(fallback_job(&m, &SelectError::NoInstallerForTech("msi".into()), WingetMode::Upgrade, None).is_none());
+}
+#[test] fn fallback_job_auto_pins_known_self_updating_ids() {
+    let mut m = unscoped("pwa", "");
+    m.package_identifier = "Discord.Discord".into();
+    let j = fallback_job(&m, &SelectError::Unsupported("Pwa".into()), WingetMode::Install, None).unwrap();
+    assert!(j.auto_pin);
+}

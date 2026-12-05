@@ -107,6 +107,11 @@ impl ProgressSink for Tee<'_> {
     }
 }
 
+/// Marca dos jobs do fallback, depois da versão no plano e no resultado.
+pub fn via_winget(job: &InstallJob) -> &'static str {
+    if matches!(job.action, JobAction::Winget { .. }) { " (via winget)" } else { "" }
+}
+
 fn stage_name(s: Stage) -> &'static str {
     match s {
         Stage::Download => "download",
@@ -121,7 +126,7 @@ pub async fn execute(
     client: &reqwest::Client,
     planned: Vec<Planned>,
     problems: Problems,
-    opts: RunOptions,
+    mut opts: RunOptions,
     ui: &dyn Ui,
     sys: &dyn SystemOps,
     hook: &dyn OnInstalled,
@@ -129,6 +134,12 @@ pub async fn execute(
 ) -> Result<i32> {
     let Problems { mut failures, skipped } = problems;
     let already_elevated = sys.is_elevated();
+    // O winget confere o hash por conta própria: `--ignore-hash` citando o pacote não vale.
+    for p in &planned {
+        if matches!(p.job.action, JobAction::Winget { .. }) && opts.ignore_hash.remove(&p.job.package_id.to_lowercase()) {
+            ui.line(&format!("aviso: --ignore-hash não vale para {} (instalado pelo winget)", p.job.package_id));
+        }
+    }
 
     // Problemas anteriores à instalação (nome ambíguo/não encontrado, já gerenciado, manifest)
     // saem junto do plano, antes da confirmação; o resumo final mostra só os posteriores.
@@ -198,7 +209,7 @@ pub async fn execute(
                 JobResult::Installed { id, reboot, hash_ignored } => {
                     installed_count += 1;
                     portable_installed |= matches!(p.job.action, JobAction::Portable { .. });
-                    let mut line = format!("  + {id} {}", p.job.version);
+                    let mut line = format!("  + {id} {}{}", p.job.version, via_winget(&p.job));
                     if p.job.auto_pin {
                         line.push_str(" (auto-pin)");
                     }

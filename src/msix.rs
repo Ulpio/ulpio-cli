@@ -103,7 +103,11 @@ fn finish(r: windows::core::Result<DeploymentResult>) -> Result<(), String> {
     match r {
         Err(e) => Err(describe(&e.message(), e.code())),
         Ok(res) => {
-            let code = res.ExtendedErrorCode().unwrap_or_default();
+            // Sem o código não há como saber se a implantação deu certo: conta como falha.
+            let code = match res.ExtendedErrorCode() {
+                Ok(c) => c,
+                Err(e) => return Err(describe("não foi possível ler o resultado da implantação", e.code())),
+            };
             if code.is_ok() {
                 Ok(())
             } else {

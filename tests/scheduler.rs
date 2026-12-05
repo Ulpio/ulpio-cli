@@ -27,6 +27,7 @@ fn job(id: &str, elevated: bool, msi_lane: bool) -> InstallJob {
         msi_lane,
         success_codes: vec![0],
         auto_pin: false,
+        fallback_reason: None,
     }
 }
 

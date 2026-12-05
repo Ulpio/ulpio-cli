@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use tempfile::tempdir;
 use ulpio::download::{DownloadEvent, DownloadFailure, DownloadOptions, spawn_downloads};
 use ulpio::paths::Paths;
-use ulpio::select::{InstallJob, JobAction};
+use ulpio::select::{InstallJob, JobAction, WingetMode};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
@@ -27,6 +27,7 @@ fn job(id: &str, url: String, body: &[u8]) -> InstallJob {
         msi_lane: false,
         success_codes: vec![0],
         auto_pin: false,
+        fallback_reason: None,
     }
 }
 
@@ -231,4 +232,21 @@ async fn invalid_path_segments_are_rejected() {
     assert!(!dir.path().join("evil").exists());
     let entries: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
     assert!(entries.len() <= 1);
+}
+
+#[tokio::test]
+async fn winget_jobs_are_done_without_network() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET")).respond_with(ResponseTemplate::new(200)).expect(0).mount(&server).await;
+    let dir = tempdir().unwrap();
+    let paths = Paths::with_root(dir.path().to_path_buf());
+    let mut j = job("Acme.App", format!("{}/a.exe", server.uri()), b"x");
+    j.action = JobAction::Winget { mode: WingetMode::Install, scope: None };
+    (j.url, j.sha256, j.file_ext) = (String::new(), [0; 32], String::new());
+    let events = collect(spawn_downloads(reqwest::Client::new(), &paths, vec![j], opts(2, &["acme.app"]))).await;
+    assert_eq!(
+        events,
+        vec![DownloadEvent::Done { package_id: "Acme.App".into(), path: std::path::PathBuf::new(), hash_ignored: false }]
+    );
+    assert!(!paths.download_cache().join("Acme.App").exists());
 }

@@ -121,6 +121,7 @@ fn run_job_for(action: JobAction, codes: Vec<i64>) -> InstallJob {
         msi_lane: false,
         success_codes: codes,
         auto_pin: false,
+        fallback_reason: None,
     }
 }
 

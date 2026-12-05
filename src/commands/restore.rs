@@ -11,7 +11,7 @@ use futures_util::StreamExt;
 use crate::catalog::CatalogSource;
 use crate::catalog::index::{Catalog, DEFAULT_INDEX_MAX_AGE, ensure_index};
 use crate::commands::install::{MANIFEST_FETCH_LIMIT, SaveToDb, SystemOps, http_client, ignore_set, plan_one};
-use crate::commands::pipeline::{self, Planned, Problems, RunOptions};
+use crate::commands::pipeline::{self, Planned, Problems, RunOptions, via_winget};
 use crate::config::Config;
 use crate::detect::detect_ids;
 use crate::paths::Paths;
@@ -163,8 +163,9 @@ pub async fn restore(
             .with_context(|| format!("não foi possível gravar {}", paths.packages_file().display()))?;
     }
 
+    let winget = sys.winget_available();
     let results = futures_util::stream::iter(to_plan.iter())
-        .map(|pkg| plan_one(&client, paths, src, pkg))
+        .map(|pkg| plan_one(&client, paths, src, pkg, winget))
         .buffered(MANIFEST_FETCH_LIMIT)
         .collect::<Vec<_>>()
         .await;
@@ -179,9 +180,10 @@ pub async fn restore(
                     ));
                 }
                 let line = format!(
-                    "  {} ({}) [{}]",
+                    "  {} ({}){} [{}]",
                     job.package_id,
                     job.version,
+                    via_winget(&job),
                     if job.elevated { "admin" } else { "user" }
                 );
                 planned.push(Planned { input: pkg.id.clone(), name: pkg.name.clone(), job, line });

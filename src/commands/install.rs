@@ -6,20 +6,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
 use futures_util::StreamExt;
 
 use crate::catalog::CatalogSource;
 use crate::catalog::index::{Catalog, CatalogPackage, DEFAULT_INDEX_MAX_AGE, ensure_index};
 use crate::catalog::manifest::{fetch_manifest, fetch_version_entry};
-use crate::commands::pipeline::{self, OnInstalled, Planned, Problems, RunOptions};
+use crate::commands::pipeline::{self, OnInstalled, Planned, Problems, RunOptions, via_winget};
 use crate::elevate::{ElevationError, Executor, LocalExecutor};
 use crate::exec::arp::{PortableArp, UNINSTALL_KEY, delete_portable_entry, write_portable_entry};
 use crate::installed::ArpEntry;
 use crate::paths::Paths;
 use crate::resolve::{Chooser, resolve_all, settle};
-use crate::select::{InstallJob, build_job, host_arch, select_installer};
+use crate::select::{InstallJob, JobAction, WingetMode, build_job, fallback_job, host_arch, select_installer};
 use crate::state::{AliasDb, ManagedPackage, PackageDb};
 use crate::ui::Ui;
 
@@ -51,6 +51,8 @@ pub trait SystemOps: Send + Sync {
     fn unregister_portable(&self, id: &str) -> Result<()>;
     /// `true` se o processo já roda elevado (aí nenhum helper/UAC é necessário).
     fn is_elevated(&self) -> bool;
+    /// `true` se o `winget.exe` existe para o fallback de instaladores não suportados.
+    fn winget_available(&self) -> bool;
     /// Caminhos dos executáveis dos processos em execução (os que não puderem ser abertos ficam de fora).
     fn running_executables(&self) -> Vec<PathBuf>;
     /// Entradas de Apps & Features (chaves Uninstall de HKLM e HKCU).
@@ -90,6 +92,10 @@ impl SystemOps for RealSystem {
         crate::elevate::process_is_elevated()
     }
 
+    fn winget_available(&self) -> bool {
+        crate::exec::winget::winget_path().is_some()
+    }
+
     fn running_executables(&self) -> Vec<PathBuf> {
         crate::inuse::running_executables()
     }
@@ -117,16 +123,26 @@ pub fn http_client() -> Result<reqwest::Client> {
         .build()?)
 }
 
+/// Job de instalação do pacote e se o manifest declara dependências. Instalador que o Ulpio
+/// não sabe rodar cai no fallback pelo winget (escopo do manifest); sem `winget`, é erro.
 pub(crate) async fn plan_one(
     client: &reqwest::Client,
     paths: &Paths,
     src: &CatalogSource,
     pkg: &CatalogPackage,
+    winget: bool,
 ) -> Result<(InstallJob, bool)> {
     let entry = fetch_version_entry(client, paths, src, pkg).await?;
     let manifest = fetch_manifest(client, paths, src, &entry).await?;
-    let inst = select_installer(&manifest, host_arch(), None)?;
-    Ok((build_job(&manifest, &inst)?, manifest.declares_package_dependencies()))
+    let job = match select_installer(&manifest, host_arch(), None).and_then(|inst| build_job(&manifest, &inst)) {
+        Ok(job) => job,
+        Err(e) => match fallback_job(&manifest, &e, WingetMode::Install, manifest.scope) {
+            Some(job) if winget => job,
+            Some(_) => return Err(anyhow!(crate::exec::winget::not_found_reason(&e.to_string()))),
+            None => return Err(e.into()),
+        },
+    };
+    Ok((job, manifest.declares_package_dependencies()))
 }
 
 pub async fn install(
@@ -169,8 +185,9 @@ pub async fn install(
         }
     }
 
+    let winget = sys.winget_available();
     let results = futures_util::stream::iter(to_plan.iter())
-        .map(|(_, pkg)| plan_one(&client, paths, src, pkg))
+        .map(|(_, pkg)| plan_one(&client, paths, src, pkg, winget))
         .buffered(MANIFEST_FETCH_LIMIT)
         .collect::<Vec<_>>()
         .await;
@@ -185,9 +202,10 @@ pub async fn install(
                     ));
                 }
                 let line = format!(
-                    "  {input} → {} ({}) [{}]",
+                    "  {input} → {} ({}){} [{}]",
                     job.package_id,
                     job.version,
+                    via_winget(&job),
                     if job.elevated { "admin" } else { "user" }
                 );
                 planned.push(Planned { input, name: pkg.name.clone(), job, line })
@@ -246,11 +264,17 @@ impl OnInstalled for SaveToDb {
 }
 
 /// IDs (minúsculos) cujo hash divergente é tolerado neste comando; nunca é persistido.
-/// `Some([])` (flag sem valores) vale para todos os pacotes do plano.
+/// `Some([])` (flag sem valores) vale para todos os pacotes do plano, menos os do winget, que
+/// confere o hash por conta própria. Um pacote do winget citado pelo nome fica no conjunto: o
+/// pipeline avisa que a flag não vale para ele.
 pub(crate) fn ignore_set(ignore_hash: Option<&[String]>, planned: &[Planned]) -> HashSet<String> {
     match ignore_hash {
         None => HashSet::new(),
-        Some([]) => planned.iter().map(|p| p.job.package_id.to_lowercase()).collect(),
+        Some([]) => planned
+            .iter()
+            .filter(|p| !matches!(p.job.action, JobAction::Winget { .. }))
+            .map(|p| p.job.package_id.to_lowercase())
+            .collect(),
         Some(v) => {
             let wanted: HashSet<String> = v.iter().map(|s| s.to_lowercase()).collect();
             planned

@@ -1,9 +1,11 @@
-//! Execução local de instalações: instaladores silenciosos e apps portáteis.
+//! Execução local de instalações: instaladores silenciosos, apps portáteis, MSIX e o
+//! fallback pelo winget.
 
 pub mod arp;
 pub mod env_path;
 pub mod portable;
 pub mod uninstall;
+pub mod winget;
 
 use std::fs::File;
 use std::os::windows::process::CommandExt;
@@ -15,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::paths::{Paths, safe_segment};
 use crate::select::{InstallJob, JobAction};
 
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum InstallOutcome {
@@ -41,6 +43,7 @@ pub fn run_job(paths: &Paths, job: &InstallJob, file: &Path) -> InstallOutcome {
             Ok(()) => InstallOutcome::Success,
             Err(reason) => InstallOutcome::Failed { code: None, reason },
         },
+        JobAction::Winget { .. } => winget::run(job),
         JobAction::Run { via_msiexec, raw_args } => {
             let log = log_path(paths, id);
             // Log que o usuário deve consultar numa falha: o do msiexec (`/l*v`) ou a saída capturada.
