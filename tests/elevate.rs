@@ -19,7 +19,8 @@ use ulpio::exec::InstallOutcome;
 use ulpio::exec::uninstall::{UninstallAction, UninstallJob};
 use ulpio::installed::ArpKey;
 use ulpio::paths::Paths;
-use ulpio::select::{InstallJob, JobAction, PortableFile};
+use ulpio::catalog::manifest::Scope;
+use ulpio::select::{InstallJob, JobAction, PortableFile, WingetMode};
 
 fn job(id: &str) -> InstallJob {
     InstallJob {
@@ -33,6 +34,7 @@ fn job(id: &str) -> InstallJob {
         msi_lane: false,
         success_codes: vec![0],
         auto_pin: false,
+        fallback_reason: None,
     }
 }
 
@@ -269,4 +271,76 @@ async fn helper_refuses_user_scope_or_portable_uninstall() {
         );
     }
     assert!(!paths.logs_dir().exists(), "nada pode ter sido executado");
+}
+
+fn winget_job(id: &str, version: &str) -> InstallJob {
+    let mut j = job(id);
+    j.version = version.into();
+    (j.url, j.file_ext, j.msi_lane) = (String::new(), String::new(), true);
+    j.action = JobAction::Winget { mode: WingetMode::Install, scope: Some(Scope::Machine) };
+    j.fallback_reason = Some("tipo de instalador não suportado: Pwa".into());
+    j
+}
+
+const INVALID_INSTALL: &str = "requisição de instalação inválida para o helper elevado";
+
+#[tokio::test]
+async fn helper_refuses_winget_job_with_bad_id() {
+    let (exec, paths, _dir) = local_helper();
+    for (id, version) in [("Foo.Bar --override x", "1.0"), ("Foo.Bar", "1.0 --scope user"), ("Foo.Bar", "1.0\"")] {
+        let out = tokio::time::timeout(Duration::from_secs(10), exec.execute(winget_job(id, version), PathBuf::new(), true))
+            .await
+            .unwrap();
+        assert_eq!(out, InstallOutcome::Failed { code: None, reason: INVALID_INSTALL.into() }, "{id} {version}");
+    }
+    assert!(!paths.logs_dir().exists(), "nada pode ter sido executado");
+}
+
+#[tokio::test]
+async fn helper_refuses_msix_install() {
+    let (exec, paths, _dir) = local_helper();
+    let mut j = job("Microsoft.WindowsTerminal");
+    j.action = JobAction::Msix;
+    let out = tokio::time::timeout(Duration::from_secs(10), exec.execute(j, PathBuf::from(r"C:\x.msix"), false))
+        .await
+        .unwrap();
+    assert_eq!(out, InstallOutcome::Failed { code: None, reason: INVALID_INSTALL.into() });
+    assert!(!paths.logs_dir().exists(), "nada pode ter sido executado");
+}
+
+#[tokio::test]
+async fn helper_passes_valid_winget_job_through() {
+    struct RecExec(std::sync::Mutex<Vec<(InstallJob, PathBuf, bool)>>);
+    #[async_trait]
+    impl Executor for RecExec {
+        async fn execute(&self, job: InstallJob, file: PathBuf, verify_hash: bool) -> InstallOutcome {
+            self.0.lock().unwrap().push((job, file, verify_hash));
+            InstallOutcome::Success
+        }
+        async fn uninstall(&self, _: UninstallJob) -> InstallOutcome {
+            InstallOutcome::Success
+        }
+    }
+    let rec = Arc::new(RecExec(Default::default()));
+    let (a, b) = tokio::io::duplex(4096);
+    tokio::spawn(serve_requests(b, rec.clone()));
+    let exec = ElevatedExecutor::from_stream(a);
+    let sent = winget_job("Foo.Bar", "1.2.3");
+    assert_eq!(exec.execute(sent.clone(), PathBuf::new(), true).await, InstallOutcome::Success);
+    assert_eq!(*rec.0.lock().unwrap(), vec![(sent, PathBuf::new(), true)]);
+}
+
+/// Job do winget não tem arquivo baixado: nada de abrir/travar o arquivo nem conferir hash.
+#[tokio::test]
+async fn local_executor_does_not_hash_winget_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::with_root(dir.path().join("root"));
+    // ID inválido: o executor recusa antes de procurar o winget, sem rodar nada.
+    let out = LocalExecutor::new(paths).execute(winget_job("Foo Bar", "1.0"), PathBuf::new(), true).await;
+    match out {
+        InstallOutcome::Failed { reason, .. } => {
+            assert!(!reason.contains("arquivo baixado") && reason.contains("winget"), "{reason}")
+        }
+        other => panic!("inesperado: {other:?}"),
+    }
 }

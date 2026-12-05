@@ -8,9 +8,10 @@ mod fake;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
-use fake::{FakeExec, FakeSys, MemUi, env, go, lint, mount, portable_zip, sqlite};
+use fake::{FakeExec, FakeSys, Kind, MemUi, Pkg, env, go, lint, mount, portable_zip, sqlite};
 use ulpio::commands::install::{InstallArgs, install};
 use ulpio::resolve::NeverChooser;
+use ulpio::select::{JobAction, WingetMode};
 use ulpio::state::{ManagedPackage, PackageDb};
 
 fn args(pkgs: &[&str]) -> InstallArgs {
@@ -266,4 +267,85 @@ async fn install_rewrites_sync_file() {
     assert_eq!(code, 0, "{}", ui.text());
     let text = std::fs::read_to_string(&target).unwrap();
     assert!(text.contains("SQLite.SQLite"), "{text}");
+}
+
+/// VS Code só com instalador PWA: o Ulpio não o instala e cai no fallback do winget.
+fn vscode_pwa() -> Pkg {
+    Pkg {
+        id: "Microsoft.VisualStudioCode",
+        version: "1.90.0",
+        kind: Kind::Pwa,
+        body: b"pwa".to_vec(),
+        declared: None,
+        expect_downloads: Some(0),
+        deps: false,
+        extra: "",
+    }
+}
+
+#[tokio::test]
+async fn unsupported_installer_falls_back_to_winget() {
+    let e = env().await;
+    mount(&e, &vscode_pwa()).await;
+    let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
+    let code = install(&e.paths, &e.src, args(&["Microsoft.VisualStudioCode"]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("Microsoft.VisualStudioCode (1.90.0) (via winget) [admin]"), "{t}");
+    assert!(t.contains("+ Microsoft.VisualStudioCode 1.90.0 (via winget)"), "{t}");
+    assert_eq!(
+        *sys.exec.actions.lock().unwrap(),
+        vec![JobAction::Winget { mode: WingetMode::Install, scope: None }]
+    );
+    let toml = std::fs::read_to_string(e.paths.packages_file()).unwrap();
+    assert!(toml.contains("Microsoft.VisualStudioCode"), "{toml}");
+}
+
+#[tokio::test]
+async fn fallback_without_winget_fails_only_that_package() {
+    let e = env().await;
+    mount(&e, &sqlite(portable_zip())).await;
+    mount(&e, &vscode_pwa()).await;
+    let ui = MemUi::yes();
+    let mut sys = FakeSys::new(false);
+    sys.winget = false;
+    let pkgs = ["SQLite.SQLite", "Microsoft.VisualStudioCode"];
+    let code = install(&e.paths, &e.src, args(&pkgs), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 1, "{t}");
+    assert!(
+        t.contains(
+            "! Microsoft.VisualStudioCode: instalador não suportado (tipo de instalador não suportado: Pwa) \
+             e o winget não foi encontrado para o fallback"
+        ),
+        "{t}"
+    );
+    assert!(t.contains("Pronto: 1 instalados, 1 falhas"), "{t}");
+    assert!(sys.exec.actions.lock().unwrap().is_empty());
+    assert_eq!(sys.start_calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn ignore_hash_naming_a_winget_package_warns() {
+    let e = env().await;
+    mount(&e, &vscode_pwa()).await;
+    let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
+    let mut a = args(&["vscode"]);
+    a.ignore_hash = Some(vec!["vscode".into()]);
+    let code = install(&e.paths, &e.src, a, &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("aviso: --ignore-hash não vale para Microsoft.VisualStudioCode (instalado pelo winget)"), "{t}");
+    assert!(!t.contains("hash ignorado"), "{t}");
+
+    // Sem valores, a flag não cita nenhum pacote: sem aviso.
+    let e = env().await;
+    mount(&e, &vscode_pwa()).await;
+    let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
+    let mut a = args(&["vscode"]);
+    a.ignore_hash = Some(vec![]);
+    let code = install(&e.paths, &e.src, a, &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(!t.contains("--ignore-hash não vale"), "{t}");
 }

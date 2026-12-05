@@ -13,7 +13,7 @@ use ulpio::catalog::manifest::Scope;
 use ulpio::commands::update::{UpdateArgs, update};
 use ulpio::config::{Config, UpdateScope};
 use ulpio::installed::ArpEntry;
-use ulpio::select::JobAction;
+use ulpio::select::{JobAction, WingetMode};
 use ulpio::resolve::NeverChooser;
 use ulpio::state::{ManagedPackage, PackageDb};
 
@@ -497,4 +497,55 @@ async fn update_of_msix_app_keeps_msix() {
     assert!(out.contains("  Microsoft.WindowsTerminal  1.0.0.0 → 2.0.0.0 [user]"), "{out}");
     assert_eq!(*sys.local_args.lock().unwrap(), vec!["<msix>".to_string()], "{out}");
     assert!(sys.exec.calls.lock().unwrap().is_empty(), "MSIX nunca vai ao helper elevado");
+}
+
+#[tokio::test]
+async fn scope_mismatch_is_never_fallback() {
+    let e = env().await;
+    mount(&e, &no_download(go())).await; // manifest só tem instalador machine
+    manage(&e, &[("GoLang.Go", false)]);
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![go_entry("1.21.0", Scope::User)]));
+    let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("= GoLang.Go: sem instalador para o escopo user"), "{t}");
+    assert!(!t.contains("via winget"), "{t}");
+    assert!(!sys.exec.actions.lock().unwrap().iter().any(|a| matches!(a, JobAction::Winget { .. })));
+    assert!(sys.local_args.lock().unwrap().is_empty());
+}
+
+fn go_pwa() -> Pkg {
+    Pkg { id: "GoLang.Go", version: "1.22.0", kind: Kind::Pwa, body: b"pwa".to_vec(), declared: None, expect_downloads: Some(0), deps: false, extra: "" }
+}
+
+#[tokio::test]
+async fn unsupported_update_falls_back_to_winget_upgrade_in_entry_scope() {
+    let e = env().await;
+    mount(&e, &go_pwa()).await;
+    manage(&e, &[("GoLang.Go", false)]);
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![go_entry("1.21.0", Scope::Machine)]));
+    let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("GoLang.Go  1.21.0 → 1.22.0 (via winget) [admin]"), "{t}");
+    assert!(t.contains("+ GoLang.Go 1.22.0 (via winget)"), "{t}");
+    assert_eq!(
+        *sys.exec.actions.lock().unwrap(),
+        vec![JobAction::Winget { mode: WingetMode::Upgrade, scope: Some(Scope::Machine) }]
+    );
+}
+
+#[tokio::test]
+async fn unsupported_update_without_winget_fails() {
+    let e = env().await;
+    mount(&e, &go_pwa()).await;
+    manage(&e, &[("GoLang.Go", false)]);
+    let ui = MemUi::yes();
+    let mut sys = sys_with(vec![go_entry("1.21.0", Scope::User)]);
+    sys.winget = false;
+    let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 1, "{t}");
+    assert!(t.contains("! GoLang.Go: instalador não suportado (tipo de instalador não suportado: Pwa) e o winget não foi encontrado para o fallback"), "{t}");
+    assert!(sys.exec.actions.lock().unwrap().is_empty() && sys.local_args.lock().unwrap().is_empty());
 }

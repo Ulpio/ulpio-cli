@@ -161,6 +161,11 @@ impl Executor for FakeLocal {
                 self.runs.lock().unwrap().push(job.package_id);
                 InstallOutcome::Success
             }
+            JobAction::Winget { .. } => {
+                self.args.lock().unwrap().push("<winget>".into());
+                self.runs.lock().unwrap().push(job.package_id);
+                InstallOutcome::Success
+            }
         }
     }
     async fn uninstall(&self, job: UninstallJob) -> InstallOutcome {
@@ -171,6 +176,8 @@ impl Executor for FakeLocal {
 pub struct FakeSys {
     pub deny: bool,
     pub elevated: bool,
+    /// Resposta de `winget_available` (padrão: `true`).
+    pub winget: bool,
     pub exec: Arc<FakeExec>,
     pub local_runs: Arc<Mutex<Vec<String>>>,
     /// `raw_args` de cada instalador rodado pelo executor local.
@@ -203,6 +210,7 @@ impl FakeSys {
         FakeSys {
             deny,
             elevated: false,
+            winget: true,
             exec: Arc::new(exec),
             local_runs: Arc::new(Mutex::new(Vec::new())),
             local_args: Arc::new(Mutex::new(Vec::new())),
@@ -233,6 +241,9 @@ impl SystemOps for FakeSys {
     }
     fn is_elevated(&self) -> bool {
         self.elevated
+    }
+    fn winget_available(&self) -> bool {
+        self.winget
     }
     fn running_executables(&self) -> Vec<PathBuf> {
         self.running.clone()
@@ -309,6 +320,8 @@ pub enum Kind {
     ExeAndMsi,
     /// Nullsoft e MSIX, ambos `Scope: machine` (como o Windows Terminal).
     ExeAndMsix,
+    /// Só PWA, tipo que o Ulpio não instala (cai no fallback do winget).
+    Pwa,
 }
 
 pub struct Pkg {
@@ -385,6 +398,11 @@ pub async fn mount(e: &Env, p: &Pkg) {
         ),
         Kind::ExeAndMsix => format!(
             "PackageIdentifier: {id}\nPackageVersion: {v}\nScope: machine\nInstallers:\n- Architecture: x64\n  InstallerType: nullsoft\n  InstallerUrl: {url}\n  InstallerSha256: {sha}\n- Architecture: x64\n  InstallerType: msix\n  InstallerUrl: {url}\n  InstallerSha256: {sha}\n",
+            id = p.id, v = p.version, sha = hex::encode(sha)
+        ),
+        Kind::Pwa => format!(
+            "PackageIdentifier: {id}\nPackageVersion: {v}\nInstallerType: pwa\n\
+             Installers:\n- Architecture: neutral\n  InstallerUrl: {url}\n  InstallerSha256: {sha}\n",
             id = p.id, v = p.version, sha = hex::encode(sha)
         ),
     };

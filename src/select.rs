@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::autopin::should_auto_pin;
+use crate::autopin::{is_known_self_updating, should_auto_pin};
 use crate::catalog::manifest::{Arch, Elevation, EffectiveInstaller, InstallerType, Manifest, Scope};
 use crate::installed::ArpEntry;
 
@@ -36,6 +36,16 @@ pub enum JobAction {
     Portable { from_zip: bool, files: Vec<PortableFile> },
     /// Pacote MSIX/AppX: instalado por usuário pelo `PackageManager`, nunca no helper elevado.
     Msix,
+    /// Fallback pelo `winget.exe`, para instaladores que o Ulpio não sabe rodar. Sem download:
+    /// o winget baixa e confere o hash por conta própria.
+    Winget { mode: WingetMode, scope: Option<Scope> },
+}
+
+/// Subcomando do winget no fallback: `install` (install/restore) ou `upgrade` (update).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum WingetMode {
+    Install,
+    Upgrade,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -50,6 +60,9 @@ pub struct InstallJob {
     pub msi_lane: bool,
     pub success_codes: Vec<i64>,
     pub auto_pin: bool,
+    /// Job do fallback: por que o Ulpio não instala sozinho (motivo da seleção).
+    #[serde(default)]
+    pub fallback_reason: Option<String>,
 }
 
 pub fn host_arch() -> Arch {
@@ -333,5 +346,29 @@ pub fn build_job_for_scope(
         msi_lane,
         success_codes,
         auto_pin: should_auto_pin(&m.package_identifier, inst),
+        fallback_reason: None,
+    })
+}
+
+/// Job do fallback pelo winget, só quando a seleção falhou por um motivo que o winget pode
+/// resolver (`Unsupported`, `NoSilentSwitch`, `NoInstaller`). Escopo ou tecnologia
+/// incompatível com a instalação existente nunca cai aqui: o app ficaria duplicado.
+pub fn fallback_job(m: &Manifest, reason: &SelectError, mode: WingetMode, scope: Option<Scope>) -> Option<InstallJob> {
+    if !matches!(reason, SelectError::Unsupported(_) | SelectError::NoSilentSwitch | SelectError::NoInstaller { .. }) {
+        return None;
+    }
+    Some(InstallJob {
+        package_id: m.package_identifier.clone(),
+        version: m.package_version.clone(),
+        url: String::new(),
+        sha256: [0; 32],
+        file_ext: String::new(),
+        action: JobAction::Winget { mode, scope },
+        elevated: scope != Some(Scope::User),
+        // O winget roda um por vez.
+        msi_lane: true,
+        success_codes: vec![0],
+        auto_pin: is_known_self_updating(&m.package_identifier),
+        fallback_reason: Some(reason.to_string()),
     })
 }

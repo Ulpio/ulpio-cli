@@ -39,7 +39,7 @@ use windows::core::{PCWSTR, w};
 use crate::exec::uninstall::{KNOWN_UNINSTALL_SWITCHES, UninstallAction, UninstallJob, is_guid, run_uninstall};
 use crate::exec::{InstallOutcome, run_job};
 use crate::paths::Paths;
-use crate::select::InstallJob;
+use crate::select::{InstallJob, JobAction};
 
 const PIPE_PREFIX: &str = r"\\.\pipe\ulpio-";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -63,6 +63,17 @@ pub enum Work {
 }
 
 pub const INVALID_UNINSTALL: &str = "requisição de desinstalação inválida para o helper elevado";
+pub const INVALID_INSTALL: &str = "requisição de instalação inválida para o helper elevado";
+
+/// MSIX é por usuário: nunca no helper. Um job do winget só passa com ID e versão válidos
+/// (a linha de comando é montada pelo `exec::winget`, nunca vem do pipe).
+fn install_allowed(job: &InstallJob) -> bool {
+    match &job.action {
+        JobAction::Msix => false,
+        JobAction::Winget { .. } => crate::exec::winget::args(job).is_some(),
+        JobAction::Run { .. } | JobAction::Portable { .. } => true,
+    }
+}
 
 /// O helper nunca executa uma linha de comando vinda do pipe: só desinstala por chave
 /// de `HKLM` (a localização é relida no registro) ou por MSI com ProductCode em formato GUID.
@@ -131,8 +142,9 @@ impl Executor for LocalExecutor {
 
 /// Se `verify_hash`, abre o arquivo negando escrita/remoção a outros processos, recalcula
 /// o SHA256 e mantém o handle aberto até o fim da instalação (fecha a janela entre
-/// verificar e executar).
+/// verificar e executar). Jobs do winget não têm arquivo: o winget confere o próprio download.
 fn execute_blocking(paths: &Paths, job: &InstallJob, file: &Path, verify_hash: bool) -> InstallOutcome {
+    let verify_hash = verify_hash && !matches!(job.action, JobAction::Winget { .. });
     let _lock = if verify_hash {
         let mut f = match std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(file) {
             Ok(f) => f,
@@ -307,7 +319,10 @@ where
             // Supervisão: um pânico no executor ainda gera resposta.
             let inner = tokio::spawn(async move {
                 match work {
-                    Work::Install { job, file, verify_hash } => exec.execute(job, file, verify_hash).await,
+                    Work::Install { job, file, verify_hash } if install_allowed(&job) => {
+                        exec.execute(job, file, verify_hash).await
+                    }
+                    Work::Install { .. } => InstallOutcome::Failed { code: None, reason: INVALID_INSTALL.into() },
                     Work::Uninstall(job) if uninstall_allowed(&job) => exec.uninstall(job).await,
                     Work::Uninstall(_) => InstallOutcome::Failed { code: None, reason: INVALID_UNINSTALL.into() },
                 }
