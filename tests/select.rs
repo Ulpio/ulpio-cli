@@ -48,10 +48,6 @@ fn args(j: &InstallJob) -> &str {
     assert_eq!(i.arch, Arch::X86);
     assert!(build_job(&m, &i).unwrap().elevated);
 }
-#[test] fn msix_only_manifest_is_unsupported() {
-    let m = parse_manifest("PackageIdentifier: A.B\nPackageVersion: '1'\nInstallers:\n- Architecture: x64\n  InstallerType: msix\n  InstallerUrl: https://x/a.msix\n  InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000\n").unwrap();
-    assert!(matches!(select_installer(&m, Arch::X64, None), Err(SelectError::Unsupported(t)) if t == "Msix"));
-}
 #[test] fn no_installer_lists_skip_reasons() {
     let m = parse_manifest("PackageIdentifier: A.B\nPackageVersion: '1'\nInstallers:\n- Architecture: riscv64\n  InstallerType: exe\n  InstallerUrl: https://x/a.exe\n  InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000\n").unwrap();
     let e = select_installer(&m, Arch::X64, None).unwrap_err().to_string();
@@ -79,9 +75,39 @@ fn synth(items: &[(&str, &str, &str, &str)]) -> ulpio::catalog::manifest::Manife
     let i = select_installer(&m, Arch::X64, None).unwrap();
     assert_eq!((i.arch, i.installer_type), (Arch::X86, InstallerType::Nullsoft));
 }
-#[test] fn x64_msix_only_is_unsupported() {
-    let m = synth(&[("x64", "msix", "user", "")]);
-    assert!(matches!(select_installer(&m, Arch::X64, None), Err(SelectError::Unsupported(_))));
+#[test] fn msix_installer_builds_unelevated_job() {
+    let m = synth(&[("x64", "msix", "machine", "")]);
+    let j = build_job(&m, &select_installer(&m, Arch::X64, None).unwrap()).unwrap();
+    assert_eq!(j.action, JobAction::Msix);
+    assert!(!j.elevated && !j.msi_lane);
+    assert_eq!(j.file_ext, "msix");
+    assert_eq!(j.success_codes, vec![0]);
+}
+#[test] fn appx_installer_builds_msix_job() {
+    let m = synth(&[("x64", "appx", "", "")]);
+    let j = build_job(&m, &select_installer(&m, Arch::X64, None).unwrap()).unwrap();
+    assert_eq!((j.action, j.file_ext.as_str()), (JobAction::Msix, "msix"));
+}
+#[test] fn msix_install_only_accepts_msix_on_update() {
+    let m = synth(&[("x64", "msix", "machine", ""), ("x64", "exe", "machine", "  InstallerSwitches:\n    Silent: /s\n")]);
+    let i = select_installer_for(&m, Arch::X64, Some(Scope::User), Some(Tech::Msix)).unwrap();
+    assert_eq!(i.installer_type, InstallerType::Msix);
+    let i = select_installer_for(&m, Arch::X64, Some(Scope::Machine), Some(Tech::NonMsi)).unwrap();
+    assert_eq!(i.installer_type, InstallerType::Exe);
+}
+#[test] fn msix_manifest_cannot_update_exe_install() {
+    let m = synth(&[("x64", "msix", "machine", "")]);
+    let e = select_installer_for(&m, Arch::X64, Some(Scope::Machine), Some(Tech::NonMsi)).unwrap_err();
+    assert!(matches!(&e, SelectError::NoInstallerForTech(t) if t == "exe"), "{e:?}");
+}
+#[test] fn exe_only_manifest_cannot_update_msix_install() {
+    let m = synth(&[("x64", "exe", "user", "  InstallerSwitches:\n    Silent: /s\n")]);
+    let e = select_installer_for(&m, Arch::X64, Some(Scope::User), Some(Tech::Msix)).unwrap_err();
+    assert!(matches!(&e, SelectError::NoInstallerForTech(t) if t == "msix"), "{e:?}");
+}
+#[test] fn exe_is_preferred_to_msix_across_arch() {
+    let m = synth(&[("x64", "msix", "user", ""), ("x86", "nullsoft", "user", "")]);
+    assert_eq!(select_installer(&m, Arch::X64, None).unwrap().installer_type, InstallerType::Nullsoft);
 }
 
 #[test] fn elevation_prohibited_never_elevates() {

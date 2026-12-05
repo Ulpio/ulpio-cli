@@ -477,3 +477,24 @@ async fn msi_in_use_detected_via_manifest_default_install_location() {
     assert_eq!(code, 0, "{t}");
     assert!(t.contains("= GoLang.Go: em uso"), "{t}");
 }
+
+/// Instalação MSIX (entrada por PFN) + manifest com nullsoft e MSIX: o update usa o MSIX, por usuário e
+/// sem UAC, mesmo com `Scope: machine` no manifest.
+#[tokio::test]
+async fn update_of_msix_app_keeps_msix() {
+    let e = env().await;
+    let p = Pkg { id: "Microsoft.WindowsTerminal", version: "2.0.0.0", kind: Kind::ExeAndMsix, ..go() };
+    mount(&e, &p).await;
+    manage(&e, &[("Microsoft.WindowsTerminal", false)]);
+    let t = ArpEntry {
+        msix: Some("Microsoft.WindowsTerminal_8wekyb3d8bbwe".into()),
+        ..entry("Microsoft.WindowsTerminal_1.0.0.0_x64__8wekyb3d8bbwe", "Windows Terminal", Some("1.0.0.0"), Some("Microsoft Corporation"), Scope::User)
+    };
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![t]));
+    let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    let out = ui.text();
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("  Microsoft.WindowsTerminal  1.0.0.0 → 2.0.0.0 [user]"), "{out}");
+    assert_eq!(*sys.local_args.lock().unwrap(), vec!["<msix>".to_string()], "{out}");
+    assert!(sys.exec.calls.lock().unwrap().is_empty(), "MSIX nunca vai ao helper elevado");
+}

@@ -1,9 +1,10 @@
 //! Pacotes MSIX/AppX do usuário: inventário (via `PackageManager`) e conversão para `ArpEntry`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use windows::ApplicationModel::{Package, PackageSignatureKind};
-use windows::Management::Deployment::PackageManager;
+use windows::Foundation::Uri;
+use windows::Management::Deployment::{DeploymentOptions, DeploymentResult, PackageManager};
 use windows::core::HSTRING;
 
 use crate::catalog::manifest::Scope;
@@ -73,4 +74,59 @@ pub fn read_packages() -> Vec<MsixPackage> {
         return Vec::new();
     };
     found.into_iter().filter_map(|p| read_package(&p).ok()).collect()
+}
+
+/// `file:///` do caminho absoluto `file`: barras normais e `%`, espaço, `#` e `?` codificados
+/// (o perfil do usuário pode ter espaços).
+pub fn file_uri(file: &Path) -> String {
+    let mut uri = String::from("file:///");
+    for c in file.to_string_lossy().replace('\\', "/").chars() {
+        match c {
+            '%' => uri.push_str("%25"),
+            ' ' => uri.push_str("%20"),
+            '#' => uri.push_str("%23"),
+            '?' => uri.push_str("%3F"),
+            c => uri.push(c),
+        }
+    }
+    uri
+}
+
+/// Texto do erro e HRESULT em hexadecimal.
+fn describe(error_text: &str, code: windows::core::HRESULT) -> String {
+    let text = error_text.trim();
+    let text = if text.is_empty() { "falha na implantação do pacote" } else { text };
+    format!("{text} (0x{:08X})", code.0 as u32)
+}
+
+fn finish(r: windows::core::Result<DeploymentResult>) -> Result<(), String> {
+    match r {
+        Err(e) => Err(describe(&e.message(), e.code())),
+        Ok(res) => {
+            let code = res.ExtendedErrorCode().unwrap_or_default();
+            if code.is_ok() {
+                Ok(())
+            } else {
+                Err(describe(&res.ErrorText().map(|s| s.to_string_lossy()).unwrap_or_default(), code))
+            }
+        }
+    }
+}
+
+/// Instala (ou atualiza) o pacote em `file` para o usuário atual, fechando o app se estiver aberto.
+/// Bloqueante.
+pub fn add_package(file: &Path) -> Result<(), String> {
+    let run = || -> windows::core::Result<DeploymentResult> {
+        let uri = Uri::CreateUri(&HSTRING::from(file_uri(file)))?;
+        PackageManager::new()?.AddPackageAsync(&uri, None, DeploymentOptions::ForceTargetApplicationShutdown)?.join()
+    };
+    finish(run())
+}
+
+/// Remove o pacote `full_name` (PackageFullName) do usuário atual. Bloqueante.
+pub fn remove_package(full_name: &str) -> Result<(), String> {
+    let run = || -> windows::core::Result<DeploymentResult> {
+        PackageManager::new()?.RemovePackageAsync(&HSTRING::from(full_name))?.join()
+    };
+    finish(run())
 }

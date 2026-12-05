@@ -95,6 +95,7 @@ pub fn job_key(job: &UninstallJob) -> String {
         UninstallAction::Portable => format!("Ulpio_{}", job.package_id),
         UninstallAction::Msi { product_code } => product_code.clone(),
         UninstallAction::Quiet { key } | UninstallAction::Command { key, .. } => key.key_name.clone(),
+        UninstallAction::Msix { full_name } => full_name.clone(),
     }
 }
 
@@ -151,6 +152,12 @@ impl Executor for FakeLocal {
             JobAction::Portable { .. } => self.real.execute(job, file, verify).await,
             JobAction::Run { raw_args, .. } => {
                 self.args.lock().unwrap().push(raw_args);
+                self.runs.lock().unwrap().push(job.package_id);
+                InstallOutcome::Success
+            }
+            // Sem instalar de verdade: o marcador `<msix>` ocupa o lugar dos argumentos.
+            JobAction::Msix => {
+                self.args.lock().unwrap().push("<msix>".into());
                 self.runs.lock().unwrap().push(job.package_id);
                 InstallOutcome::Success
             }
@@ -300,6 +307,8 @@ pub enum Kind {
     Msi,
     /// Nullsoft e MSI, ambos `Scope: machine` (como o 7-Zip).
     ExeAndMsi,
+    /// Nullsoft e MSIX, ambos `Scope: machine` (como o Windows Terminal).
+    ExeAndMsix,
 }
 
 pub struct Pkg {
@@ -372,6 +381,10 @@ pub async fn mount(e: &Env, p: &Pkg) {
             "PackageIdentifier: {id}\nPackageVersion: {v}\nScope: machine\n\
              Installers:\n- Architecture: x64\n  InstallerType: nullsoft\n  InstallerUrl: {url}\n  InstallerSha256: {sha}\n\
              - Architecture: x64\n  InstallerType: msi\n  InstallerUrl: {url}\n  InstallerSha256: {sha}\n",
+            id = p.id, v = p.version, sha = hex::encode(sha)
+        ),
+        Kind::ExeAndMsix => format!(
+            "PackageIdentifier: {id}\nPackageVersion: {v}\nScope: machine\nInstallers:\n- Architecture: x64\n  InstallerType: nullsoft\n  InstallerUrl: {url}\n  InstallerSha256: {sha}\n- Architecture: x64\n  InstallerType: msix\n  InstallerUrl: {url}\n  InstallerSha256: {sha}\n",
             id = p.id, v = p.version, sha = hex::encode(sha)
         ),
     };
