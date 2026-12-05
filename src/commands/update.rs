@@ -131,8 +131,8 @@ pub async fn update(
             continue;
         }
         let scope = o.entry.scope;
-        // Mesmo escopo e mesma tecnologia (MSI ou não) da instalação: senão o app duplica.
-        let tech = Tech::of_msi(o.entry.msi);
+        // Mesmo escopo e mesma tecnologia (MSI, MSIX ou outra) da instalação: senão o app duplica.
+        let tech = Tech::of_entry(&o.entry);
         let inst = match select_installer_for(&m, host_arch(), Some(scope), Some(tech)) {
             Ok(i) => i,
             // Na atualização em massa, falta de instalador compatível com a instalação é pulo, não falha.

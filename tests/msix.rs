@@ -47,3 +47,15 @@ fn read_packages_finds_app_installer() {
     let pkgs = read_packages();
     assert!(pkgs.iter().any(|p| p.family_name.starts_with("Microsoft.DesktopAppInstaller_")));
 }
+
+#[test]
+fn file_uri_uses_forward_slashes_and_encodes_specials() {
+    use ulpio::msix::file_uri;
+    assert_eq!(file_uri(std::path::Path::new(r"C:\Users\Ana Maria\a#b%.msix")), "file:///C:/Users/Ana%20Maria/a%23b%25.msix");
+}
+
+#[test]
+fn removing_unknown_package_fails_with_hresult() {
+    let e = ulpio::msix::remove_package("Ulpio.NoSuchPackage_1.0.0.0_x64__0000000000000").unwrap_err();
+    assert!(e.contains("(0x"), "{e}");
+}

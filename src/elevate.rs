@@ -68,7 +68,8 @@ pub const INVALID_UNINSTALL: &str = "requisição de desinstalação inválida p
 /// de `HKLM` (a localização é relida no registro) ou por MSI com ProductCode em formato GUID.
 fn uninstall_allowed(job: &UninstallJob) -> bool {
     match &job.action {
-        UninstallAction::Portable => false,
+        // MSIX é por usuário: roda no processo normal, nunca no helper.
+        UninstallAction::Portable | UninstallAction::Msix { .. } => false,
         UninstallAction::Msi { product_code } => is_guid(product_code),
         UninstallAction::Quiet { key } => key.machine && !key.key_name.trim().is_empty(),
         UninstallAction::Command { key, switches } => {

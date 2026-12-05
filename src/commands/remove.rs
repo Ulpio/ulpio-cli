@@ -307,7 +307,8 @@ async fn plan(
             skipped.push(format!("{id}: em uso"));
             continue;
         }
-        let elevated = d.entry.scope == Scope::Machine && action != UninstallAction::Portable;
+        let elevated = d.entry.scope == Scope::Machine
+            && !matches!(action, UninstallAction::Portable | UninstallAction::Msix { .. });
         let version = d.version.unwrap_or_else(|| UNKNOWN_VERSION.to_string());
         works.push(Work::Uninstall { job: UninstallJob { package_id: id, action, elevated }, version, managed: t.managed });
     }
@@ -319,7 +320,7 @@ async fn plan(
 fn installer_of(m: Option<Result<Manifest>>, entry: &ArpEntry) -> Result<(Option<InstallerType>, Option<String>), String> {
     let Some(m) = m else { return Ok((None, None)) };
     let m = m.map_err(|e| format!("{e:#}"))?;
-    let inst = select_installer_for(&m, host_arch(), Some(entry.scope), Some(Tech::of_msi(entry.msi)))
+    let inst = select_installer_for(&m, host_arch(), Some(entry.scope), Some(Tech::of_entry(entry)))
         .map_err(|e| e.to_string())?;
     Ok((Some(inst.installer_type), inst.default_install_location))
 }

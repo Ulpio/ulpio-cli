@@ -254,6 +254,7 @@ async fn helper_refuses_user_scope_or_portable_uninstall() {
         UninstallAction::Command { key: key(true, "App"), switches: "/i x.msi".into() },
         UninstallAction::Command { key: key(true, "App"), switches: "".into() },
         UninstallAction::Portable,
+        UninstallAction::Msix { full_name: "Microsoft.WindowsTerminal_1.0.0.0_x64__8wekyb3d8bbwe".into() },
         UninstallAction::Msi { product_code: "notepad.exe & calc".into() },
         UninstallAction::Msi { product_code: "".into() },
     ];

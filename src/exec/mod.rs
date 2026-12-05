@@ -37,6 +37,10 @@ pub fn run_job(paths: &Paths, job: &InstallJob, file: &Path) -> InstallOutcome {
                 Err(e) => InstallOutcome::Failed { code: None, reason: format!("{e:#}") },
             }
         }
+        JobAction::Msix => match crate::msix::add_package(file) {
+            Ok(()) => InstallOutcome::Success,
+            Err(reason) => InstallOutcome::Failed { code: None, reason },
+        },
         JobAction::Run { via_msiexec, raw_args } => {
             let log = log_path(paths, id);
             // Log que o usuário deve consultar numa falha: o do msiexec (`/l*v`) ou a saída capturada.

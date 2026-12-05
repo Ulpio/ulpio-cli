@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::autopin::should_auto_pin;
 use crate::catalog::manifest::{Arch, Elevation, EffectiveInstaller, InstallerType, Manifest, Scope};
+use crate::installed::ArpEntry;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SelectError {
@@ -33,6 +34,8 @@ pub struct PortableFile {
 pub enum JobAction {
     Run { via_msiexec: bool, raw_args: String },
     Portable { from_zip: bool, files: Vec<PortableFile> },
+    /// Pacote MSIX/AppX: instalado por usuário pelo `PackageManager`, nunca no helper elevado.
+    Msix,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -80,10 +83,16 @@ fn is_supported(i: &EffectiveInstaller) -> bool {
         | InstallerType::Inno
         | InstallerType::Nullsoft
         | InstallerType::Exe
+        | InstallerType::Msix
+        | InstallerType::Appx
         | InstallerType::Portable => true,
         InstallerType::Zip => i.nested_type == Some(InstallerType::Portable),
         _ => false,
     }
+}
+
+fn is_msix(i: &EffectiveInstaller) -> bool {
+    matches!(i.installer_type, InstallerType::Msix | InstallerType::Appx)
 }
 
 fn scope_rank(s: Option<Scope>) -> u8 {
@@ -95,26 +104,40 @@ fn scope_rank(s: Option<Scope>) -> u8 {
 }
 
 /// Tecnologia da instalação existente. Como no winget, o update a mantém: uma instalação MSI
-/// só aceita MSI/WiX (Burn registra outra entrada, a do bundle) e uma não-MSI não aceita
-/// MSI/WiX; do contrário o app fica duplicado em Apps & Features.
+/// só aceita MSI/WiX (Burn registra outra entrada, a do bundle), uma MSIX só aceita MSIX/AppX
+/// e uma não-MSI não aceita MSI/WiX nem MSIX/AppX; do contrário o app fica duplicado em
+/// Apps & Features.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tech {
     Msi,
+    Msix,
     NonMsi,
 }
 
 impl Tech {
-    pub fn of_msi(msi: bool) -> Tech {
-        if msi { Tech::Msi } else { Tech::NonMsi }
+    pub fn of_entry(e: &ArpEntry) -> Tech {
+        if e.msix.is_some() {
+            Tech::Msix
+        } else if e.msi {
+            Tech::Msi
+        } else {
+            Tech::NonMsi
+        }
     }
     fn label(self) -> &'static str {
         match self {
             Tech::Msi => "msi",
+            Tech::Msix => "msix",
             Tech::NonMsi => "exe",
         }
     }
     fn accepts(self, i: &EffectiveInstaller) -> bool {
-        matches!(i.installer_type, InstallerType::Msi | InstallerType::Wix) == (self == Tech::Msi)
+        let msi = matches!(i.installer_type, InstallerType::Msi | InstallerType::Wix);
+        match self {
+            Tech::Msi => msi,
+            Tech::Msix => is_msix(i),
+            Tech::NonMsi => !msi && !is_msix(i),
+        }
     }
 }
 
@@ -138,14 +161,16 @@ pub fn select_installer_for(
     };
     let order = arch_order(host);
     let in_arch = |i: &&EffectiveInstaller| order.contains(&i.arch);
-    let in_scope = |i: &&EffectiveInstaller| want.is_none_or(|w| i.scope.is_none_or(|s| s == w));
+    // MSIX é sempre por usuário: o `Scope` do manifest não o exclui.
+    let in_scope = |i: &&EffectiveInstaller| want.is_none_or(|w| is_msix(i) || i.scope.is_none_or(|s| s == w));
     let in_tech = |i: &&EffectiveInstaller| tech.is_none_or(|t| t.accepts(i));
     let best = all
         .iter()
         .filter(in_scope)
         .filter(in_tech)
         .filter_map(|i| order.iter().position(|a| *a == i.arch).map(|r| (i, r)))
-        .min_by_key(|(i, r)| (!is_supported(i), *r, rank(i.scope)));
+        // MSIX por último: só entra quando o manifest não tem outro instalador suportado.
+        .min_by_key(|(i, r)| (!is_supported(i), is_msix(i), *r, rank(i.scope)));
     match best {
         Some((i, _)) if is_supported(i) => Ok(i.clone()),
         Some((i, _)) => Err(SelectError::Unsupported(type_name(&i.installer_type))),
@@ -219,9 +244,20 @@ pub fn build_job_for_scope(
         return Err(SelectError::Unsupported(type_name(t)));
     }
     let via_msiexec = matches!(t, InstallerType::Msi | InstallerType::Wix);
-    let file_ext = if via_msiexec { "msi" } else if is_zip { "zip" } else { "exe" };
+    let is_msix = is_msix(inst);
+    let file_ext = if via_msiexec {
+        "msi"
+    } else if is_msix {
+        "msix"
+    } else if is_zip {
+        "zip"
+    } else {
+        "exe"
+    };
 
-    let action = if is_zip {
+    let action = if is_msix {
+        JobAction::Msix
+    } else if is_zip {
         let files = inst
             .nested_files
             .iter()
@@ -271,14 +307,18 @@ pub fn build_job_for_scope(
 
     let clearly_user = scope == Some(Scope::User) || is_portable || is_zip;
     // `elevationProhibited` nunca vai ao helper elevado, mesmo sem Scope.
-    let elevated = inst.elevation != Some(Elevation::ElevationProhibited)
+    let elevated = !is_msix
+        && inst.elevation != Some(Elevation::ElevationProhibited)
         && !(clearly_user && !matches!(inst.elevation, Some(Elevation::ElevationRequired | Elevation::ElevatesSelf)));
     let msi_lane = matches!(t, InstallerType::Msi | InstallerType::Wix | InstallerType::Burn);
 
-    let mut success_codes = vec![0, 3010, 1641];
-    for c in &inst.success_codes {
-        if !success_codes.contains(c) {
-            success_codes.push(*c);
+    // O `PackageManager` só distingue sucesso de falha: o manifest não acrescenta códigos.
+    let mut success_codes = if is_msix { vec![0] } else { vec![0, 3010, 1641] };
+    if !is_msix {
+        for c in &inst.success_codes {
+            if !success_codes.contains(c) {
+                success_codes.push(*c);
+            }
         }
     }
 
