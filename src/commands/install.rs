@@ -95,7 +95,9 @@ impl SystemOps for RealSystem {
     }
 
     fn installed_apps(&self) -> Vec<ArpEntry> {
-        crate::installed::read_all()
+        let mut apps = crate::installed::read_all();
+        apps.extend(crate::msix::to_entries(crate::msix::read_packages()));
+        apps
     }
 
     fn local_executor(&self, paths: &Paths) -> Arc<dyn Executor> {

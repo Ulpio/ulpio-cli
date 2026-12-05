@@ -31,6 +31,7 @@ fn entry(key: &str, name: &str, ver: Option<&str>, publisher: Option<&str>, scop
         ulpio_id: None,
         msi: false,
         wow32: false,
+        msix: None,
         uninstall: Default::default(),
     }
 }

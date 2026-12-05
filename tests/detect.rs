@@ -16,8 +16,20 @@ fn entry(key: &str, name: &str, ver: Option<&str>, publisher: Option<&str>, scop
         ulpio_id: None,
         msi: false,
         wow32: false,
+        msix: None,
         uninstall: Default::default(),
     }
+}
+
+#[test]
+fn msix_entry_matches_only_by_pfn() {
+    let d = tempfile::tempdir().unwrap();
+    let cat = common::fixture_catalog(d.path());
+    let hit = ArpEntry { msix: Some("Microsoft.WindowsTerminal_8wekyb3d8bbwe".into()), ..entry("Microsoft.WindowsTerminal_1.25.0.0_x64__8wekyb3d8bbwe", "Terminal", None, None, Scope::User) };
+    assert_eq!(candidates(&cat, &hit).unwrap(), vec!["Microsoft.WindowsTerminal"]);
+    // nome + publisher casariam com o VS Code, mas a entrada MSIX só vale por PFN
+    let miss = ArpEntry { msix: Some("Other.App_8wekyb3d8bbwe".into()), ..entry("Other.App_1.0.0.0_x64__8wekyb3d8bbwe", "Visual Studio Code", Some("1.90.0"), Some("Microsoft Corporation"), Scope::User) };
+    assert!(candidates(&cat, &miss).unwrap().is_empty());
 }
 
 const GO_KEY: &str = "{9FEBB373-7C3F-4693-A296-BEBB83EDF4A4}";

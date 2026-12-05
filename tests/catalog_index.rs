@@ -19,6 +19,14 @@ fn id_lookup_is_case_insensitive() {
 }
 
 #[test]
+fn ids_by_pfn_ignores_case() {
+    let d = tempfile::tempdir().unwrap();
+    let cat = fixture_catalog(d.path());
+    assert_eq!(cat.ids_by_pfn("Microsoft.WindowsTerminal_8wekyb3d8bbwe").unwrap(), vec!["Microsoft.WindowsTerminal"]);
+    assert!(cat.ids_by_pfn("Nope_8wekyb3d8bbwe").unwrap().is_empty());
+}
+
+#[test]
 fn moniker_ignores_hyphens() {
     let d = tempfile::tempdir().unwrap();
     let cat = fixture_catalog(d.path());

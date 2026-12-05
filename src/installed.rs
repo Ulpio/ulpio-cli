@@ -43,6 +43,8 @@ pub struct ArpEntry {
     pub msi: bool,
     /// Entrada lida da vista de 32 bits do HKLM (`WOW6432Node`).
     pub wow32: bool,
+    /// PackageFamilyName (com a caixa do Windows) quando a entrada é um pacote MSIX.
+    pub msix: Option<String>,
     pub uninstall: UninstallInfo,
 }
 
@@ -129,6 +131,7 @@ pub fn read_entries(base: &RegKey, scope: Scope, wow32: bool) -> Vec<ArpEntry> {
             ulpio_id: str_value(&k, "UlpioPackageId"),
             msi: k.get_value::<u32, _>("WindowsInstaller").ok() == Some(1),
             wow32,
+            msix: None,
             uninstall: uninstall_info(&k),
         });
     }
