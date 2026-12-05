@@ -57,7 +57,7 @@ pub async fn fetch_list(client: &reqwest::Client, url: &str) -> Result<String> {
 }
 
 /// Cliente só para baixar a lista: recusa redirecionamentos que saiam de https.
-fn list_client() -> Result<reqwest::Client> {
+pub(crate) fn list_client() -> Result<reqwest::Client> {
     let policy = reqwest::redirect::Policy::custom(|attempt| {
         if attempt.url().scheme() != "https" {
             attempt.error("redirecionamento para um endereço que não é https")

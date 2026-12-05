@@ -32,6 +32,11 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
         dry_run: false,
         ignore_hash: None,
     }));
+    if !matches!(command, Command::Elevated { .. })
+        && let Ok(exe) = std::env::current_exe()
+    {
+        ulpio::selfupdate::cleanup_old(&exe);
+    }
     match command {
         Command::Elevated { pipe, root } => {
             rt.block_on(ulpio::elevate::run_elevated_helper(&pipe, root))?;

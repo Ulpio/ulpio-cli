@@ -51,6 +51,14 @@ impl Paths {
         self.root.join("bin")
     }
 
+    /// O `ulpio.exe` em execução, se for a cópia instalada em `bin_dir()` (builds em outro lugar
+    /// nunca se auto-atualizam).
+    pub fn self_exe_in_bin(&self) -> Option<PathBuf> {
+        let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+        let bin = self.bin_dir().canonicalize().ok()?;
+        exe.starts_with(bin).then_some(exe)
+    }
+
     pub fn logs_dir(&self) -> PathBuf {
         self.root.join("logs")
     }
