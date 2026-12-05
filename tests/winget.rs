@@ -43,7 +43,7 @@ fn args_are_fixed_and_validated() {
     assert_eq!(args(&job("Foo.Bar", "1.2\"", WingetMode::Install, None)), None);
     // Só jobs do winget têm argumentos do winget.
     let mut j = job("Foo.Bar", "1.2", WingetMode::Install, None);
-    j.action = JobAction::Msix;
+    j.action = JobAction::Msix { nested: None };
     assert_eq!(args(&j), None);
 }
 

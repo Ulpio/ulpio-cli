@@ -159,7 +159,7 @@ impl Executor for FakeLocal {
                 InstallOutcome::Success
             }
             // Sem instalar de verdade: o marcador `<msix>` ocupa o lugar dos argumentos.
-            JobAction::Msix => {
+            JobAction::Msix { .. } => {
                 self.args.lock().unwrap().push("<msix>".into());
                 self.runs.lock().unwrap().push(job.package_id);
                 InstallOutcome::Success

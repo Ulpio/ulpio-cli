@@ -39,10 +39,24 @@ pub fn run_job(paths: &Paths, job: &InstallJob, file: &Path) -> InstallOutcome {
                 Err(e) => InstallOutcome::Failed { code: None, reason: format!("{e:#}") },
             }
         }
-        JobAction::Msix => match crate::msix::add_package(file) {
-            Ok(()) => InstallOutcome::Success,
-            Err(reason) => InstallOutcome::Failed { code: None, reason },
-        },
+        JobAction::Msix { nested } => {
+            let res = match nested {
+                None => crate::msix::add_package(file),
+                Some(rel) => {
+                    // Extrai só o pacote para `<arquivo>.d\` e apaga a pasta com sucesso ou falha.
+                    let mut dir = file.as_os_str().to_owned();
+                    dir.push(".d");
+                    let dir = PathBuf::from(dir);
+                    let r = crate::msix::extract_nested(file, rel, &dir).and_then(|p| crate::msix::add_package(&p));
+                    let _ = std::fs::remove_dir_all(&dir);
+                    r
+                }
+            };
+            match res {
+                Ok(()) => InstallOutcome::Success,
+                Err(reason) => InstallOutcome::Failed { code: None, reason },
+            }
+        }
         JobAction::Winget { .. } => winget::run(job),
         JobAction::Run { via_msiexec, raw_args } => {
             let log = log_path(paths, id);

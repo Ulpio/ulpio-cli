@@ -299,14 +299,16 @@ async fn helper_refuses_winget_job_with_bad_id() {
 
 #[tokio::test]
 async fn helper_refuses_msix_install() {
-    let (exec, paths, _dir) = local_helper();
-    let mut j = job("Microsoft.WindowsTerminal");
-    j.action = JobAction::Msix;
-    let out = tokio::time::timeout(Duration::from_secs(10), exec.execute(j, PathBuf::from(r"C:\x.msix"), false))
-        .await
-        .unwrap();
-    assert_eq!(out, InstallOutcome::Failed { code: None, reason: INVALID_INSTALL.into() });
-    assert!(!paths.logs_dir().exists(), "nada pode ter sido executado");
+    for nested in [None, Some("x64/Foo_1.0_x64.appx".to_string())] {
+        let (exec, paths, _dir) = local_helper();
+        let mut j = job("Microsoft.WindowsTerminal");
+        j.action = JobAction::Msix { nested };
+        let out = tokio::time::timeout(Duration::from_secs(10), exec.execute(j, PathBuf::from(r"C:\x.msix"), false))
+            .await
+            .unwrap();
+        assert_eq!(out, InstallOutcome::Failed { code: None, reason: INVALID_INSTALL.into() });
+        assert!(!paths.logs_dir().exists(), "nada pode ter sido executado");
+    }
 }
 
 #[tokio::test]
