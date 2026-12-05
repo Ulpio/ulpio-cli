@@ -182,6 +182,10 @@ pub struct FakeSys {
     pub elevated: bool,
     /// Resposta de `winget_available` (padrão: `true`).
     pub winget: bool,
+    /// Resposta de `winget_version` quando `winget_versions` está vazia (padrão: `Some("v1.29.380")`).
+    pub winget_version: Option<String>,
+    /// Respostas de `winget_version`, uma por chamada (simula "antes/depois da instalação").
+    pub winget_versions: Mutex<std::collections::VecDeque<Option<String>>>,
     pub exec: Arc<FakeExec>,
     pub local_runs: Arc<Mutex<Vec<String>>>,
     /// `raw_args` de cada instalador rodado pelo executor local.
@@ -221,6 +225,8 @@ impl FakeSys {
             deny,
             elevated: false,
             winget: true,
+            winget_version: Some("v1.29.380".into()),
+            winget_versions: Mutex::new(std::collections::VecDeque::new()),
             exec: Arc::new(exec),
             local_runs: Arc::new(Mutex::new(Vec::new())),
             local_args: Arc::new(Mutex::new(Vec::new())),
@@ -261,6 +267,9 @@ impl SystemOps for FakeSys {
     }
     fn winget_available(&self) -> bool {
         self.winget
+    }
+    fn winget_version(&self) -> Option<String> {
+        self.winget_versions.lock().unwrap().pop_front().unwrap_or_else(|| self.winget_version.clone())
     }
     fn running_executables(&self) -> Vec<PathBuf> {
         self.running.clone()

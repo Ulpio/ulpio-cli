@@ -11,3 +11,7 @@ irm https://github.com/Ulpio/ulpio-cli/releases/latest/download/install.ps1 | ie
 ```
 
 O script baixa o `ulpio.exe` da última release, confere o SHA256, instala em `%LOCALAPPDATA%\ulpio\bin` e acrescenta essa pasta ao `Path` do usuário. Depois, abra um novo terminal e use, por exemplo, `ulpio install git vscode`. Para atualizar o Ulpio e seus pacotes, rode `ulpio update`.
+
+## Comandos
+
+- `ulpio repair winget`: instala (ou, com `--force`, reinstala) o winget (App Installer) pelo próprio Ulpio.

@@ -65,6 +65,22 @@ pub fn winget_path() -> Option<PathBuf> {
 }
 
 /// ID e versão aceitos na linha de comando: `^[A-Za-z0-9][A-Za-z0-9._+-]*$`.
+/// Saída aparada de `winget --version` (exit 0), ou `None` se não há `winget.exe` ou ele falha.
+pub fn version() -> Option<String> {
+    let out = Command::new(winget_path()?)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!v.is_empty()).then_some(v)
+}
+
 pub fn valid_token(s: &str) -> bool {
     let mut chars = s.chars();
     chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
