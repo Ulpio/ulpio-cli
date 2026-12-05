@@ -469,7 +469,7 @@ pub async fn install(
         concurrency: Config::load(&paths.config_file())?.concurrency(),
         ignore_hash: ignore_set(args.ignore_hash.as_deref(), &planned),
         done_verb: "instalados",
-        hint_command: "install",
+        hint_command: Some("install"),
     };
     let problems = Problems { failures, skipped };
     let hook = SaveToDb {

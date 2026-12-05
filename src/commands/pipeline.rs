@@ -49,8 +49,9 @@ pub struct RunOptions {
     pub ignore_hash: HashSet<String>,
     /// `"instalados"` ou `"atualizados"`.
     pub done_verb: &'static str,
-    /// Comando sugerido na dica de hash divergente (`"install"` ou `"update"`).
-    pub hint_command: &'static str,
+    /// Comando sugerido na dica de hash divergente (`"install"`, `"restore"` ou `"update"`);
+    /// `None` não mostra a dica.
+    pub hint_command: Option<&'static str>,
 }
 
 /// Chamado assim que cada job termina com sucesso (não no fim da execução).
@@ -233,12 +234,7 @@ pub async fn execute(
                     installed_lines.push(line);
                 }
                 JobResult::Failed { id, stage, reason } => {
-                    let hint = tee
-                        .mismatches
-                        .lock()
-                        .unwrap()
-                        .contains(&id)
-                        .then(|| format!("ulpio {} {id} --ignore-hash", opts.hint_command));
+                    let hint = opts.hint_command.filter(|_| tee.mismatches.lock().unwrap().contains(&id)).map(|c| format!("ulpio {c} {id} --ignore-hash"));
                     failures.push((id, format!("[{}] {reason}", stage_name(stage)), hint));
                 }
             }

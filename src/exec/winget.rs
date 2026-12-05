@@ -64,7 +64,6 @@ pub fn winget_path() -> Option<PathBuf> {
     })
 }
 
-/// ID e versão aceitos na linha de comando: `^[A-Za-z0-9][A-Za-z0-9._+-]*$`.
 /// Saída aparada de `winget --version` (exit 0), ou `None` se não há `winget.exe` ou ele falha.
 pub fn version() -> Option<String> {
     let out = Command::new(winget_path()?)
@@ -81,6 +80,7 @@ pub fn version() -> Option<String> {
     (!v.is_empty()).then_some(v)
 }
 
+/// ID e versão aceitos na linha de comando: `^[A-Za-z0-9][A-Za-z0-9._+-]*$`.
 pub fn valid_token(s: &str) -> bool {
     let mut chars = s.chars();
     chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
@@ -158,6 +158,6 @@ pub fn run(job: &InstallJob) -> InstallOutcome {
             Some(c) => outcome(i64::from(c)),
             None => InstallOutcome::Failed { code: None, reason: "winget encerrado sem código de saída".into() },
         },
-        Err(e) => InstallOutcome::Failed { code: None, reason: format!("não foi possível executar o winget: {e}") },
+        Err(e) => InstallOutcome::Failed { code: None, reason: format!("não foi possível executar o winget: {e}; rode ulpio repair winget") },
     }
 }

@@ -215,7 +215,7 @@ pub async fn update(
         concurrency: cfg.concurrency(),
         ignore_hash: ignore_set(args.ignore_hash.as_deref(), &planned),
         done_verb: "atualizados",
-        hint_command: "update",
+        hint_command: Some("update"),
     };
     let problems = Problems { failures, skipped };
     let mass = args.pkgs.is_empty();
