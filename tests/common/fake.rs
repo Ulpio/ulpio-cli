@@ -190,6 +190,8 @@ pub struct FakeSys {
     /// Resultado das desinstalações do executor local (`None` = `Success`).
     pub local_uninstall_outcome: Arc<Mutex<Option<InstallOutcome>>>,
     pub start_calls: AtomicUsize,
+    /// Chamadas a `clear_legacy_no_remove`.
+    pub clear_calls: AtomicUsize,
     pub path_calls: Mutex<Vec<PathBuf>>,
     pub arp_calls: Mutex<Vec<PortableArp>>,
     pub running: Vec<PathBuf>,
@@ -220,6 +222,7 @@ impl FakeSys {
             local_uninstalls: Arc::new(Mutex::new(Vec::new())),
             local_uninstall_outcome: Arc::new(Mutex::new(None)),
             start_calls: AtomicUsize::new(0),
+            clear_calls: AtomicUsize::new(0),
             path_calls: Mutex::new(Vec::new()),
             arp_calls: Mutex::new(Vec::new()),
             running: Vec::new(),
@@ -241,6 +244,10 @@ impl SystemOps for FakeSys {
     fn register_portable(&self, rec: &PortableArp) -> anyhow::Result<()> {
         self.arp_calls.lock().unwrap().push(rec.clone());
         Ok(())
+    }
+    fn clear_legacy_no_remove(&self) -> usize {
+        self.clear_calls.fetch_add(1, Ordering::SeqCst);
+        0
     }
     fn is_elevated(&self) -> bool {
         self.elevated

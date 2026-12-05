@@ -36,9 +36,19 @@ pub struct Config {
     /// Onde o export da lista é mantido em dia (ex.: pasta do OneDrive).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_path: Option<PathBuf>,
+    /// Downloads simultâneos (1 a 16); ausente = padrão.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downloads: Option<usize>,
 }
 
+/// Downloads simultâneos quando `downloads` não está configurado.
+pub const DEFAULT_DOWNLOADS: usize = 6;
+
 impl Config {
+    pub fn concurrency(&self) -> usize {
+        self.downloads.unwrap_or(DEFAULT_DOWNLOADS)
+    }
+
     /// Arquivo ausente → padrão; corrompido → erro com o caminho.
     pub fn load(path: &Path) -> Result<Config> {
         match read_optional(path)? {

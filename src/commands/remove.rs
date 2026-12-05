@@ -22,7 +22,7 @@ use crate::exec::uninstall::{UninstallAction, UninstallJob, needs_installer_type
 use crate::installed::ArpEntry;
 use crate::inuse::app_in_use;
 use crate::paths::{Paths, safe_segment};
-use crate::resolve::{Chooser, resolve_all, settle};
+use crate::resolve::{Chooser, Resolution, resolve_all, settle};
 use crate::select::{Tech, host_arch, select_installer_for};
 use crate::state::{AliasDb, PackageDb};
 use crate::ui::Ui;
@@ -80,7 +80,8 @@ pub async fn remove(
 
     let mut failures: Failures = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
-    let targets = resolve_targets(&cat, &db, paths, &args.pkgs, chooser, &mut failures)?;
+    let entries = sys.installed_apps();
+    let targets = resolve_targets(&cat, &db, paths, &args.pkgs, chooser, &entries, &mut failures)?;
     let works = plan(&cat, &client, paths, src, sys, targets, &mut failures, &mut skipped).await?;
 
     let mut shown_failures = 0usize;
@@ -206,6 +207,7 @@ fn resolve_targets(
     paths: &Paths,
     pkgs: &[String],
     chooser: &dyn Chooser,
+    entries: &[ArpEntry],
     failures: &mut Failures,
 ) -> Result<Vec<Target>> {
     let managed_id = |input: &str| {
@@ -220,7 +222,9 @@ fn resolve_targets(
         let mut aliases = AliasDb::load(&paths.aliases_file())?;
         let before = aliases.clone();
         let res = resolve_all(cat, &aliases, &to_resolve)?;
+        let (res, unknown) = keep_installed_candidates(cat, db, entries, res)?;
         let (ok, unresolved) = settle(res, chooser, &mut aliases);
+        failures.extend(unknown);
         if aliases != before {
             aliases.save(&paths.aliases_file())?;
         }
@@ -237,6 +241,39 @@ fn resolve_targets(
         out.push(Target { id, managed });
     }
     Ok(out)
+}
+
+/// Só instalado ou gerenciado pode ser removido: o menu de um nome ambíguo fica limitado a
+/// esses candidatos e, sem nenhum, o nome vira falha direta (`NotFound` também).
+fn keep_installed_candidates(
+    cat: &Catalog,
+    db: &PackageDb,
+    entries: &[ArpEntry],
+    res: Vec<Resolution>,
+) -> Result<(Vec<Resolution>, Failures)> {
+    let mut kept = Vec::new();
+    let mut unknown: Failures = Vec::new();
+    for r in res {
+        let unmanaged = |input: String| (input, "não está instalado nem é gerenciado pelo Ulpio".to_string());
+        match r {
+            Resolution::NotFound { input } => unknown.push(unmanaged(input)),
+            Resolution::Ambiguous { input, candidates } => {
+                let ids: Vec<String> = candidates.iter().map(|c| c.id.clone()).collect();
+                let installed = detect_ids(cat, entries, &ids)?;
+                let candidates: Vec<_> = candidates
+                    .into_iter()
+                    .filter(|c| db.get(&c.id).is_some() || installed.contains_key(&c.id.to_lowercase()))
+                    .collect();
+                if candidates.is_empty() {
+                    unknown.push(unmanaged(input));
+                } else {
+                    kept.push(Resolution::Ambiguous { input, candidates });
+                }
+            }
+            found => kept.push(found),
+        }
+    }
+    Ok((kept, unknown))
 }
 
 /// Detecta a instalação, decide como desinstalar (buscando o manifest só quando o tipo do

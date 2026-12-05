@@ -29,7 +29,7 @@ pub struct DownloadOptions {
 
 impl Default for DownloadOptions {
     fn default() -> Self {
-        DownloadOptions { concurrency: 6, ignore_hash: HashSet::new() }
+        DownloadOptions { concurrency: crate::config::DEFAULT_DOWNLOADS, ignore_hash: HashSet::new() }
     }
 }
 
