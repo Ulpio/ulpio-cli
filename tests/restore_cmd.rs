@@ -269,3 +269,24 @@ async fn restore_installs_declared_dependencies_first() {
     let db = PackageDb::load(&e.paths.packages_file()).unwrap();
     assert!(db.get(fake::VCREDIST).is_some());
 }
+
+#[tokio::test]
+async fn restore_bootstraps_winget_for_fallback() {
+    let e = env().await;
+    fake::add_appinstaller(&e);
+    mount(&e, &fake::appinstaller()).await;
+    let pwa = Pkg { id: "Discord.Discord", version: "1.0.0", kind: Kind::Pwa, body: b"pwa".to_vec(), declared: None, expect_downloads: Some(0), deps: false, extra: "" };
+    mount(&e, &pwa).await;
+    let f = list_file(&e, &format!("format = 1
+{}", pkg_toml("Discord.Discord", false, false)));
+    let ui = MemUi::yes();
+    let mut sys = FakeSys::new(false);
+    sys.winget = false;
+    let code = restore(&e.paths, &e.src, args(Some(f)), &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("  Microsoft.AppInstaller (1.29.380) [user] (winget, para o fallback de Discord.Discord)"), "{t}");
+    // O MSIX roda no processo normal; o winget, no executor elevado.
+    assert_eq!(*sys.local_runs.lock().unwrap(), vec![fake::APP_INSTALLER.to_string()]);
+    assert_eq!(*sys.exec.calls.lock().unwrap(), vec!["Discord.Discord".to_string()]);
+}
