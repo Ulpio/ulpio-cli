@@ -3,7 +3,7 @@
 
 use ulpio::catalog::manifest::Scope;
 use ulpio::exec::InstallOutcome;
-use ulpio::exec::winget::{args, outcome, valid_token};
+use ulpio::exec::winget::{args, not_found_reason, outcome, valid_token};
 use ulpio::select::{InstallJob, JobAction, WingetMode};
 
 fn job(id: &str, version: &str, mode: WingetMode, scope: Option<Scope>) -> InstallJob {
@@ -86,4 +86,12 @@ fn reboot_initiated_counts_as_success_with_reboot() {
     // INSTALL_REBOOT_INITIATED: o instalador já pediu a reinicialização.
     assert_eq!(outcome(0x8A15_010B), InstallOutcome::SuccessRebootRequired);
     assert_eq!(outcome(0x8A15_010Bu32 as i32 as i64), InstallOutcome::SuccessRebootRequired);
+}
+
+#[test]
+fn not_found_reason_suggests_repair() {
+    assert_eq!(
+        not_found_reason("x"),
+        "instalador não suportado (x) e o winget não foi encontrado para o fallback; rode ulpio repair winget"
+    );
 }

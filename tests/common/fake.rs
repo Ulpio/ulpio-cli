@@ -16,6 +16,7 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use ulpio::catalog::CatalogSource;
+use ulpio::catalog::manifest::Scope;
 use ulpio::commands::install::SystemOps;
 use ulpio::download::DownloadEvent;
 use ulpio::elevate::{ElevationError, Executor, LocalExecutor};
@@ -342,6 +343,8 @@ pub enum Kind {
     ExeAndMsix,
     /// Só PWA, tipo que o Ulpio não instala (cai no fallback do winget).
     Pwa,
+    /// Só MSIX direto, sem escopo (como o App Installer).
+    Msix,
 }
 
 pub struct Pkg {
@@ -402,6 +405,42 @@ pub fn add_vcredist(e: &Env) {
     conn.execute("INSERT INTO productcodes2 VALUES(?1,100)", rusqlite::params![VCREDIST_CODE]).unwrap();
 }
 
+pub const APP_INSTALLER: &str = "Microsoft.AppInstaller";
+
+/// O App Installer (que provê o winget), MSIX direto.
+pub fn appinstaller() -> Pkg {
+    Pkg { id: APP_INSTALLER, version: "1.29.380", kind: Kind::Msix, body: b"msix".to_vec(), declared: None, expect_downloads: None, deps: false, extra: "" }
+}
+
+/// Acrescenta o [`APP_INSTALLER`] ao índice, com o PFN (minúsculo, como no índice do winget).
+pub fn add_appinstaller(e: &Env) {
+    let conn = rusqlite::Connection::open(e.paths.index_db()).unwrap();
+    conn.execute(
+        "INSERT INTO packages(rowid,id,name,moniker,latest_version,hash) VALUES(102,?1,'App Installer',NULL,'1.29.380',?2)",
+        rusqlite::params![APP_INSTALLER, vec![0u8; 32]],
+    )
+    .unwrap();
+    conn.execute("INSERT INTO pfns2 VALUES('microsoft.desktopappinstaller_8wekyb3d8bbwe',102)", []).unwrap();
+}
+
+/// Entrada MSIX do App Installer instalado.
+pub fn appinstaller_entry() -> ArpEntry {
+    ArpEntry {
+        key_name: "Microsoft.DesktopAppInstaller_1.29.380.0_x64__8wekyb3d8bbwe".into(),
+        display_name: "App Installer".into(),
+        display_version: Some("1.29.380.0".into()),
+        publisher: Some("Microsoft Corporation".into()),
+        install_location: None,
+        display_icon: None,
+        scope: Scope::User,
+        ulpio_id: None,
+        msi: false,
+        wow32: false,
+        msix: Some("Microsoft.DesktopAppInstaller_8wekyb3d8bbwe".into()),
+        uninstall: Default::default(),
+    }
+}
+
 pub async fn mount(e: &Env, p: &Pkg) {
     let srv = &e.srv;
     let base = srv.uri();
@@ -438,6 +477,11 @@ pub async fn mount(e: &Env, p: &Pkg) {
         ),
         Kind::ExeAndMsix => format!(
             "PackageIdentifier: {id}\nPackageVersion: {v}\nScope: machine\nInstallers:\n- Architecture: x64\n  InstallerType: nullsoft\n  InstallerUrl: {url}\n  InstallerSha256: {sha}\n- Architecture: x64\n  InstallerType: msix\n  InstallerUrl: {url}\n  InstallerSha256: {sha}\n",
+            id = p.id, v = p.version, sha = hex::encode(sha)
+        ),
+        Kind::Msix => format!(
+            "PackageIdentifier: {id}\nPackageVersion: {v}\nInstallerType: msix\n\
+             Installers:\n- Architecture: neutral\n  InstallerUrl: {url}\n  InstallerSha256: {sha}\n",
             id = p.id, v = p.version, sha = hex::encode(sha)
         ),
         Kind::Pwa => format!(

@@ -41,9 +41,14 @@ const KNOWN_CODES: &[(u32, &str)] = &[
 /// Motivo de falha de um job do fallback cujo ID ou versão o winget não aceitaria.
 pub const INVALID_ARGS: &str = "ID ou versão inválidos para o winget";
 
+/// ID do pacote do winget no catálogo (o App Installer, que provê o `winget.exe`).
+pub const WINGET_PACKAGE_ID: &str = "Microsoft.AppInstaller";
+
 /// Motivo de falha de um job do fallback quando o winget não existe.
 pub fn not_found_reason(reason: &str) -> String {
-    format!("instalador não suportado ({reason}) e o winget não foi encontrado para o fallback")
+    format!(
+        "instalador não suportado ({reason}) e o winget não foi encontrado para o fallback; rode ulpio repair winget"
+    )
 }
 
 /// `%LOCALAPPDATA%\Microsoft\WindowsApps\winget.exe` (o alias do App Installer) ou, sem ele,
