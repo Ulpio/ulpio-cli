@@ -184,7 +184,7 @@ pub async fn restore(
         concurrency: Config::load(&paths.config_file())?.concurrency(),
         ignore_hash: ignore_set(args.ignore_hash.as_deref(), &planned),
         done_verb: "instalados",
-        hint_command: "restore",
+        hint_command: Some("restore"),
     };
     let hook = SaveToDb {
         db: Mutex::new(db),

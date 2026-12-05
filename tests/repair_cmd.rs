@@ -108,3 +108,72 @@ async fn repair_without_catalog_entry_fails() {
     assert_eq!(code, 1, "{t}");
     assert!(t.contains("! Microsoft.AppInstaller não está no catálogo"), "{t}");
 }
+
+const ALIAS: &str = "! winget.exe ainda não encontrado; ative o alias em Configurações > Aplicativos > Configurações avançadas de aplicativos > Aliases de execução de aplicativo";
+
+#[tokio::test]
+async fn repair_hash_mismatch_has_no_ignore_hash_hint() {
+    let e = env().await;
+    fake::add_appinstaller(&e);
+    let mut p = fake::appinstaller();
+    p.declared = Some([0u8; 32]);
+    mount(&e, &p).await;
+    let ui = MemUi::yes();
+    let mut sys = FakeSys::new(false);
+    sys.winget = false;
+    sys.winget_version = None;
+    let code = repair(&e.paths, &e.src, args(false, false), &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 1, "{t}");
+    assert!(!t.contains("--ignore-hash"), "{t}");
+}
+
+#[tokio::test]
+async fn repair_skips_reinstall_when_app_installer_current() {
+    let e = env().await;
+    fake::add_appinstaller(&e);
+    mount(&e, &fake::appinstaller()).await;
+    let ui = MemUi::yes();
+    let mut sys = FakeSys::new(false);
+    sys.winget_version = None;
+    sys.installed = vec![fake::appinstaller_entry()];
+    let code = repair(&e.paths, &e.src, args(false, false), &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 1, "{t}");
+    assert!(sys.local_runs.lock().unwrap().is_empty());
+    assert!(t.contains(ALIAS), "{t}");
+}
+
+#[tokio::test]
+async fn repair_failure_still_points_to_alias() {
+    let e = env().await;
+    fake::add_appinstaller(&e);
+    let mut p = fake::appinstaller();
+    p.declared = Some([0u8; 32]);
+    mount(&e, &p).await;
+    let ui = MemUi::yes();
+    let mut sys = FakeSys::new(false);
+    sys.winget = false;
+    sys.winget_version = None;
+    let code = repair(&e.paths, &e.src, args(false, false), &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 1, "{t}");
+    assert!(t.contains(ALIAS), "{t}");
+}
+
+#[tokio::test]
+async fn repair_cancel_installs_nothing() {
+    let e = env().await;
+    fake::add_appinstaller(&e);
+    mount(&e, &fake::appinstaller()).await;
+    let ui = MemUi::default();
+    let mut sys = FakeSys::new(false);
+    sys.winget = false;
+    sys.winget_version = None;
+    let a = RepairArgs { target: RepairTarget::Winget, force: false, yes: false, dry_run: false };
+    let code = repair(&e.paths, &e.src, a, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 1, "{t}");
+    assert!(sys.local_runs.lock().unwrap().is_empty());
+    assert!(!t.contains("pronto") && !t.contains("ainda não encontrado"), "{t}");
+}

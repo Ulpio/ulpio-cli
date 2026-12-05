@@ -688,7 +688,7 @@ fn run_opts(yes: bool, dry_run: bool) -> RunOptions {
         concurrency: 1,
         ignore_hash: Default::default(),
         done_verb: "instalados",
-        hint_command: "install",
+        hint_command: Some("install"),
     }
 }
 
@@ -739,6 +739,10 @@ async fn missing_winget_is_installed_before_fallback() {
     assert_eq!(*sys.local_runs.lock().unwrap(), vec![fake::APP_INSTALLER.to_string()]);
     assert_eq!(*sys.local_args.lock().unwrap(), vec!["<msix>".to_string()]);
     assert_eq!(*sys.exec.actions.lock().unwrap(), vec![JobAction::Winget { mode: WingetMode::Install, scope: None }]);
+    // O job do winget espera o App Installer terminar.
+    let jobs = sys.exec.jobs.lock().unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert!(jobs[0].after.iter().any(|a| a == "Microsoft.AppInstaller"), "{:?}", jobs[0].after);
 }
 
 #[tokio::test]
