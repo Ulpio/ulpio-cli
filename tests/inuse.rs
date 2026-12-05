@@ -16,6 +16,7 @@ fn entry(location: Option<&str>, icon: Option<&str>) -> ArpEntry {
         ulpio_id: None,
         msi: false,
         wow32: false,
+        msix: None,
         uninstall: Default::default(),
     }
 }

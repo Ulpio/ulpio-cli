@@ -14,6 +14,7 @@ fn entry(key_name: &str, msi: bool, quiet: Option<&str>, command: Option<&str>) 
         ulpio_id: None,
         msi,
         wow32: false,
+        msix: None,
         uninstall: UninstallInfo { quiet: quiet.map(Into::into), command: command.map(Into::into) },
     }
 }

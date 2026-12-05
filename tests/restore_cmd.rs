@@ -43,6 +43,7 @@ fn git_entry() -> ArpEntry {
         ulpio_id: Some("Git.Git".into()),
         msi: false,
         wow32: false,
+        msix: None,
         uninstall: Default::default(),
     }
 }
