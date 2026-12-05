@@ -75,7 +75,7 @@ struct Outdated {
 }
 
 /// O update não mexe no `packages.toml`: não adota pacotes nem altera pins.
-struct NoStateChange;
+pub(crate) struct NoStateChange;
 
 impl OnInstalled for NoStateChange {
     fn installed(&self, _: &Planned, _: bool) -> Result<()> {

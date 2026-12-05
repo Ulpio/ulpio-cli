@@ -60,6 +60,8 @@ pub trait SystemOps: Send + Sync {
     fn is_elevated(&self) -> bool;
     /// `true` se o `winget.exe` existe para o fallback de instaladores não suportados.
     fn winget_available(&self) -> bool;
+    /// Versão que `winget --version` informa (`None` se o winget não existe ou não roda).
+    fn winget_version(&self) -> Option<String>;
     /// Caminhos dos executáveis dos processos em execução (os que não puderem ser abertos ficam de fora).
     fn running_executables(&self) -> Vec<PathBuf>;
     /// Entradas de Apps & Features (chaves Uninstall de HKLM e HKCU).
@@ -112,6 +114,10 @@ impl SystemOps for RealSystem {
 
     fn winget_available(&self) -> bool {
         crate::exec::winget::winget_path().is_some()
+    }
+
+    fn winget_version(&self) -> Option<String> {
+        crate::exec::winget::version()
     }
 
     fn running_executables(&self) -> Vec<PathBuf> {

@@ -8,6 +8,7 @@ pub mod install;
 pub mod pin;
 pub mod pipeline;
 pub mod remove;
+pub mod repair;
 pub mod restore;
 pub mod search;
 pub mod update;
