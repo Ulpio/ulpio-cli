@@ -112,6 +112,30 @@ fn is_msix(i: &EffectiveInstaller) -> bool {
     matches!(i.installer_type, InstallerType::Msix | InstallerType::Appx)
 }
 
+/// Switch silencioso do instalador que roda por linha de comando: o `Silent` do manifest, o
+/// padrão do tipo ou, para exe com `InstallModes: silent`, nenhum (já é silencioso). `None`:
+/// o [`build_job`] falharia com `NoSilentSwitch`.
+fn silent_switch(i: &EffectiveInstaller) -> Option<String> {
+    let t = &i.installer_type;
+    match i.silent.clone().filter(|s| !s.trim().is_empty()) {
+        Some(s) => Some(s),
+        None => match default_silent(t) {
+            Some(d) => Some(d.to_string()),
+            // Semântica do winget: InstallModes com `silent` => o instalador já é silencioso.
+            None if *t == InstallerType::Exe && i.install_modes.iter().any(|m| m.eq_ignore_ascii_case("silent")) => {
+                Some(String::new())
+            }
+            None => None,
+        },
+    }
+}
+
+/// Instalador suportado que mesmo assim não monta job (exe sem switch silencioso).
+fn lacks_silent(i: &EffectiveInstaller) -> bool {
+    let runs = !is_msix(i) && !matches!(i.installer_type, InstallerType::Zip | InstallerType::Portable);
+    is_supported(i) && runs && silent_switch(i).is_none()
+}
+
 fn scope_rank(s: Option<Scope>) -> u8 {
     match s {
         Some(Scope::User) => 0,
@@ -186,8 +210,9 @@ pub fn select_installer_for(
         .filter(in_scope)
         .filter(in_tech)
         .filter_map(|i| order.iter().position(|a| *a == i.arch).map(|r| (i, r)))
-        // MSIX por último: só entra quando o manifest não tem outro instalador suportado.
-        .min_by_key(|(i, r)| (!is_supported(i), is_msix(i), *r, rank(i.scope)));
+        // Exe sem switch silencioso não monta job: perde para qualquer outro suportado. MSIX
+        // vem depois dos demais: só entra quando o manifest não tem outro instalador utilizável.
+        .min_by_key(|(i, r)| (!is_supported(i), lacks_silent(i), is_msix(i), *r, rank(i.scope)));
     match best {
         Some((i, _)) if is_supported(i) => Ok(i.clone()),
         Some((i, _)) => Err(SelectError::Unsupported(type_name(&i.installer_type))),
@@ -217,10 +242,23 @@ fn default_silent(t: &InstallerType) -> Option<&'static str> {
     }
 }
 
-fn file_stem_of_url(url: &str) -> String {
+fn file_name_of_url(url: &str) -> &str {
     let path = url.split(['?', '#']).next().unwrap_or(url);
-    let name = path.rsplit('/').next().unwrap_or(path);
-    strip_ext(name)
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+fn file_stem_of_url(url: &str) -> String {
+    strip_ext(file_name_of_url(url))
+}
+
+/// Extensão do arquivo MSIX/AppX: a da URL quando é `msix`, `msixbundle`, `appx` ou
+/// `appxbundle` (o `PackageManager` distingue o bundle pela extensão); senão `msix`.
+fn msix_ext(url: &str) -> String {
+    let ext = file_name_of_url(url).rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some(e @ ("msix" | "msixbundle" | "appx" | "appxbundle")) => e.to_string(),
+        _ => "msix".to_string(),
+    }
 }
 
 fn strip_ext(name: &str) -> String {
@@ -263,13 +301,13 @@ pub fn build_job_for_scope(
     let via_msiexec = matches!(t, InstallerType::Msi | InstallerType::Wix);
     let is_msix = is_msix(inst);
     let file_ext = if via_msiexec {
-        "msi"
+        "msi".to_string()
     } else if is_msix {
-        "msix"
+        msix_ext(&inst.url)
     } else if is_zip {
-        "zip"
+        "zip".to_string()
     } else {
-        "exe"
+        "exe".to_string()
     };
 
     let action = if is_msix {
@@ -288,19 +326,7 @@ pub fn build_job_for_scope(
         let alias = inst.commands.first().cloned().unwrap_or_else(|| file_stem_of_url(&inst.url));
         JobAction::Portable { from_zip: false, files: vec![PortableFile { rel_path: None, alias }] }
     } else {
-        let silent = match inst.silent.clone().filter(|s| !s.trim().is_empty()) {
-            Some(s) => s,
-            None => match default_silent(t) {
-                Some(d) => d.to_string(),
-                // Semântica do winget: InstallModes com `silent` => o instalador já é silencioso.
-                None if *t == InstallerType::Exe
-                    && inst.install_modes.iter().any(|m| m.eq_ignore_ascii_case("silent")) =>
-                {
-                    String::new()
-                }
-                None => return Err(SelectError::NoSilentSwitch),
-            },
-        };
+        let Some(silent) = silent_switch(inst) else { return Err(SelectError::NoSilentSwitch) };
         let scope_flags: &[&str] = match (t, scope) {
             (InstallerType::Inno, Some(Scope::User)) => &["/CURRENTUSER"],
             (InstallerType::Inno, Some(Scope::Machine)) => &["/ALLUSERS"],
@@ -344,7 +370,7 @@ pub fn build_job_for_scope(
         version: m.package_version.clone(),
         url: inst.url.clone(),
         sha256: inst.sha256,
-        file_ext: file_ext.to_string(),
+        file_ext,
         action,
         elevated,
         msi_lane,

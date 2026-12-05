@@ -1,5 +1,5 @@
 use ulpio::catalog::manifest::Scope;
-use ulpio::msix::{MsixPackage, read_packages, to_entries};
+use ulpio::msix::{MsixPackage, framework_entries, read_packages, to_entries};
 
 fn pkg(name: &str) -> MsixPackage {
     MsixPackage {
@@ -26,6 +26,20 @@ fn to_entries_drops_frameworks_resources_and_system() {
     let e = to_entries(pkgs);
     assert_eq!(e.len(), 1);
     assert_eq!(e[0].display_name, "A");
+}
+
+#[test]
+fn framework_entries_keep_only_frameworks() {
+    let pkgs = vec![
+        pkg("A"),
+        MsixPackage { is_framework: true, ..pkg("Microsoft.UI.Xaml.2.8") },
+        MsixPackage { is_framework: true, system: true, ..pkg("Microsoft.VCLibs.140.00") },
+        MsixPackage { is_framework: true, is_resource: true, ..pkg("C") },
+    ];
+    let e = framework_entries(pkgs);
+    let pfns: Vec<_> = e.iter().map(|e| e.msix.as_deref().unwrap()).collect();
+    assert_eq!(pfns, ["Microsoft.UI.Xaml.2.8_8wekyb3d8bbwe", "Microsoft.VCLibs.140.00_8wekyb3d8bbwe"]);
+    assert_eq!(e[0].display_version.as_deref(), Some("1.2.3.0"));
 }
 
 #[test]

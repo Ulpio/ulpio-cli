@@ -267,6 +267,8 @@ async fn dry_run_changes_nothing() {
     assert!(sys.local_uninstalls.lock().unwrap().is_empty());
     assert!(sys.unregistered.lock().unwrap().is_empty());
     assert_eq!(std::fs::read_to_string(e.paths.packages_file()).unwrap(), before);
+    // O inventário (registro + MSIX) é lido uma vez só no planejamento.
+    assert_eq!(sys.apps_calls.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

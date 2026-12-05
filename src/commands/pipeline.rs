@@ -22,6 +22,15 @@ pub struct Planned {
     pub name: String,
     pub job: InstallJob,
     pub line: String,
+    /// Entrou no plano como dependência de outro pacote (não foi citado no comando).
+    pub is_dep: bool,
+}
+
+/// Resultado de [`execute`]: código de saída e se o usuário recusou o "Continuar?".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunOutcome {
+    pub code: i32,
+    pub cancelled: bool,
 }
 
 /// Problemas anteriores à instalação: `(nome, motivo, dica)` e `"<id>: <motivo>"`.
@@ -133,7 +142,7 @@ pub async fn execute(
     sys: &dyn SystemOps,
     hook: &dyn OnInstalled,
     started: Instant,
-) -> Result<i32> {
+) -> Result<RunOutcome> {
     let Problems { mut failures, skipped } = problems;
     let already_elevated = sys.is_elevated();
     // O winget confere o hash por conta própria: `--ignore-hash` citando o pacote não vale.
@@ -157,11 +166,11 @@ pub async fn execute(
         (shown_failures, skipped_shown) = (failures.len(), true);
         ui.line(&format!(":: {} pacotes, {admin} exigem admin{uac}", planned.len()));
         if opts.dry_run {
-            return Ok(i32::from(!failures.is_empty()));
+            return Ok(RunOutcome { code: i32::from(!failures.is_empty()), cancelled: false });
         }
         if !opts.yes && !ui.confirm("Continuar? [S/n]") {
             ui.line("Cancelado.");
-            return Ok(1);
+            return Ok(RunOutcome { code: 1, cancelled: true });
         }
     }
 
@@ -261,7 +270,7 @@ pub async fn execute(
         skipped.len(),
         started.elapsed().as_secs_f32()
     ));
-    Ok(i32::from(!failures.is_empty()))
+    Ok(RunOutcome { code: i32::from(!failures.is_empty()), cancelled: false })
 }
 
 fn report_problems(ui: &dyn Ui, failures: &[(String, String, Option<String>)], skipped: &[String]) {

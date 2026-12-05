@@ -53,9 +53,9 @@ pub trait SystemOps: Send + Sync {
     fn register_portable(&self, rec: &PortableArp) -> Result<()>;
     /// Apaga a entrada `Ulpio_<id>` de Apps & Features (HKCU); ausente não é erro.
     fn unregister_portable(&self, id: &str) -> Result<()>;
-    /// `true` se o processo já roda elevado (aí nenhum helper/UAC é necessário).
     /// Apaga o `NoRemove` das entradas `Ulpio_*` do P2 em Apps & Features (HKCU).
     fn clear_legacy_no_remove(&self) -> usize;
+    /// `true` se o processo já roda elevado (aí nenhum helper/UAC é necessário).
     fn is_elevated(&self) -> bool;
     /// `true` se o `winget.exe` existe para o fallback de instaladores não suportados.
     fn winget_available(&self) -> bool;
@@ -63,6 +63,8 @@ pub trait SystemOps: Send + Sync {
     fn running_executables(&self) -> Vec<PathBuf>;
     /// Entradas de Apps & Features (chaves Uninstall de HKLM e HKCU).
     fn installed_apps(&self) -> Vec<ArpEntry>;
+    /// Frameworks MSIX instalados (fora de `installed_apps`): só para conferir dependências.
+    fn msix_frameworks(&self) -> Vec<ArpEntry>;
     /// Executor que instala no próprio processo.
     fn local_executor(&self, paths: &Paths) -> Arc<dyn Executor>;
     async fn start_elevated(&self, root: &Path) -> Result<Arc<dyn Executor>, ElevationError>;
@@ -121,6 +123,10 @@ impl SystemOps for RealSystem {
         apps
     }
 
+    fn msix_frameworks(&self) -> Vec<ArpEntry> {
+        crate::msix::framework_entries(crate::msix::read_frameworks())
+    }
+
     fn local_executor(&self, paths: &Paths) -> Arc<dyn Executor> {
         Arc::new(LocalExecutor::new(paths.clone()))
     }
@@ -139,8 +145,9 @@ pub fn http_client() -> Result<reqwest::Client> {
 }
 
 /// Job de instalação do pacote e as `PackageDependencies` do instalador escolhido. Instalador
-/// que o Ulpio não sabe rodar cai no fallback pelo winget (escopo do manifest); sem `winget`, é
-/// erro. O job do winget não traz dependências: o próprio winget as instala.
+/// que o Ulpio não sabe rodar cai no fallback pelo winget (escopo do manifest); sem `winget`, ou
+/// com ID ou versão que o winget não aceitaria, é erro. O job do winget não traz dependências:
+/// o próprio winget as instala.
 pub(crate) async fn plan_one(
     client: &reqwest::Client,
     paths: &Paths,
@@ -155,7 +162,10 @@ pub(crate) async fn plan_one(
     match chosen {
         Ok(planned) => Ok(planned),
         Err(e) => match fallback_job(&manifest, &e, WingetMode::Install, manifest.scope) {
-            Some(job) if winget => Ok((job, Vec::new())),
+            Some(job) if winget => match crate::exec::winget::args(&job) {
+                Some(_) => Ok((job, Vec::new())),
+                None => Err(anyhow!(crate::exec::winget::INVALID_ARGS)),
+            },
             Some(_) => Err(anyhow!(crate::exec::winget::not_found_reason(&e.to_string()))),
             None => Err(e.into()),
         },
@@ -166,8 +176,6 @@ pub(crate) async fn plan_one(
 struct Node {
     planned: Planned,
     deps: Vec<PackageDependency>,
-    /// Entrou no plano como dependência (não foi pedido).
-    is_dep: bool,
     /// Motivo da falha no planejamento (dependência ausente ou que falhou).
     failed: Option<String>,
 }
@@ -184,9 +192,11 @@ fn dependency_satisfied(installed: &HashMap<String, crate::detect::Detected>, d:
 
 /// Planeja os pacotes pedidos (`(nome digitado, pacote)`) e, até [`MAX_DEP_DEPTH`], as
 /// dependências deles. Uma dependência já planejada só entra no `after` do dependente; uma já
-/// instalada é ignorada; as demais são planejadas antes do dependente. O pacote cuja
-/// dependência não está no catálogo (ou falhou ao planejar) vai para `failures`. `root_line`
-/// formata a linha do plano dos pacotes pedidos. Devolve o plano com as dependências primeiro.
+/// instalada (inclusive como framework MSIX) é ignorada; as demais são planejadas antes do
+/// dependente. O pacote cuja dependência não está no catálogo (ou falhou ao planejar) vai para
+/// `failures`. `entries` é o inventário já lido pelo comando (`None`: lido aqui, se preciso).
+/// `root_line` formata a linha do plano dos pacotes pedidos. Devolve o plano com as
+/// dependências primeiro.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn plan_with_dependencies(
     client: &reqwest::Client,
@@ -194,6 +204,8 @@ pub(crate) async fn plan_with_dependencies(
     src: &CatalogSource,
     index: &Path,
     sys: &dyn SystemOps,
+    ui: &dyn Ui,
+    entries: Option<&[ArpEntry]>,
     roots: Vec<(String, CatalogPackage)>,
     root_line: impl Fn(&str, &InstallJob) -> String,
     failures: &mut Vec<(String, String, Option<String>)>,
@@ -202,7 +214,8 @@ pub(crate) async fn plan_with_dependencies(
     let mut nodes: Vec<Node> = Vec::new();
     // IDs (minúsculos) que falharam ao planejar.
     let mut failed: HashSet<String> = HashSet::new();
-    let mut installed_apps: Option<Vec<ArpEntry>> = None;
+    let mut own_apps: Option<Vec<ArpEntry>> = None;
+    let mut frameworks: Option<Vec<ArpEntry>> = None;
     // (nome digitado, pacote, dependente)
     let mut level: Vec<(String, CatalogPackage, Option<String>)> =
         roots.into_iter().map(|(input, pkg)| (input, pkg, None)).collect();
@@ -229,8 +242,8 @@ pub(crate) async fn plan_with_dependencies(
                             if job.elevated { "admin" } else { "user" }
                         ),
                     };
-                    let planned = Planned { input, name: pkg.name.clone(), job, line };
-                    nodes.push(Node { planned, is_dep: parent.is_some(), deps, failed: None });
+                    let planned = Planned { input, name: pkg.name.clone(), job, line, is_dep: parent.is_some() };
+                    nodes.push(Node { planned, deps, failed: None });
                 }
                 Err(e) => {
                     failed.insert(pkg.id.to_lowercase());
@@ -240,6 +253,16 @@ pub(crate) async fn plan_with_dependencies(
         }
         level = Vec::new();
         if depth == MAX_DEP_DEPTH {
+            // A expansão para aqui: avisa de quem ficou com dependências fora do plano.
+            for n in &nodes[start..] {
+                let planned = |id: &str| nodes.iter().any(|o| o.planned.job.package_id.eq_ignore_ascii_case(id));
+                if n.deps.iter().any(|d| !planned(&d.id)) {
+                    ui.line(&format!(
+                        "aviso: dependências de {} além de {MAX_DEP_DEPTH} níveis não foram verificadas",
+                        n.planned.job.package_id
+                    ));
+                }
+            }
             break;
         }
 
@@ -248,8 +271,16 @@ pub(crate) async fn plan_with_dependencies(
             continue;
         }
         let cat = Catalog::open(index)?;
-        let apps = installed_apps.get_or_insert_with(|| sys.installed_apps());
-        let installed = detect_ids(&cat, apps, &wanted)?;
+        let apps: &[ArpEntry] = match entries {
+            Some(e) => e,
+            None => own_apps.get_or_insert_with(|| sys.installed_apps()),
+        };
+        let mut installed = detect_ids(&cat, apps, &wanted)?;
+        // Frameworks MSIX (`Microsoft.UI.Xaml.*`, `Microsoft.VCLibs.*`) só contam aqui, pelo PFN.
+        let fw = frameworks.get_or_insert_with(|| sys.msix_frameworks());
+        for (k, d) in detect_ids(&cat, fw, &wanted)? {
+            installed.entry(k).or_insert(d);
+        }
         for i in start..nodes.len() {
             let parent = nodes[i].planned.job.package_id.clone();
             for d in std::mem::take(&mut nodes[i].deps) {
@@ -309,7 +340,7 @@ pub(crate) async fn plan_with_dependencies(
     }
     // Dependência de quem falhou no planejamento não fica órfã no plano.
     while let Some(pos) = ok.iter().position(|n| {
-        n.is_dep
+        n.planned.is_dep
             && !ok.iter().any(|o| o.planned.job.after.iter().any(|a| a.eq_ignore_ascii_case(&n.planned.job.package_id)))
     }) {
         ok.remove(pos);
@@ -390,7 +421,7 @@ pub async fn install(
         )
     };
     let planned =
-        plan_with_dependencies(&client, paths, src, &index, sys, to_plan, root_line, &mut failures).await?;
+        plan_with_dependencies(&client, paths, src, &index, sys, ui, None, to_plan, root_line, &mut failures).await?;
 
     let opts = RunOptions {
         yes: args.yes,
@@ -411,7 +442,7 @@ pub async fn install(
     if hook.changed.load(Ordering::SeqCst) {
         crate::sync::write_sync(paths, ui);
     }
-    result
+    result.map(|r| r.code)
 }
 
 /// Registra cada pacote instalado em `packages.toml` assim que ele termina.
@@ -421,37 +452,53 @@ pub(crate) struct SaveToDb {
     /// Marcado a cada pacote registrado: o comando reescreve a lista sincronizada no fim.
     pub changed: AtomicBool,
     /// ID minúsculo → `(pinned, auto_pinned)`: valores do arquivo do `restore`, que
-    /// substituem os do `job.auto_pin`. Vazio no `install`.
+    /// substituem os do `job.auto_pin` e os já gravados. Vazio no `install`.
     pub pins: HashMap<String, (bool, bool)>,
 }
 
 impl OnInstalled for SaveToDb {
+    /// Pacote já gerenciado (uma dependência replanejada) mantém o registro: alias e pins
+    /// continuam, salvo os pins da lista do `restore`.
     fn installed(&self, p: &Planned, _reboot: bool) -> Result<()> {
         let id = &p.job.package_id;
         let mut db = self.db.lock().unwrap();
-        let (pinned, auto_pinned) = self.pins.get(&id.to_lowercase()).copied().unwrap_or((p.job.auto_pin, p.job.auto_pin));
-        db.upsert(ManagedPackage {
-            id: id.clone(),
-            source: "winget".into(),
-            alias: (!p.input.eq_ignore_ascii_case(id)).then(|| p.input.clone()),
-            pinned,
-            auto_pinned,
-        });
+        let pins = self.pins.get(&id.to_lowercase()).copied();
+        let rec = match db.get(id) {
+            Some(m) => {
+                let mut m = m.clone();
+                if let Some((pinned, auto_pinned)) = pins {
+                    (m.pinned, m.auto_pinned) = (pinned, auto_pinned);
+                }
+                m
+            }
+            None => {
+                let (pinned, auto_pinned) = pins.unwrap_or((p.job.auto_pin, p.job.auto_pin));
+                ManagedPackage {
+                    id: id.clone(),
+                    source: "winget".into(),
+                    alias: (!p.input.eq_ignore_ascii_case(id)).then(|| p.input.clone()),
+                    pinned,
+                    auto_pinned,
+                }
+            }
+        };
+        db.upsert(rec);
         self.changed.store(true, Ordering::SeqCst);
         db.save(&self.file).with_context(|| format!("não foi possível gravar {}", self.file.display()))
     }
 }
 
 /// IDs (minúsculos) cujo hash divergente é tolerado neste comando; nunca é persistido.
-/// `Some([])` (flag sem valores) vale para todos os pacotes do plano, menos os do winget, que
-/// confere o hash por conta própria. Um pacote do winget citado pelo nome fica no conjunto: o
-/// pipeline avisa que a flag não vale para ele.
+/// `Some([])` (flag sem valores) vale para os pacotes citados no comando, não para as
+/// dependências que entraram sozinhas, nem para os do winget, que confere o hash por conta
+/// própria. Um pacote do winget citado pelo nome fica no conjunto: o pipeline avisa que a flag
+/// não vale para ele.
 pub(crate) fn ignore_set(ignore_hash: Option<&[String]>, planned: &[Planned]) -> HashSet<String> {
     match ignore_hash {
         None => HashSet::new(),
         Some([]) => planned
             .iter()
-            .filter(|p| !matches!(p.job.action, JobAction::Winget { .. }))
+            .filter(|p| !p.is_dep && !matches!(p.job.action, JobAction::Winget { .. }))
             .map(|p| p.job.package_id.to_lowercase())
             .collect(),
         Some(v) => {

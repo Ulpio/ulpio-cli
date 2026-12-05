@@ -80,3 +80,10 @@ fn outcome_maps_codes() {
         other => panic!("inesperado: {other:?}"),
     }
 }
+
+#[test]
+fn reboot_initiated_counts_as_success_with_reboot() {
+    // INSTALL_REBOOT_INITIATED: o instalador já pediu a reinicialização.
+    assert_eq!(outcome(0x8A15_010B), InstallOutcome::SuccessRebootRequired);
+    assert_eq!(outcome(0x8A15_010Bu32 as i32 as i64), InstallOutcome::SuccessRebootRequired);
+}

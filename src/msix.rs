@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use windows::ApplicationModel::{Package, PackageSignatureKind};
 use windows::Foundation::Uri;
-use windows::Management::Deployment::{DeploymentOptions, DeploymentResult, PackageManager};
+use windows::Management::Deployment::{DeploymentOptions, DeploymentResult, PackageManager, PackageTypes};
 use windows::core::HSTRING;
 
 use crate::catalog::manifest::Scope;
@@ -26,25 +26,32 @@ pub struct MsixPackage {
     pub system: bool,
 }
 
+fn entry(p: MsixPackage) -> ArpEntry {
+    ArpEntry {
+        key_name: p.full_name,
+        display_name: p.display_name,
+        display_version: Some(p.version),
+        publisher: Some(p.publisher).filter(|s| !s.is_empty()),
+        install_location: p.install_location,
+        display_icon: None,
+        scope: Scope::User,
+        ulpio_id: None,
+        msi: false,
+        wow32: false,
+        msix: Some(p.family_name),
+        uninstall: Default::default(),
+    }
+}
+
 /// Entradas de inventário dos pacotes: sem frameworks, pacotes de recursos e componentes do sistema.
 pub fn to_entries(pkgs: Vec<MsixPackage>) -> Vec<ArpEntry> {
-    pkgs.into_iter()
-        .filter(|p| !p.is_framework && !p.is_resource && !p.system)
-        .map(|p| ArpEntry {
-            key_name: p.full_name,
-            display_name: p.display_name,
-            display_version: Some(p.version),
-            publisher: Some(p.publisher).filter(|s| !s.is_empty()),
-            install_location: p.install_location,
-            display_icon: None,
-            scope: Scope::User,
-            ulpio_id: None,
-            msi: false,
-            wow32: false,
-            msix: Some(p.family_name),
-            uninstall: Default::default(),
-        })
-        .collect()
+    pkgs.into_iter().filter(|p| !p.is_framework && !p.is_resource && !p.system).map(entry).collect()
+}
+
+/// Entradas só dos frameworks (`Microsoft.UI.Xaml.*`, `Microsoft.VCLibs.*`...), para conferir
+/// dependências; ficam fora do inventário de `list`, `update` e `remove`.
+pub fn framework_entries(pkgs: Vec<MsixPackage>) -> Vec<ArpEntry> {
+    pkgs.into_iter().filter(|p| p.is_framework && !p.is_resource).map(entry).collect()
 }
 
 fn read_package(p: &Package) -> windows::core::Result<MsixPackage> {
@@ -71,6 +78,18 @@ pub fn read_packages() -> Vec<MsixPackage> {
         return Vec::new();
     };
     let Ok(found) = pm.FindPackagesByUserSecurityId(&HSTRING::new()) else {
+        return Vec::new();
+    };
+    found.into_iter().filter_map(|p| read_package(&p).ok()).collect()
+}
+
+/// Só os frameworks MSIX instalados para o usuário atual (consulta filtrada pelo
+/// `PackageManager`, sem reler o inventário todo). Qualquer erro devolve lista vazia.
+pub fn read_frameworks() -> Vec<MsixPackage> {
+    let Ok(pm) = PackageManager::new() else {
+        return Vec::new();
+    };
+    let Ok(found) = pm.FindPackagesByUserSecurityIdWithPackageTypes(&HSTRING::new(), PackageTypes::Framework) else {
         return Vec::new();
     };
     found.into_iter().filter_map(|p| read_package(&p).ok()).collect()

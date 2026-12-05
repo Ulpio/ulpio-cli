@@ -107,6 +107,22 @@ async fn up_to_date_says_nothing_to_update_without_prompt() {
 }
 
 #[tokio::test]
+async fn dry_run_does_not_clear_legacy_no_remove() {
+    let e = env().await;
+    mount(&e, &no_download(sqlite(portable_zip()))).await;
+    manage(&e, &[("SQLite.SQLite", false)]);
+    let ui = MemUi::yes();
+    let sys = sys_with(vec![sqlite_entry(Some("3.40.0"))]);
+    let mut a = args(&[]);
+    a.dry_run = true;
+    set_scope(&e, UpdateScope::Ulpio);
+    let code = update(&e.paths, &e.src, a, &NeverChooser, &ui, &sys).await.unwrap();
+    assert_eq!(code, 0, "{}", ui.text());
+    assert!(ui.text().contains("SQLite.SQLite  3.40.0 → 3.45.0"), "{}", ui.text());
+    assert_eq!(sys.clear_calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn pinned_is_skipped_even_when_named() {
     let e = env().await;
     let discord = Pkg { id: "Discord.Discord", version: "1.0.9", kind: Kind::Elevated, body: b"d".to_vec(), declared: None, expect_downloads: Some(0), deps: false, extra: "" };
