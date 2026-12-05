@@ -136,6 +136,32 @@ fn finish(r: windows::core::Result<DeploymentResult>) -> Result<(), String> {
     }
 }
 
+/// Extrai só a entrada `rel` de `zip` para `dest_dir\<nome do arquivo>` e devolve o caminho.
+/// `rel` casa com `\` trocado por `/` e sem diferenciar maiúsculas; o caminho nunca sai de `dest_dir`.
+pub fn extract_nested(zip: &Path, rel: &str, dest_dir: &Path) -> Result<PathBuf, String> {
+    let norm = |s: &str| s.replace('\\', "/").to_ascii_lowercase();
+    let invalid = || format!("caminho inválido no zip: {rel}");
+    let want = norm(rel);
+    if want.split('/').any(|c| c == "..") {
+        return Err(invalid());
+    }
+    let file = std::fs::File::open(zip).map_err(|e| format!("abrindo {}: {e}", zip.display()))?;
+    let mut archive = ::zip::ZipArchive::new(file).map_err(|e| format!("zip inválido: {e}"))?;
+    let idx = (0..archive.len())
+        .find(|&i| archive.by_index_raw(i).is_ok_and(|e| !e.is_dir() && e.name().is_ok_and(|n| norm(&n) == want)))
+        .ok_or_else(|| format!("arquivo {rel} não encontrado no zip"))?;
+    let mut entry = archive.by_index(idx).map_err(|e| format!("lendo {rel} do zip: {e}"))?;
+    let name = entry
+        .enclosed_name()
+        .and_then(|p| p.file_name().map(|n| n.to_owned()))
+        .ok_or_else(invalid)?;
+    std::fs::create_dir_all(dest_dir).map_err(|e| format!("criando {}: {e}", dest_dir.display()))?;
+    let out = dest_dir.join(name);
+    let mut f = std::fs::File::create(&out).map_err(|e| format!("criando {}: {e}", out.display()))?;
+    std::io::copy(&mut entry, &mut f).map_err(|e| format!("extraindo {rel}: {e}"))?;
+    Ok(out)
+}
+
 /// Instala (ou atualiza) o pacote em `file` para o usuário atual, fechando o app se estiver aberto.
 /// Bloqueante.
 pub fn add_package(file: &Path) -> Result<(), String> {
