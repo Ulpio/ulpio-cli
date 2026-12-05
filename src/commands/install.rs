@@ -12,8 +12,9 @@ use futures_util::StreamExt;
 
 use crate::catalog::CatalogSource;
 use crate::catalog::index::{Catalog, CatalogPackage, DEFAULT_INDEX_MAX_AGE, ensure_index};
-use crate::catalog::manifest::{fetch_manifest, fetch_version_entry};
+use crate::catalog::manifest::{PackageDependency, fetch_manifest, fetch_version_entry};
 use crate::commands::pipeline::{self, OnInstalled, Planned, Problems, RunOptions, via_winget};
+use crate::detect::detect_ids;
 use crate::elevate::{ElevationError, Executor, LocalExecutor};
 use crate::exec::arp::{PortableArp, UNINSTALL_KEY, delete_portable_entry, write_portable_entry};
 use crate::installed::ArpEntry;
@@ -24,6 +25,8 @@ use crate::state::{AliasDb, ManagedPackage, PackageDb};
 use crate::ui::Ui;
 
 pub(crate) const MANIFEST_FETCH_LIMIT: usize = 8;
+/// Profundidade máxima da expansão de `PackageDependencies` (o pacote pedido é a 0).
+pub(crate) const MAX_DEP_DEPTH: usize = 4;
 
 #[derive(Debug, Clone, clap::Args)]
 pub struct InstallArgs {
@@ -123,26 +126,206 @@ pub fn http_client() -> Result<reqwest::Client> {
         .build()?)
 }
 
-/// Job de instalação do pacote e se o manifest declara dependências. Instalador que o Ulpio
-/// não sabe rodar cai no fallback pelo winget (escopo do manifest); sem `winget`, é erro.
+/// Job de instalação do pacote e as `PackageDependencies` do instalador escolhido. Instalador
+/// que o Ulpio não sabe rodar cai no fallback pelo winget (escopo do manifest); sem `winget`, é
+/// erro. O job do winget não traz dependências: o próprio winget as instala.
 pub(crate) async fn plan_one(
     client: &reqwest::Client,
     paths: &Paths,
     src: &CatalogSource,
     pkg: &CatalogPackage,
     winget: bool,
-) -> Result<(InstallJob, bool)> {
+) -> Result<(InstallJob, Vec<PackageDependency>)> {
     let entry = fetch_version_entry(client, paths, src, pkg).await?;
     let manifest = fetch_manifest(client, paths, src, &entry).await?;
-    let job = match select_installer(&manifest, host_arch(), None).and_then(|inst| build_job(&manifest, &inst)) {
-        Ok(job) => job,
+    let chosen = select_installer(&manifest, host_arch(), None)
+        .and_then(|inst| Ok((build_job(&manifest, &inst)?, inst.package_dependencies)));
+    match chosen {
+        Ok(planned) => Ok(planned),
         Err(e) => match fallback_job(&manifest, &e, WingetMode::Install, manifest.scope) {
-            Some(job) if winget => job,
-            Some(_) => return Err(anyhow!(crate::exec::winget::not_found_reason(&e.to_string()))),
-            None => return Err(e.into()),
+            Some(job) if winget => Ok((job, Vec::new())),
+            Some(_) => Err(anyhow!(crate::exec::winget::not_found_reason(&e.to_string()))),
+            None => Err(e.into()),
         },
-    };
-    Ok((job, manifest.declares_package_dependencies()))
+    }
+}
+
+/// Um pacote do plano com as dependências ainda por expandir.
+struct Node {
+    planned: Planned,
+    deps: Vec<PackageDependency>,
+    /// Entrou no plano como dependência (não foi pedido).
+    is_dep: bool,
+    /// Motivo da falha no planejamento (dependência ausente ou que falhou).
+    failed: Option<String>,
+}
+
+/// `true` se a dependência já está instalada (na versão mínima, quando há uma).
+fn dependency_satisfied(installed: &HashMap<String, crate::detect::Detected>, d: &PackageDependency) -> bool {
+    let Some(found) = installed.get(&d.id.to_lowercase()) else { return false };
+    match (&d.minimum_version, &found.version) {
+        (None, _) => true,
+        (Some(min), Some(v)) => crate::version::compare(v, min).is_ge(),
+        (Some(_), None) => false,
+    }
+}
+
+/// Planeja os pacotes pedidos (`(nome digitado, pacote)`) e, até [`MAX_DEP_DEPTH`], as
+/// dependências deles. Uma dependência já planejada só entra no `after` do dependente; uma já
+/// instalada é ignorada; as demais são planejadas antes do dependente. O pacote cuja
+/// dependência não está no catálogo (ou falhou ao planejar) vai para `failures`. `root_line`
+/// formata a linha do plano dos pacotes pedidos. Devolve o plano com as dependências primeiro.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn plan_with_dependencies(
+    client: &reqwest::Client,
+    paths: &Paths,
+    src: &CatalogSource,
+    index: &Path,
+    sys: &dyn SystemOps,
+    roots: Vec<(String, CatalogPackage)>,
+    root_line: impl Fn(&str, &InstallJob) -> String,
+    failures: &mut Vec<(String, String, Option<String>)>,
+) -> Result<Vec<Planned>> {
+    let winget = sys.winget_available();
+    let mut nodes: Vec<Node> = Vec::new();
+    // IDs (minúsculos) que falharam ao planejar.
+    let mut failed: HashSet<String> = HashSet::new();
+    let mut installed_apps: Option<Vec<ArpEntry>> = None;
+    // (nome digitado, pacote, dependente)
+    let mut level: Vec<(String, CatalogPackage, Option<String>)> =
+        roots.into_iter().map(|(input, pkg)| (input, pkg, None)).collect();
+    for depth in 0..=MAX_DEP_DEPTH {
+        if level.is_empty() {
+            break;
+        }
+        let results = futures_util::stream::iter(level.iter())
+            .map(|(_, pkg, _)| plan_one(client, paths, src, pkg, winget))
+            .buffered(MANIFEST_FETCH_LIMIT)
+            .collect::<Vec<_>>()
+            .await;
+        let start = nodes.len();
+        for ((input, pkg, parent), r) in level.into_iter().zip(results) {
+            match r {
+                Ok((job, deps)) => {
+                    let line = match &parent {
+                        None => root_line(&input, &job),
+                        Some(p) => format!(
+                            "  {} ({}){} [{}] (dependência de {p})",
+                            job.package_id,
+                            job.version,
+                            via_winget(&job),
+                            if job.elevated { "admin" } else { "user" }
+                        ),
+                    };
+                    let planned = Planned { input, name: pkg.name.clone(), job, line };
+                    nodes.push(Node { planned, is_dep: parent.is_some(), deps, failed: None });
+                }
+                Err(e) => {
+                    failed.insert(pkg.id.to_lowercase());
+                    failures.push((pkg.id, format!("{e:#}"), None));
+                }
+            }
+        }
+        level = Vec::new();
+        if depth == MAX_DEP_DEPTH {
+            break;
+        }
+
+        let wanted: Vec<String> = nodes[start..].iter().flat_map(|n| n.deps.iter().map(|d| d.id.clone())).collect();
+        if wanted.is_empty() {
+            continue;
+        }
+        let cat = Catalog::open(index)?;
+        let apps = installed_apps.get_or_insert_with(|| sys.installed_apps());
+        let installed = detect_ids(&cat, apps, &wanted)?;
+        for i in start..nodes.len() {
+            let parent = nodes[i].planned.job.package_id.clone();
+            for d in std::mem::take(&mut nodes[i].deps) {
+                let key = d.id.to_lowercase();
+                let known = nodes
+                    .iter()
+                    .map(|n| &n.planned.job.package_id)
+                    .chain(level.iter().map(|(_, p, _)| &p.id))
+                    .find(|id| id.to_lowercase() == key)
+                    .cloned();
+                if let Some(id) = known {
+                    nodes[i].planned.job.after.push(id);
+                } else if failed.contains(&key) {
+                    nodes[i].failed.get_or_insert(format!("dependência {} falhou", d.id));
+                } else if !dependency_satisfied(&installed, &d) {
+                    match cat.find_by_id(&d.id)? {
+                        Some(pkg) => {
+                            nodes[i].planned.job.after.push(pkg.id.clone());
+                            level.push((pkg.id.clone(), pkg, Some(parent.clone())));
+                        }
+                        None => {
+                            nodes[i].failed.get_or_insert(format!("dependência {} não encontrada no catálogo", d.id));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Quem depende de um pacote que falhou também falha.
+    loop {
+        let mut changed = false;
+        for i in 0..nodes.len() {
+            if nodes[i].failed.is_some() {
+                continue;
+            }
+            let bad = nodes[i].planned.job.after.iter().find(|a| {
+                let key = a.to_lowercase();
+                failed.contains(&key)
+                    || nodes.iter().any(|n| n.failed.is_some() && n.planned.job.package_id.to_lowercase() == key)
+            });
+            if let Some(a) = bad {
+                nodes[i].failed = Some(format!("dependência {a} falhou"));
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let mut ok: Vec<Node> = Vec::new();
+    for n in nodes {
+        match n.failed {
+            Some(reason) => failures.push((n.planned.job.package_id, reason, None)),
+            None => ok.push(n),
+        }
+    }
+    // Dependência de quem falhou no planejamento não fica órfã no plano.
+    while let Some(pos) = ok.iter().position(|n| {
+        n.is_dep
+            && !ok.iter().any(|o| o.planned.job.after.iter().any(|a| a.eq_ignore_ascii_case(&n.planned.job.package_id)))
+    }) {
+        ok.remove(pos);
+    }
+    Ok(dependencies_first(ok.into_iter().map(|n| n.planned).collect()))
+}
+
+/// Ordena o plano para cada dependência aparecer antes dos dependentes (ciclos ficam como estão).
+fn dependencies_first(planned: Vec<Planned>) -> Vec<Planned> {
+    fn visit(i: usize, planned: &[Planned], seen: &mut [bool], order: &mut Vec<usize>) {
+        if seen[i] {
+            return;
+        }
+        seen[i] = true;
+        for a in &planned[i].job.after {
+            if let Some(j) = planned.iter().position(|p| p.job.package_id.eq_ignore_ascii_case(a)) {
+                visit(j, planned, seen, order);
+            }
+        }
+        order.push(i);
+    }
+    let mut seen = vec![false; planned.len()];
+    let mut order = Vec::with_capacity(planned.len());
+    for i in 0..planned.len() {
+        visit(i, &planned, &mut seen, &mut order);
+    }
+    let mut slots: Vec<Option<Planned>> = planned.into_iter().map(Some).collect();
+    order.into_iter().filter_map(|i| slots[i].take()).collect()
 }
 
 pub async fn install(
@@ -185,34 +368,17 @@ pub async fn install(
         }
     }
 
-    let winget = sys.winget_available();
-    let results = futures_util::stream::iter(to_plan.iter())
-        .map(|(_, pkg)| plan_one(&client, paths, src, pkg, winget))
-        .buffered(MANIFEST_FETCH_LIMIT)
-        .collect::<Vec<_>>()
-        .await;
-    let mut planned: Vec<Planned> = Vec::new();
-    for ((input, pkg), r) in to_plan.into_iter().zip(results) {
-        match r {
-            Ok((job, has_deps)) => {
-                if has_deps {
-                    ui.line(&format!(
-                        "aviso: {} declara dependências que o Ulpio ainda não instala automaticamente",
-                        job.package_id
-                    ));
-                }
-                let line = format!(
-                    "  {input} → {} ({}){} [{}]",
-                    job.package_id,
-                    job.version,
-                    via_winget(&job),
-                    if job.elevated { "admin" } else { "user" }
-                );
-                planned.push(Planned { input, name: pkg.name.clone(), job, line })
-            }
-            Err(e) => failures.push((pkg.id, format!("{e:#}"), None)),
-        }
-    }
+    let root_line = |input: &str, job: &InstallJob| {
+        format!(
+            "  {input} → {} ({}){} [{}]",
+            job.package_id,
+            job.version,
+            via_winget(job),
+            if job.elevated { "admin" } else { "user" }
+        )
+    };
+    let planned =
+        plan_with_dependencies(&client, paths, src, &index, sys, to_plan, root_line, &mut failures).await?;
 
     let opts = RunOptions {
         yes: args.yes,

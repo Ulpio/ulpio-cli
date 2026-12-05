@@ -1,6 +1,7 @@
 //! Scheduler de instalação: consome os eventos de download e dispara cada instalação assim
 //! que o arquivo fica pronto, em duas filas (MSI com 1 vaga, geral com 3), usando o
-//! executor local ou o elevado conforme o job.
+//! executor local ou o elevado conforme o job. Um job com `after` só começa a instalar depois
+//! que as dependências dele (as presentes nesta execução) foram instaladas com sucesso.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -68,11 +69,23 @@ fn outcome_result(id: String, outcome: InstallOutcome, hash_ignored: bool) -> Jo
     }
 }
 
+/// Situação das dependências de um job.
+enum Deps {
+    Ready,
+    Waiting,
+    /// ID (como está no `after`) da dependência que falhou.
+    Failed(String),
+}
+
 struct State<'a> {
     jobs: Vec<InstallJob>,
     results: Vec<Option<JobResult>>,
     /// package_id → índices de jobs ainda sem evento terminal de download.
     awaiting: HashMap<String, VecDeque<usize>>,
+    /// package_id minúsculo → índices dos jobs com esse ID.
+    by_id: HashMap<String, Vec<usize>>,
+    /// Jobs com o download pronto esperando dependências: (índice, arquivo, hash ignorado).
+    parked: Vec<(usize, PathBuf, bool)>,
     local: Arc<dyn Executor>,
     elevated: Result<Arc<dyn Executor>, ElevationError>,
     msi: Arc<Semaphore>,
@@ -86,6 +99,51 @@ impl State<'_> {
     fn finish(&mut self, idx: usize, r: JobResult) {
         self.ui.install_finished(&r);
         self.results[idx] = Some(r);
+        self.release_parked();
+    }
+
+    /// IDs do `after` que não são jobs desta execução (já instalados, por exemplo) não contam.
+    fn deps(&self, idx: usize) -> Deps {
+        let mut waiting = false;
+        for dep in &self.jobs[idx].after {
+            for &i in self.by_id.get(&dep.to_lowercase()).into_iter().flatten().filter(|&&i| i != idx) {
+                match &self.results[i] {
+                    None => waiting = true,
+                    Some(JobResult::Installed { .. }) => {}
+                    Some(JobResult::Failed { .. }) => return Deps::Failed(dep.clone()),
+                }
+            }
+        }
+        if waiting { Deps::Waiting } else { Deps::Ready }
+    }
+
+    /// Primeira dependência do job ainda sem resultado.
+    fn unfinished_dep(&self, idx: usize) -> String {
+        let pending = |dep: &&String| {
+            self.by_id.get(&dep.to_lowercase()).into_iter().flatten().any(|&i| i != idx && self.results[i].is_none())
+        };
+        self.jobs[idx].after.iter().find(pending).cloned().unwrap_or_default()
+    }
+
+    /// Download pronto: instala, falha pela dependência ou espera por ela.
+    fn ready(&mut self, idx: usize, path: PathBuf, hash_ignored: bool) {
+        match self.deps(idx) {
+            Deps::Ready => self.start_install(idx, path, hash_ignored),
+            Deps::Waiting => self.parked.push((idx, path, hash_ignored)),
+            Deps::Failed(dep) => {
+                let id = self.jobs[idx].package_id.clone();
+                let r = JobResult::Failed { id, stage: Stage::Install, reason: format!("dependência {dep} falhou") };
+                self.finish(idx, r);
+            }
+        }
+    }
+
+    /// Libera os jobs estacionados cujas dependências terminaram.
+    fn release_parked(&mut self) {
+        while let Some(pos) = self.parked.iter().position(|(idx, ..)| !matches!(self.deps(*idx), Deps::Waiting)) {
+            let (idx, path, hash_ignored) = self.parked.remove(pos);
+            self.ready(idx, path, hash_ignored);
+        }
     }
 
     fn take(&mut self, id: &str) -> Option<usize> {
@@ -104,7 +162,7 @@ impl State<'_> {
             }
             DownloadEvent::Done { package_id, path, hash_ignored } => {
                 if let Some(idx) = self.take(&package_id) {
-                    self.start_install(idx, path, hash_ignored);
+                    self.ready(idx, path, hash_ignored);
                 }
             }
         }
@@ -164,14 +222,18 @@ pub async fn run(
     ui: &dyn ProgressSink,
 ) -> Vec<JobResult> {
     let mut awaiting: HashMap<String, VecDeque<usize>> = HashMap::new();
+    let mut by_id: HashMap<String, Vec<usize>> = HashMap::new();
     for (i, j) in jobs.iter().enumerate() {
         awaiting.entry(j.package_id.clone()).or_default().push_back(i);
+        by_id.entry(j.package_id.to_lowercase()).or_default().push(i);
     }
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut st = State {
         results: vec![None; jobs.len()],
         jobs,
         awaiting,
+        by_id,
+        parked: Vec::new(),
         local,
         elevated,
         msi: Arc::new(Semaphore::new(cfg.msi_slots.max(1))),
@@ -192,16 +254,29 @@ pub async fn run(
         }
     }
 
-    // Jobs sem evento terminal (não deveria acontecer) falham em vez de sumir.
+    // Jobs sem evento terminal (não deveria acontecer) falham em vez de sumir. Um job ainda
+    // estacionado espera uma dependência que nunca termina (ciclo ou download perdido).
+    let stuck: HashMap<usize, String> = st.parked.iter().map(|(idx, ..)| (*idx, st.unfinished_dep(*idx))).collect();
     let State { jobs, results, .. } = st;
     results
         .into_iter()
         .zip(jobs)
-        .map(|(r, j)| {
-            r.unwrap_or_else(|| JobResult::Failed {
-                id: j.package_id,
-                stage: Stage::Download,
-                reason: "o download não foi concluído".into(),
+        .enumerate()
+        .map(|(i, (r, j))| {
+            r.unwrap_or_else(|| {
+                if let Some(dep) = stuck.get(&i) {
+                    JobResult::Failed {
+                        id: j.package_id,
+                        stage: Stage::Install,
+                        reason: format!("dependência {dep} não foi concluída"),
+                    }
+                } else {
+                    JobResult::Failed {
+                        id: j.package_id,
+                        stage: Stage::Download,
+                        reason: "o download não foi concluído".into(),
+                    }
+                }
             })
         })
         .collect()

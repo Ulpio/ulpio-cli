@@ -10,8 +10,8 @@ use futures_util::StreamExt;
 
 use crate::catalog::CatalogSource;
 use crate::catalog::index::{Catalog, DEFAULT_INDEX_MAX_AGE, ensure_index};
-use crate::commands::install::{MANIFEST_FETCH_LIMIT, SaveToDb, SystemOps, http_client, ignore_set, plan_one};
-use crate::commands::pipeline::{self, Planned, Problems, RunOptions, via_winget};
+use crate::commands::install::{SaveToDb, SystemOps, http_client, ignore_set, plan_with_dependencies};
+use crate::commands::pipeline::{self, Problems, RunOptions, via_winget};
 use crate::config::Config;
 use crate::detect::detect_ids;
 use crate::paths::Paths;
@@ -163,34 +163,18 @@ pub async fn restore(
             .with_context(|| format!("não foi possível gravar {}", paths.packages_file().display()))?;
     }
 
-    let winget = sys.winget_available();
-    let results = futures_util::stream::iter(to_plan.iter())
-        .map(|pkg| plan_one(&client, paths, src, pkg, winget))
-        .buffered(MANIFEST_FETCH_LIMIT)
-        .collect::<Vec<_>>()
-        .await;
-    let mut planned: Vec<Planned> = Vec::new();
-    for (pkg, r) in to_plan.into_iter().zip(results) {
-        match r {
-            Ok((job, has_deps)) => {
-                if has_deps {
-                    ui.line(&format!(
-                        "aviso: {} declara dependências que o Ulpio ainda não instala automaticamente",
-                        job.package_id
-                    ));
-                }
-                let line = format!(
-                    "  {} ({}){} [{}]",
-                    job.package_id,
-                    job.version,
-                    via_winget(&job),
-                    if job.elevated { "admin" } else { "user" }
-                );
-                planned.push(Planned { input: pkg.id.clone(), name: pkg.name.clone(), job, line });
-            }
-            Err(e) => failures.push((pkg.id, format!("{e:#}"), None)),
-        }
-    }
+    let roots = to_plan.into_iter().map(|pkg| (pkg.id.clone(), pkg)).collect();
+    let root_line = |_: &str, job: &crate::select::InstallJob| {
+        format!(
+            "  {} ({}){} [{}]",
+            job.package_id,
+            job.version,
+            via_winget(job),
+            if job.elevated { "admin" } else { "user" }
+        )
+    };
+    let planned =
+        plan_with_dependencies(&client, paths, src, &index, sys, roots, root_line, &mut failures).await?;
 
     let opts = RunOptions {
         yes: args.yes,

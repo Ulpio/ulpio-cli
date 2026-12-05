@@ -19,6 +19,7 @@ fn job(id: &str, version: &str, mode: WingetMode, scope: Option<Scope>) -> Insta
         success_codes: vec![0],
         auto_pin: false,
         fallback_reason: Some("tipo de instalador não suportado: Pwa".into()),
+        after: Vec::new(),
     }
 }
 

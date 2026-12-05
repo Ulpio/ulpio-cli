@@ -79,6 +79,8 @@ pub struct FakeExec {
     pub calls: Mutex<Vec<String>>,
     /// Ação de cada job recebido (ex.: `via_msiexec`).
     pub actions: Mutex<Vec<JobAction>>,
+    /// Cada job recebido, na ordem de chegada.
+    pub jobs: Mutex<Vec<InstallJob>>,
     /// Antes de instalar, espera até 2 s que este arquivo contenha o texto; senão falha.
     pub wait_for: Option<(PathBuf, String)>,
     /// `UninstallJob`s recebidos.
@@ -118,6 +120,7 @@ fn record_uninstall(
 impl Executor for FakeExec {
     async fn execute(&self, job: InstallJob, _: PathBuf, _: bool) -> InstallOutcome {
         self.actions.lock().unwrap().push(job.action.clone());
+        self.jobs.lock().unwrap().push(job.clone());
         self.calls.lock().unwrap().push(job.package_id);
         if let Some((file, text)) = &self.wait_for {
             let deadline = Instant::now() + Duration::from_secs(2);
@@ -335,7 +338,7 @@ pub struct Pkg {
     pub declared: Option<[u8; 32]>,
     /// Número esperado de requisições ao instalador.
     pub expect_downloads: Option<u64>,
-    /// Manifest declara `Dependencies.PackageDependencies`.
+    /// Manifest declara `Dependencies.PackageDependencies`: [`VCREDIST`] com `MinimumVersion: 14.0`.
     pub deps: bool,
     /// YAML extra acrescentado à raiz do manifest (ex.: `AppsAndFeaturesEntries`).
     pub extra: &'static str,
@@ -360,6 +363,26 @@ pub fn go() -> Pkg {
 
 pub fn lint() -> Pkg {
     Pkg { id: "Foo.GolangCILint", version: "1.0.0", kind: Kind::Elevated, body: b"lint-installer".to_vec(), declared: None, expect_downloads: None, deps: false, extra: "" }
+}
+
+pub const VCREDIST: &str = "Microsoft.VCRedist.2015+.x64";
+/// ProductCode da entrada de Apps & Features do [`VCREDIST`] no índice de teste.
+pub const VCREDIST_CODE: &str = "{vcredist-x64}";
+
+/// O VC++ Redistributable, que não está no índice de teste: [`add_vcredist`] o acrescenta.
+pub fn vcredist() -> Pkg {
+    Pkg { id: VCREDIST, version: "14.40.0", kind: Kind::Elevated, body: b"vcredist".to_vec(), declared: None, expect_downloads: None, deps: false, extra: "" }
+}
+
+/// Acrescenta o [`VCREDIST`] ao índice (com o ProductCode [`VCREDIST_CODE`]); `mount` grava o hash.
+pub fn add_vcredist(e: &Env) {
+    let conn = rusqlite::Connection::open(e.paths.index_db()).unwrap();
+    conn.execute(
+        "INSERT INTO packages(rowid,id,name,moniker,latest_version,hash) VALUES(100,?1,'Microsoft Visual C++ Redistributable',NULL,'14.40.0',?2)",
+        rusqlite::params![VCREDIST, vec![0u8; 32]],
+    )
+    .unwrap();
+    conn.execute("INSERT INTO productcodes2 VALUES(?1,100)", rusqlite::params![VCREDIST_CODE]).unwrap();
 }
 
 pub async fn mount(e: &Env, p: &Pkg) {
@@ -410,6 +433,7 @@ pub async fn mount(e: &Env, p: &Pkg) {
         manifest + "Dependencies:
   PackageDependencies:
   - PackageIdentifier: Microsoft.VCRedist.2015+.x64
+    MinimumVersion: 14.0
 "
     } else {
         manifest

@@ -8,7 +8,12 @@ mod fake;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
-use fake::{FakeExec, FakeSys, Kind, MemUi, Pkg, env, go, lint, mount, portable_zip, sqlite};
+use fake::{
+    FakeExec, FakeSys, Kind, MemUi, Pkg, VCREDIST, VCREDIST_CODE, add_vcredist, env, go, lint, mount, portable_zip, sqlite,
+    vcredist,
+};
+use ulpio::catalog::manifest::Scope;
+use ulpio::installed::ArpEntry;
 use ulpio::commands::install::{InstallArgs, install};
 use ulpio::resolve::NeverChooser;
 use ulpio::select::{JobAction, WingetMode};
@@ -205,16 +210,125 @@ async fn path_update_is_announced() {
     assert!(ui.text().contains("PATH atualizado: abra um novo terminal para usar os comandos instalados."), "{}", ui.text());
 }
 
-#[tokio::test]
-async fn declared_package_dependencies_produce_a_warning() {
-    let e = env().await;
-    let mut p = sqlite(portable_zip());
+fn vcredist_entry(ver: &str) -> ArpEntry {
+    ArpEntry {
+        key_name: VCREDIST_CODE.into(),
+        display_name: "Microsoft Visual C++ 2015-2022 Redistributable (x64)".into(),
+        display_version: Some(ver.into()),
+        publisher: Some("Microsoft Corporation".into()),
+        install_location: None,
+        display_icon: None,
+        scope: Scope::Machine,
+        ulpio_id: None,
+        msi: false,
+        wow32: false,
+        msix: None,
+        uninstall: Default::default(),
+    }
+}
+
+fn with_deps(mut p: Pkg) -> Pkg {
     p.deps = true;
+    p
+}
+
+#[tokio::test]
+async fn installed_dependency_is_not_reinstalled() {
+    let e = env().await;
+    add_vcredist(&e);
+    let mut vc = vcredist();
+    vc.expect_downloads = Some(0);
+    mount(&e, &vc).await;
+    mount(&e, &with_deps(go())).await;
+    let ui = MemUi::yes();
+    let mut sys = FakeSys::new(false);
+    sys.installed = vec![vcredist_entry("14.1.0")];
+    let code = install(&e.paths, &e.src, args(&["GoLang.Go"]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(!t.contains("dependência de") && !t.contains("declara dependências"), "{t}");
+    assert!(t.contains(":: 1 pacotes"), "{t}");
+    assert_eq!(*sys.exec.calls.lock().unwrap(), vec!["GoLang.Go".to_string()]);
+}
+
+#[tokio::test]
+async fn outdated_dependency_is_installed_first() {
+    let e = env().await;
+    add_vcredist(&e);
+    mount(&e, &vcredist()).await;
+    mount(&e, &with_deps(go())).await;
+    let ui = MemUi::yes();
+    let mut sys = FakeSys::new(false);
+    sys.installed = vec![vcredist_entry("12.0")];
+    let code = install(&e.paths, &e.src, args(&["GoLang.Go"]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("  Microsoft.VCRedist.2015+.x64 (14.40.0) [admin] (dependência de GoLang.Go)"), "{t}");
+    assert_eq!(*sys.exec.calls.lock().unwrap(), vec![VCREDIST.to_string(), "GoLang.Go".to_string()]);
+}
+
+#[tokio::test]
+async fn shared_dependency_is_planned_once() {
+    let e = env().await;
+    add_vcredist(&e);
+    mount(&e, &vcredist()).await;
+    mount(&e, &with_deps(go())).await;
+    mount(&e, &with_deps(lint())).await;
+    let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
+    let code = install(&e.paths, &e.src, args(&["GoLang.Go", "Foo.GolangCILint"]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert_eq!(t.matches("(dependência de").count(), 1, "{t}");
+    assert!(t.contains(":: 3 pacotes"), "{t}");
+    let lines = ui.lines.lock().unwrap().clone();
+    let pos = |s: &str| lines.iter().position(|l| l.contains(s)).unwrap_or_else(|| panic!("faltou {s}: {lines:#?}"));
+    assert!(pos("(dependência de") < pos("→ GoLang.Go") && pos("(dependência de") < pos("→ Foo.GolangCILint"), "{t}");
+    let jobs = sys.exec.jobs.lock().unwrap().clone();
+    assert_eq!(jobs[0].package_id, VCREDIST);
+    assert!(jobs[0].after.is_empty());
+    for id in ["GoLang.Go", "Foo.GolangCILint"] {
+        let j = jobs.iter().find(|j| j.package_id == id).unwrap();
+        assert_eq!(j.after, vec![VCREDIST.to_string()]);
+    }
+    let toml = std::fs::read_to_string(e.paths.packages_file()).unwrap();
+    assert!(toml.contains(VCREDIST), "{toml}");
+}
+
+#[tokio::test]
+async fn dependency_missing_from_catalog_fails_parent() {
+    let e = env().await;
+    let mut p = with_deps(go());
+    p.expect_downloads = Some(0);
+    mount(&e, &p).await;
+    mount(&e, &sqlite(portable_zip())).await;
+    let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
+    let code = install(&e.paths, &e.src, args(&["GoLang.Go", "SQLite.SQLite"]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 1, "{t}");
+    assert!(t.contains("! GoLang.Go: dependência Microsoft.VCRedist.2015+.x64 não encontrada no catálogo"), "{t}");
+    assert!(t.contains("Pronto: 1 instalados, 1 falhas"), "{t}");
+    assert!(sys.exec.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn failed_parent_leaves_no_orphan_dependency() {
+    let e = env().await;
+    add_vcredist(&e);
+    let mut vc = vcredist();
+    vc.expect_downloads = Some(0);
+    mount(&e, &vc).await;
+    let mut p = with_deps(go());
+    p.expect_downloads = Some(0);
+    p.extra = "  - PackageIdentifier: Nao.Existe
+";
     mount(&e, &p).await;
     let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
-    let code = install(&e.paths, &e.src, args(&["SQLite.SQLite"]), &NeverChooser, &ui, &sys).await.unwrap();
-    assert_eq!(code, 0);
-    assert!(ui.text().contains("SQLite.SQLite declara dependências que o Ulpio ainda não instala automaticamente"), "{}", ui.text());
+    let code = install(&e.paths, &e.src, args(&["GoLang.Go"]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 1, "{t}");
+    assert!(t.contains("! GoLang.Go: dependência Nao.Existe não encontrada no catálogo"), "{t}");
+    assert!(!t.contains("dependência de"), "{t}");
+    assert!(sys.exec.calls.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

@@ -63,6 +63,10 @@ pub struct InstallJob {
     /// Job do fallback: por que o Ulpio não instala sozinho (motivo da seleção).
     #[serde(default)]
     pub fallback_reason: Option<String>,
+    /// IDs que precisam terminar com sucesso antes de este job começar a instalar (o download
+    /// não espera). Só contam os IDs presentes entre os jobs da mesma execução.
+    #[serde(default)]
+    pub after: Vec<String>,
 }
 
 pub fn host_arch() -> Arch {
@@ -347,6 +351,7 @@ pub fn build_job_for_scope(
         success_codes,
         auto_pin: should_auto_pin(&m.package_identifier, inst),
         fallback_reason: None,
+        after: Vec::new(),
     })
 }
 
@@ -370,5 +375,6 @@ pub fn fallback_job(m: &Manifest, reason: &SelectError, mode: WingetMode, scope:
         success_codes: vec![0],
         auto_pin: is_known_self_updating(&m.package_identifier),
         fallback_reason: Some(reason.to_string()),
+        after: Vec::new(),
     })
 }
