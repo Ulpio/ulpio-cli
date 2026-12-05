@@ -14,6 +14,7 @@ use crate::catalog::CatalogSource;
 use crate::catalog::index::{Catalog, CatalogPackage, DEFAULT_INDEX_MAX_AGE, ensure_index};
 use crate::catalog::manifest::{Manifest, fetch_manifest, fetch_version_entry};
 use crate::commands::install::{MANIFEST_FETCH_LIMIT, SystemOps, http_client, ignore_set};
+use crate::commands::restore::list_client;
 use crate::commands::pipeline::{self, OnInstalled, Planned, Problems, RunOptions, via_winget};
 use crate::config::{Config, UpdateScope};
 use crate::detect::{detect_all, detect_ids, legacy_portable};
@@ -22,6 +23,7 @@ use crate::installed::ArpEntry;
 use crate::inuse::app_in_use;
 use crate::paths::{Paths, safe_segment};
 use crate::resolve::{Chooser, resolve_all, settle};
+use crate::selfupdate;
 use crate::select::{
     InstallJob, JobAction, SelectError, Tech, WingetMode, build_job_for_scope, fallback_job, host_arch,
     select_installer_for,
@@ -197,6 +199,9 @@ pub async fn update(
         for s in &skipped {
             ui.line(&format!("  = {s}"));
         }
+        if args.pkgs.is_empty() {
+            update_self(paths, args.dry_run, ui).await;
+        }
         return Ok(0);
     }
     let opts = RunOptions {
@@ -207,7 +212,41 @@ pub async fn update(
         hint_command: "update",
     };
     let problems = Problems { failures, skipped };
-    pipeline::execute(paths, &client, planned, problems, opts, ui, sys, &NoStateChange, started).await
+    let mass = args.pkgs.is_empty();
+    let dry_run = args.dry_run;
+    let code = pipeline::execute(paths, &client, planned, problems, opts, ui, sys, &NoStateChange, started).await?;
+    // Depois dos pacotes: o helper elevado sai do exe atual e o protocolo do pipe pode mudar entre versões.
+    if mass {
+        update_self(paths, dry_run, ui).await;
+    }
+    Ok(code)
+}
+
+const SELF_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Atualiza o próprio ulpio.exe (só a cópia instalada em `bin\`). Falha vira aviso, nunca muda o exit code.
+async fn update_self(paths: &Paths, dry_run: bool, ui: &dyn Ui) {
+    let Some(exe) = paths.self_exe_in_bin() else { return };
+    if let Err(e) = try_update_self(&exe, dry_run, ui).await {
+        ui.line(&format!("aviso: não foi possível verificar/atualizar o ulpio: {e:#}"));
+    }
+}
+
+async fn try_update_self(exe: &std::path::Path, dry_run: bool, ui: &dyn Ui) -> Result<()> {
+    let client = list_client()?;
+    let api = selfupdate::releases_url();
+    let release = tokio::time::timeout(SELF_CHECK_TIMEOUT, selfupdate::fetch_latest(&client, &api))
+        .await
+        .map_err(|_| anyhow::anyhow!("tempo esgotado consultando os releases"))??;
+    let current = env!("CARGO_PKG_VERSION");
+    if dry_run {
+        if compare(&release.version, current) == Ordering::Greater {
+            ui.line(&format!(":: ulpio {current} → {} disponível", release.version));
+        }
+    } else if let Some(new) = selfupdate::self_update(&client, &release, current, exe).await? {
+        ui.line(&format!(":: ulpio atualizado: {current} → {new}"));
+    }
+    Ok(())
 }
 
 /// Com `pkgs`: cada nome vira um ID (ID/alias do `packages.toml`, senão o resolvedor do catálogo).
