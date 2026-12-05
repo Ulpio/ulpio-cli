@@ -12,6 +12,8 @@ use crate::select::{InstallJob, JobAction, WingetMode};
 
 /// Reinicialização necessária para concluir a instalação (`INSTALL_REBOOT_REQUIRED_TO_FINISH`).
 const REBOOT_TO_FINISH: u32 = 0x8A15_0109;
+/// O instalador concluiu e já iniciou a reinicialização (`INSTALL_REBOOT_INITIATED`).
+const REBOOT_INITIATED: u32 = 0x8A15_010B;
 
 /// Códigos conhecidos do winget (`doc/windows/package-manager/winget/returnCodes.md`).
 const KNOWN_CODES: &[(u32, &str)] = &[
@@ -28,12 +30,16 @@ const KNOWN_CODES: &[(u32, &str)] = &[
     (0x8A15_0105, "disco cheio"),
     (0x8A15_0107, "sem conexão com a internet"),
     (0x8A15_010A, "reinicie o PC e tente de novo"),
+    (0x8A15_010B, "reinicialização iniciada"),
     (0x8A15_010C, "instalação cancelada"),
     (0x8A15_010D, "outra versão já está instalada"),
     (0x8A15_010E, "uma versão mais nova já está instalada"),
     (0x8A15_010F, "bloqueado por política da organização"),
     (0x8A15_0110, "falha ao instalar as dependências"),
 ];
+
+/// Motivo de falha de um job do fallback cujo ID ou versão o winget não aceitaria.
+pub const INVALID_ARGS: &str = "ID ou versão inválidos para o winget";
 
 /// Motivo de falha de um job do fallback quando o winget não existe.
 pub fn not_found_reason(reason: &str) -> String {
@@ -98,7 +104,7 @@ pub fn outcome(code: i64) -> InstallOutcome {
     let code = code as u32;
     match code {
         0 => InstallOutcome::Success,
-        REBOOT_TO_FINISH => InstallOutcome::SuccessRebootRequired,
+        REBOOT_TO_FINISH | REBOOT_INITIATED => InstallOutcome::SuccessRebootRequired,
         _ => {
             let mut reason = format!("winget falhou (0x{code:08X})");
             if let Some((_, name)) = KNOWN_CODES.iter().find(|(c, _)| *c == code) {
@@ -113,7 +119,7 @@ pub fn outcome(code: i64) -> InstallOutcome {
 /// Roda o winget para o job, sem janela e sem ler a saída. Bloqueante.
 pub fn run(job: &InstallJob) -> InstallOutcome {
     let Some(args) = args(job) else {
-        return InstallOutcome::Failed { code: None, reason: "ID ou versão inválidos para o winget".into() };
+        return InstallOutcome::Failed { code: None, reason: INVALID_ARGS.into() };
     };
     let Some(winget) = winget_path() else {
         let reason = job.fallback_reason.as_deref().unwrap_or("motivo desconhecido");

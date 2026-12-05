@@ -80,9 +80,10 @@ pub async fn remove(
 
     let mut failures: Failures = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
+    // Inventário (registro + MSIX) lido uma vez para resolver os nomes e planejar.
     let entries = sys.installed_apps();
     let targets = resolve_targets(&cat, &db, paths, &args.pkgs, chooser, &entries, &mut failures)?;
-    let works = plan(&cat, &client, paths, src, sys, targets, &mut failures, &mut skipped).await?;
+    let works = plan(&cat, &client, paths, src, sys, &entries, targets, &mut failures, &mut skipped).await?;
 
     let mut shown_failures = 0usize;
     let mut skipped_shown = false;
@@ -285,13 +286,13 @@ async fn plan(
     paths: &Paths,
     src: &CatalogSource,
     sys: &dyn SystemOps,
+    entries: &[ArpEntry],
     targets: Vec<Target>,
     failures: &mut Failures,
     skipped: &mut Vec<String>,
 ) -> Result<Vec<Work>> {
-    let entries = sys.installed_apps();
     let ids: Vec<String> = targets.iter().map(|t| t.id.clone()).collect();
-    let mut detected = detect_ids(cat, &entries, &ids)?;
+    let mut detected = detect_ids(cat, entries, &ids)?;
 
     // `None`: só sai da lista (ou falha, se não for gerenciado).
     let mut found: Vec<(Target, Option<Detected>)> = Vec::new();

@@ -18,7 +18,7 @@ use crate::commands::restore::list_client;
 use crate::commands::pipeline::{self, OnInstalled, Planned, Problems, RunOptions, via_winget};
 use crate::config::{Config, UpdateScope};
 use crate::detect::{detect_all, detect_ids, legacy_portable};
-use crate::exec::winget::not_found_reason;
+use crate::exec::winget::{INVALID_ARGS, not_found_reason};
 use crate::installed::ArpEntry;
 use crate::inuse::app_in_use;
 use crate::paths::{Paths, safe_segment};
@@ -104,7 +104,10 @@ pub async fn update(
         cfg.save(&cfg_file)?;
     }
     let db = PackageDb::load(&paths.packages_file())?;
-    sys.clear_legacy_no_remove();
+    // `--dry-run` não grava nada, nem no registro.
+    if !args.dry_run {
+        sys.clear_legacy_no_remove();
+    }
     let entries = sys.installed_apps();
 
     let mut failures: Vec<(String, String, Option<String>)> = Vec::new();
@@ -143,6 +146,7 @@ pub async fn update(
         let tech = Tech::of_entry(&o.entry);
         // Instalador que o Ulpio não sabe rodar: `winget upgrade` no escopo da instalação.
         let fallback = |e: SelectError| match fallback_job(&m, &e, WingetMode::Upgrade, Some(scope)) {
+            Some(job) if winget && crate::exec::winget::args(&job).is_none() => Err(INVALID_ARGS.to_string()),
             Some(job) if winget => Ok(job),
             Some(_) => Err(not_found_reason(&e.to_string())),
             None => Err(e.to_string()),
@@ -192,7 +196,7 @@ pub async fn update(
             via_winget(&job),
             if job.elevated { "admin" } else { "user" }
         );
-        planned.push(Planned { input: o.input, name: o.pkg.name, job, line });
+        planned.push(Planned { input: o.input, name: o.pkg.name, job, line, is_dep: false });
     }
 
     if planned.is_empty() && failures.is_empty() {
@@ -216,12 +220,13 @@ pub async fn update(
     let problems = Problems { failures, skipped };
     let mass = args.pkgs.is_empty();
     let dry_run = args.dry_run;
-    let code = pipeline::execute(paths, &client, planned, problems, opts, ui, sys, &NoStateChange, started).await?;
+    let run = pipeline::execute(paths, &client, planned, problems, opts, ui, sys, &NoStateChange, started).await?;
     // Depois dos pacotes: o helper elevado sai do exe atual e o protocolo do pipe pode mudar entre versões.
-    if mass {
+    // Quem recusou o "Continuar?" não quer mudança nenhuma, nem no próprio ulpio.
+    if mass && !run.cancelled {
         update_self(paths, dry_run, ui).await;
     }
-    Ok(code)
+    Ok(run.code)
 }
 
 const SELF_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);

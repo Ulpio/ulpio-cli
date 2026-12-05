@@ -86,7 +86,8 @@ fn synth(items: &[(&str, &str, &str, &str)]) -> ulpio::catalog::manifest::Manife
 #[test] fn appx_installer_builds_msix_job() {
     let m = synth(&[("x64", "appx", "", "")]);
     let j = build_job(&m, &select_installer(&m, Arch::X64, None).unwrap()).unwrap();
-    assert_eq!((j.action, j.file_ext.as_str()), (JobAction::Msix, "msix"));
+    // `synth` serve o instalador em `https://x/a.appx`: a extensão vem da URL.
+    assert_eq!((j.action, j.file_ext.as_str()), (JobAction::Msix, "appx"));
 }
 #[test] fn msix_install_only_accepts_msix_on_update() {
     let m = synth(&[("x64", "msix", "machine", ""), ("x64", "exe", "machine", "  InstallerSwitches:\n    Silent: /s\n")]);
@@ -265,4 +266,32 @@ fn msi_and_nullsoft() -> ulpio::catalog::manifest::Manifest {
     m.package_identifier = "Discord.Discord".into();
     let j = fallback_job(&m, &SelectError::Unsupported("Pwa".into()), WingetMode::Install, None).unwrap();
     assert!(j.auto_pin);
+}
+#[test] fn usable_msix_beats_exe_without_silent_switch() {
+    // Exe sem `Silent` nem `InstallModes` não monta job (NoSilentSwitch): o MSIX ganha.
+    let m = synth(&[("x64", "exe", "machine", ""), ("x64", "msix", "user", "")]);
+    let i = select_installer(&m, Arch::X64, None).unwrap();
+    assert_eq!(i.installer_type, InstallerType::Msix);
+    assert_eq!(build_job(&m, &i).unwrap().action, JobAction::Msix);
+    // Exe com `InstallModes: [silent]` monta job: continua preferido.
+    let m = synth(&[("x64", "msix", "user", ""), ("x64", "exe", "machine", "  InstallModes:\n  - silent\n")]);
+    assert_eq!(select_installer(&m, Arch::X64, None).unwrap().installer_type, InstallerType::Exe);
+    // Só o exe sem switch: ele é escolhido e o build falha (fallback do winget, como antes).
+    let m = synth(&[("x64", "exe", "machine", "")]);
+    let i = select_installer(&m, Arch::X64, None).unwrap();
+    assert!(matches!(build_job(&m, &i), Err(SelectError::NoSilentSwitch)));
+}
+#[test] fn msix_file_ext_follows_the_url() {
+    let with_url = |ty: &str, url: &str| {
+        let y = format!("PackageIdentifier: A.B\nPackageVersion: '1'\nInstallers:\n- Architecture: x64\n  InstallerType: {ty}\n  InstallerUrl: {url}\n  InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000\n");
+        let m = parse_manifest(&y).unwrap();
+        build_job(&m, &select_installer(&m, Arch::X64, None).unwrap()).unwrap().file_ext
+    };
+    assert_eq!(with_url("msix", "https://x/Terminal.msixbundle"), "msixbundle");
+    assert_eq!(with_url("msix", "https://x/App.MsixBundle?v=1#frag"), "msixbundle");
+    assert_eq!(with_url("appx", "https://x/App.AppxBundle"), "appxbundle");
+    assert_eq!(with_url("appx", "https://x/App.appx"), "appx");
+    assert_eq!(with_url("msix", "https://x/App.MSIX"), "msix");
+    assert_eq!(with_url("msix", "https://x/download?id=42"), "msix");
+    assert_eq!(with_url("msix", "https://x/app.zip"), "msix");
 }

@@ -121,12 +121,14 @@ pub async fn restore(
     let mut pins: HashMap<String, (bool, bool)> = HashMap::new();
     let mut adopted = false;
     let mut to_plan = Vec::new();
+    // Inventário lido uma vez: serve à adoção e às dependências.
+    let apps = sys.installed_apps();
     {
         let cat = Catalog::open(&index)?;
         let mut seen: HashSet<String> = HashSet::new();
         let entries: Vec<_> = list.packages.iter().filter(|p| seen.insert(p.id.to_lowercase())).collect();
         let wanted: Vec<String> = entries.iter().map(|p| p.id.clone()).collect();
-        let installed = detect_ids(&cat, &sys.installed_apps(), &wanted)?;
+        let installed = detect_ids(&cat, &apps, &wanted)?;
         for p in entries {
             pins.insert(p.id.to_lowercase(), (p.pinned, p.auto_pinned));
             let is_installed = installed.contains_key(&p.id.to_lowercase());
@@ -173,8 +175,8 @@ pub async fn restore(
             if job.elevated { "admin" } else { "user" }
         )
     };
-    let planned =
-        plan_with_dependencies(&client, paths, src, &index, sys, roots, root_line, &mut failures).await?;
+    let planned = plan_with_dependencies(&client, paths, src, &index, sys, ui, Some(&apps), roots, root_line, &mut failures)
+        .await?;
 
     let opts = RunOptions {
         yes: args.yes,
@@ -196,5 +198,5 @@ pub async fn restore(
     if !args.dry_run && (adopted || hook.changed.load(Ordering::SeqCst)) {
         crate::sync::write_sync(paths, ui);
     }
-    result
+    result.map(|r| r.code)
 }

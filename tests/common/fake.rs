@@ -197,6 +197,10 @@ pub struct FakeSys {
     pub running: Vec<PathBuf>,
     /// Entradas de Apps & Features devolvidas por `installed_apps`.
     pub installed: Vec<ArpEntry>,
+    /// Frameworks MSIX devolvidos por `msix_frameworks` (fora de `installed_apps`).
+    pub frameworks: Vec<ArpEntry>,
+    /// Chamadas a `installed_apps`.
+    pub apps_calls: AtomicUsize,
     /// IDs passados a `unregister_portable`.
     pub unregistered: Mutex<Vec<String>>,
     /// Chaves já desinstaladas: somem de `installed_apps` (simula o desinstalador).
@@ -227,6 +231,8 @@ impl FakeSys {
             arp_calls: Mutex::new(Vec::new()),
             running: Vec::new(),
             installed: Vec::new(),
+            frameworks: Vec::new(),
+            apps_calls: AtomicUsize::new(0),
             unregistered: Mutex::new(Vec::new()),
             uninstalled_keys,
             linger: 0,
@@ -259,6 +265,7 @@ impl SystemOps for FakeSys {
         self.running.clone()
     }
     fn installed_apps(&self) -> Vec<ArpEntry> {
+        self.apps_calls.fetch_add(1, Ordering::SeqCst);
         let gone = self.uninstalled_keys.lock().unwrap().clone();
         let mut lingered = self.lingered.lock().unwrap();
         self.installed
@@ -273,6 +280,9 @@ impl SystemOps for FakeSys {
             })
             .cloned()
             .collect()
+    }
+    fn msix_frameworks(&self) -> Vec<ArpEntry> {
+        self.frameworks.clone()
     }
     fn unregister_portable(&self, id: &str) -> anyhow::Result<()> {
         self.unregistered.lock().unwrap().push(id.to_string());
