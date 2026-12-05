@@ -227,3 +227,22 @@ async fn managed_and_installed_gets_file_pins() {
     assert!(ui.text().contains("já gerenciado; pins aplicados da lista"), "{}", ui.text());
     assert!(PackageDb::load(&e.paths.packages_file()).unwrap().get("SQLite.SQLite").unwrap().pinned);
 }
+
+#[tokio::test]
+async fn restore_installs_declared_dependencies_first() {
+    let e = env().await;
+    fake::add_vcredist(&e);
+    mount(&e, &fake::vcredist()).await;
+    let mut d = discord();
+    d.deps = true;
+    mount(&e, &d).await;
+    let f = list_file(&e, &format!("format = 1\n{}", pkg_toml("Discord.Discord", false, false)));
+    let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
+    let code = restore(&e.paths, &e.src, args(Some(f)), &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("  Microsoft.VCRedist.2015+.x64 (14.40.0) [admin] (dependência de Discord.Discord)"), "{t}");
+    assert_eq!(*sys.exec.calls.lock().unwrap(), vec![fake::VCREDIST.to_string(), "Discord.Discord".to_string()]);
+    let db = PackageDb::load(&e.paths.packages_file()).unwrap();
+    assert!(db.get(fake::VCREDIST).is_some());
+}

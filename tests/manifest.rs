@@ -388,3 +388,48 @@ Installers:
 ";
     assert_eq!(eff(y)[0].default_install_location, None);
 }
+
+#[test]
+fn package_dependencies_are_parsed_and_deduped() {
+    let y = "PackageIdentifier: A.B
+PackageVersion: 1.0
+InstallerType: exe
+Dependencies:
+  PackageDependencies:
+  - PackageIdentifier: Microsoft.VCRedist.2015+.x64
+    MinimumVersion: 14.0
+Installers:
+- Architecture: x64
+  InstallerUrl: https://x/a.exe
+  InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+  Dependencies:
+    PackageDependencies:
+    - PackageIdentifier: microsoft.vcredist.2015+.x64
+      MinimumVersion: 14.0
+- Architecture: arm64
+  InstallerUrl: https://x/b.exe
+  InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+  Dependencies:
+    PackageDependencies:
+    - PackageIdentifier: Microsoft.VCRedist.2015+.arm64
+";
+    let m = parse_manifest(y).unwrap();
+    let vc = PackageDependency { id: "Microsoft.VCRedist.2015+.x64".into(), minimum_version: Some("14.0".into()) };
+    let arm = PackageDependency { id: "Microsoft.VCRedist.2015+.arm64".into(), minimum_version: None };
+    assert_eq!(m.package_dependencies(), vec![vc.clone(), arm.clone()]);
+    // Cada instalador efetivo leva as da raiz e as próprias.
+    let v = m.effective_installers();
+    assert_eq!(v[0].package_dependencies, vec![vc.clone()]);
+    assert_eq!(v[1].package_dependencies, vec![vc, arm]);
+}
+
+#[test]
+fn malformed_dependencies_do_not_fail_parsing() {
+    let y = "PackageIdentifier: A.B
+PackageVersion: 1.0
+Dependencies:
+  PackageDependencies: oops
+Installers: []
+";
+    assert!(parse_manifest(y).unwrap().package_dependencies().is_empty());
+}

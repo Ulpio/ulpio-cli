@@ -28,6 +28,7 @@ fn job(id: &str, elevated: bool, msi_lane: bool) -> InstallJob {
         success_codes: vec![0],
         auto_pin: false,
         fallback_reason: None,
+        after: Vec::new(),
     }
 }
 
@@ -305,4 +306,86 @@ async fn missing_terminal_event_fails_job_instead_of_hanging() {
     assert_eq!(res[0], installed("a"));
     assert!(matches!(&res[1], JobResult::Failed { stage: Stage::Download, .. }));
     assert_eq!(local.calls(), vec!["a"]);
+}
+
+fn after(id: &str, deps: &[&str]) -> InstallJob {
+    InstallJob { after: deps.iter().map(|d| d.to_string()).collect(), ..job(id, false, false) }
+}
+
+fn starts(sink: &RecSink) -> Vec<String> {
+    let ev = sink.events.lock().unwrap().clone();
+    ev.into_iter().filter_map(|e| e.strip_prefix("start:").map(String::from)).collect()
+}
+
+#[tokio::test]
+async fn dependent_waits_for_dependency() {
+    // O download do pai termina primeiro; a instalação dele espera a da dependência (200 ms).
+    let jobs = vec![after("pai", &["DEP"]), job("dep", false, false)];
+    let rx = feed(vec![done("pai"), done("dep")]).await;
+    let local = Arc::new(FakeExec::new(200));
+    let sink = RecSink::default();
+    let res = scheduler::run(jobs, rx, local.clone(), Err(ElevationError::Denied), cfg(), &sink).await;
+    assert_eq!(res, vec![installed("pai"), installed("dep")]);
+    assert_eq!(starts(&sink), vec!["dep", "pai"]);
+    assert_eq!(local.max(), 1, "o pai não pode rodar junto com a dependência");
+}
+
+#[tokio::test]
+async fn dependent_fails_when_dependency_fails() {
+    let jobs = vec![after("pai", &["dep"]), job("dep", false, false), after("neto", &["pai"])];
+    let rx = feed(vec![done("pai"), done("neto"), done("dep")]).await;
+    let mut fake = FakeExec::new(20);
+    fake.outcomes.insert("dep".into(), InstallOutcome::Failed { code: Some(1), reason: "instalador retornou código 1".into() });
+    let local = Arc::new(fake);
+    let sink = RecSink::default();
+    let res = scheduler::run(jobs, rx, local.clone(), Err(ElevationError::Denied), cfg(), &sink).await;
+    assert_eq!(res[0], JobResult::Failed { id: "pai".into(), stage: Stage::Install, reason: "dependência dep falhou".into() });
+    assert_eq!(res[2], JobResult::Failed { id: "neto".into(), stage: Stage::Install, reason: "dependência pai falhou".into() });
+    assert_eq!(local.calls(), vec!["dep"]);
+}
+
+#[tokio::test]
+async fn dependency_download_failure_fails_dependent() {
+    let jobs = vec![job("dep", false, false), after("pai", &["dep"])];
+    let rx = feed(vec![
+        DownloadEvent::Failed { package_id: "dep".into(), reason: DownloadFailure::Network("HTTP 404".into()) },
+        done("pai"),
+    ])
+    .await;
+    let local = Arc::new(FakeExec::new(5));
+    let sink = RecSink::default();
+    let res = scheduler::run(jobs, rx, local.clone(), Err(ElevationError::Denied), cfg(), &sink).await;
+    assert_eq!(res[1], JobResult::Failed { id: "pai".into(), stage: Stage::Install, reason: "dependência dep falhou".into() });
+    assert!(local.calls().is_empty());
+}
+
+#[tokio::test]
+async fn dependency_outside_the_run_is_not_awaited() {
+    let jobs = vec![after("pai", &["ja.instalado"])];
+    let rx = feed(vec![done("pai")]).await;
+    let local = Arc::new(FakeExec::new(5));
+    let sink = RecSink::default();
+    let res = tokio::time::timeout(
+        Duration::from_secs(5),
+        scheduler::run(jobs, rx, local.clone(), Err(ElevationError::Denied), cfg(), &sink),
+    )
+    .await
+    .unwrap();
+    assert_eq!(res, vec![installed("pai")]);
+}
+
+#[tokio::test]
+async fn dependency_cycle_fails_instead_of_hanging() {
+    let jobs = vec![after("a", &["b"]), after("b", &["a"])];
+    let rx = feed(vec![done("a"), done("b")]).await;
+    let local = Arc::new(FakeExec::new(5));
+    let sink = RecSink::default();
+    let res = tokio::time::timeout(
+        Duration::from_secs(5),
+        scheduler::run(jobs, rx, local.clone(), Err(ElevationError::Denied), cfg(), &sink),
+    )
+    .await
+    .unwrap();
+    assert!(res.iter().all(|r| matches!(r, JobResult::Failed { stage: Stage::Install, .. })), "{res:?}");
+    assert!(local.calls().is_empty());
 }

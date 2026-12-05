@@ -28,6 +28,7 @@ fn job(id: &str, url: String, body: &[u8]) -> InstallJob {
         success_codes: vec![0],
         auto_pin: false,
         fallback_reason: None,
+        after: Vec::new(),
     }
 }
 

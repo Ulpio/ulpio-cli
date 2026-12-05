@@ -35,6 +35,7 @@ fn job(id: &str) -> InstallJob {
         success_codes: vec![0],
         auto_pin: false,
         fallback_reason: None,
+        after: Vec::new(),
     }
 }
 
