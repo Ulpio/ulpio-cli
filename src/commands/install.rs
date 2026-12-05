@@ -1,7 +1,8 @@
 //! `ulpio install`: resolve nomes, busca manifests, mostra o plano, baixa e instala.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -14,7 +15,7 @@ use crate::catalog::index::{Catalog, CatalogPackage, DEFAULT_INDEX_MAX_AGE, ensu
 use crate::catalog::manifest::{fetch_manifest, fetch_version_entry};
 use crate::commands::pipeline::{self, OnInstalled, Planned, Problems, RunOptions};
 use crate::elevate::{ElevationError, Executor, LocalExecutor};
-use crate::exec::arp::{PortableArp, UNINSTALL_KEY, write_portable_entry};
+use crate::exec::arp::{PortableArp, UNINSTALL_KEY, delete_portable_entry, write_portable_entry};
 use crate::installed::ArpEntry;
 use crate::paths::Paths;
 use crate::resolve::{Chooser, resolve_all, settle};
@@ -46,6 +47,8 @@ pub trait SystemOps: Send + Sync {
     fn ensure_on_path(&self, dir: &Path) -> Result<bool>;
     /// Grava a entrada de um app portátil em Apps & Features (HKCU).
     fn register_portable(&self, rec: &PortableArp) -> Result<()>;
+    /// Apaga a entrada `Ulpio_<id>` de Apps & Features (HKCU); ausente não é erro.
+    fn unregister_portable(&self, id: &str) -> Result<()>;
     /// `true` se o processo já roda elevado (aí nenhum helper/UAC é necessário).
     fn is_elevated(&self) -> bool;
     /// Caminhos dos executáveis dos processos em execução (os que não puderem ser abertos ficam de fora).
@@ -70,6 +73,17 @@ impl SystemOps for RealSystem {
         use winreg::enums::HKEY_CURRENT_USER;
         let (base, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(UNINSTALL_KEY)?;
         write_portable_entry(&base, rec)
+    }
+
+    fn unregister_portable(&self, id: &str) -> Result<()> {
+        use winreg::RegKey;
+        use winreg::enums::{HKEY_CURRENT_USER, KEY_ALL_ACCESS};
+        let base = match RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(UNINSTALL_KEY, KEY_ALL_ACCESS) {
+            Ok(k) => k,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        delete_portable_entry(&base, id)
     }
 
     fn is_elevated(&self) -> bool {
@@ -101,7 +115,7 @@ pub fn http_client() -> Result<reqwest::Client> {
         .build()?)
 }
 
-async fn plan_one(
+pub(crate) async fn plan_one(
     client: &reqwest::Client,
     paths: &Paths,
     src: &CatalogSource,
@@ -188,27 +202,43 @@ pub async fn install(
         hint_command: "install",
     };
     let problems = Problems { failures, skipped };
-    let hook = SaveToDb { db: Mutex::new(db), file: paths.packages_file() };
-    pipeline::execute(paths, &client, planned, problems, opts, ui, sys, &hook, started).await
+    let hook = SaveToDb {
+        db: Mutex::new(db),
+        file: paths.packages_file(),
+        changed: AtomicBool::new(false),
+        pins: HashMap::new(),
+    };
+    let result = pipeline::execute(paths, &client, planned, problems, opts, ui, sys, &hook, started).await;
+    if hook.changed.load(Ordering::SeqCst) {
+        crate::sync::write_sync(paths, ui);
+    }
+    result
 }
 
 /// Registra cada pacote instalado em `packages.toml` assim que ele termina.
-struct SaveToDb {
-    db: Mutex<PackageDb>,
-    file: PathBuf,
+pub(crate) struct SaveToDb {
+    pub db: Mutex<PackageDb>,
+    pub file: PathBuf,
+    /// Marcado a cada pacote registrado: o comando reescreve a lista sincronizada no fim.
+    pub changed: AtomicBool,
+    /// ID minúsculo → `(pinned, auto_pinned)`: valores do arquivo do `restore`, que
+    /// substituem os do `job.auto_pin`. Vazio no `install`.
+    pub pins: HashMap<String, (bool, bool)>,
 }
 
 impl OnInstalled for SaveToDb {
     fn installed(&self, p: &Planned, _reboot: bool) -> Result<()> {
         let id = &p.job.package_id;
         let mut db = self.db.lock().unwrap();
+        let (pinned, auto_pinned) = self.pins.get(&id.to_lowercase()).copied().unwrap_or((p.job.auto_pin, p.job.auto_pin));
         db.upsert(ManagedPackage {
             id: id.clone(),
             source: "winget".into(),
             alias: (!p.input.eq_ignore_ascii_case(id)).then(|| p.input.clone()),
-            pinned: p.job.auto_pin,
-            auto_pinned: p.job.auto_pin,
+            pinned,
+            auto_pinned,
         });
+        self.changed.store(true, Ordering::SeqCst);
         db.save(&self.file).with_context(|| format!("não foi possível gravar {}", self.file.display()))
     }
 }

@@ -1,9 +1,13 @@
 //! Comandos do usuário.
 
 pub mod config;
+pub mod export;
 pub mod info;
 pub mod list;
 pub mod install;
 pub mod pin;
 pub mod pipeline;
+pub mod remove;
+pub mod restore;
+pub mod search;
 pub mod update;

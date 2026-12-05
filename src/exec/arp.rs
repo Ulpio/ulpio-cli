@@ -29,8 +29,21 @@ pub fn write_portable_entry(base: &RegKey, rec: &PortableArp) -> Result<()> {
     )?;
     k.set_value("NoModify", &1u32)?;
     k.set_value("NoRepair", &1u32)?;
-    // Até o `ulpio remove` existir (P3), o Desinstalar de Configurações falharia.
-    k.set_value("NoRemove", &1u32)?;
+    // Entradas do P2 traziam `NoRemove=1`; agora o Desinstalar chama `ulpio remove`.
+    match k.delete_value("NoRemove") {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
     k.set_value("UlpioPackageId", &rec.id)?;
     Ok(())
+}
+
+/// Apaga a subchave `Ulpio_<id>` sob `base`; ausente não é erro.
+pub fn delete_portable_entry(base: &RegKey, id: &str) -> Result<()> {
+    match base.delete_subkey_all(format!("Ulpio_{id}")) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
 }

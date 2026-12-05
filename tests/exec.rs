@@ -214,3 +214,20 @@ fn portable_alias_owned_by_other_package_is_rejected() {
     let files = [PortableFile { rel_path: None, alias: "stray".into() }];
     assert!(portable::install(&paths, "P.A", &files, &src, false).is_err());
 }
+
+#[test]
+fn portable_uninstall_removes_own_links_only() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = Paths::with_root(d.path().join("root"));
+    paths.ensure_dirs().unwrap();
+    let zip = d.path().join("a.zip");
+    make_zip(&zip, "bin/jq.exe", b"v1");
+    portable::install(&paths, "jqlang.jq", &[pf("bin/jq.exe", "jq")], &zip, true).unwrap();
+    std::fs::write(paths.bin_dir().join("other.exe"), b"x").unwrap();
+    portable::uninstall(&paths, "jqlang.jq").unwrap();
+    assert!(!paths.apps_dir().join("jqlang.jq").exists());
+    assert!(!paths.bin_dir().join("jq.exe").exists());
+    assert!(paths.bin_dir().join("other.exe").exists());
+    // já removido: não é erro
+    portable::uninstall(&paths, "jqlang.jq").unwrap();
+}

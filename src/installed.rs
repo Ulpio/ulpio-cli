@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
 use winreg::RegKey;
 use winreg::enums::{
     HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY,
@@ -10,6 +11,21 @@ use winreg::enums::{
 
 use crate::catalog::manifest::Scope;
 use crate::exec::arp::UNINSTALL_KEY;
+
+/// Comandos de desinstalação gravados na chave (`QuietUninstallString` e `UninstallString`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UninstallInfo {
+    pub quiet: Option<String>,
+    pub command: Option<String>,
+}
+
+/// Onde a entrada mora: `HKLM` (vista 64 ou 32 bits) ou `HKCU`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArpKey {
+    pub machine: bool,
+    pub wow32: bool,
+    pub key_name: String,
+}
 
 /// Uma entrada de Apps & Features.
 #[derive(Debug, Clone)]
@@ -25,6 +41,19 @@ pub struct ArpEntry {
     pub ulpio_id: Option<String>,
     /// Instalação do Windows Installer (valor `WindowsInstaller` = 1): o update só usa MSI/WiX.
     pub msi: bool,
+    /// Entrada lida da vista de 32 bits do HKLM (`WOW6432Node`).
+    pub wow32: bool,
+    pub uninstall: UninstallInfo,
+}
+
+impl ArpEntry {
+    pub fn key(&self) -> ArpKey {
+        ArpKey {
+            machine: self.scope == Scope::Machine,
+            wow32: self.wow32,
+            key_name: self.key_name.clone(),
+        }
+    }
 }
 
 fn str_value(k: &RegKey, name: &str) -> Option<String> {
@@ -44,8 +73,37 @@ fn parse_icon(raw: &str) -> PathBuf {
     PathBuf::from(s.trim_matches('"'))
 }
 
+fn uninstall_info(k: &RegKey) -> UninstallInfo {
+    UninstallInfo {
+        quiet: str_value(k, "QuietUninstallString"),
+        command: str_value(k, "UninstallString"),
+    }
+}
+
+/// Abre `Uninstall\<key_name>` para leitura, na hive e vista indicadas por `k`.
+pub fn open_uninstall_key(k: &ArpKey) -> std::io::Result<RegKey> {
+    if k.key_name.trim().is_empty() || k.key_name.contains(['\\', '/']) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "nome de chave inválido",
+        ));
+    }
+    let (hive, view) = match (k.machine, k.wow32) {
+        (true, true) => (HKEY_LOCAL_MACHINE, KEY_WOW64_32KEY),
+        (true, false) => (HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY),
+        (false, _) => (HKEY_CURRENT_USER, 0),
+    };
+    RegKey::predef(hive)
+        .open_subkey_with_flags(format!(r"{UNINSTALL_KEY}\{}", k.key_name), KEY_READ | view)
+}
+
+/// Comandos de desinstalação atuais da chave; `None` se ela não existe mais.
+pub fn read_uninstall_info(k: &ArpKey) -> Option<UninstallInfo> {
+    open_uninstall_key(k).ok().map(|r| uninstall_info(&r))
+}
+
 /// Lê as subchaves de `base`, ignorando componentes de sistema, patches e entradas sem nome.
-pub fn read_entries(base: &RegKey, scope: Scope) -> Vec<ArpEntry> {
+pub fn read_entries(base: &RegKey, scope: Scope, wow32: bool) -> Vec<ArpEntry> {
     let mut out = Vec::new();
     for name in base.enum_keys().flatten() {
         let Ok(k) = base.open_subkey_with_flags(&name, KEY_READ) else {
@@ -70,6 +128,8 @@ pub fn read_entries(base: &RegKey, scope: Scope) -> Vec<ArpEntry> {
             scope,
             ulpio_id: str_value(&k, "UlpioPackageId"),
             msi: k.get_value::<u32, _>("WindowsInstaller").ok() == Some(1),
+            wow32,
+            uninstall: uninstall_info(&k),
         });
     }
     out
@@ -81,12 +141,12 @@ pub fn read_all() -> Vec<ArpEntry> {
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
     for view in [KEY_WOW64_64KEY, KEY_WOW64_32KEY] {
         if let Ok(k) = hklm.open_subkey_with_flags(UNINSTALL_KEY, KEY_READ | view) {
-            out.extend(read_entries(&k, Scope::Machine));
+            out.extend(read_entries(&k, Scope::Machine, view == KEY_WOW64_32KEY));
         }
     }
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     if let Ok(k) = hkcu.open_subkey_with_flags(UNINSTALL_KEY, KEY_READ) {
-        out.extend(read_entries(&k, Scope::User));
+        out.extend(read_entries(&k, Scope::User, false));
     }
     out
 }

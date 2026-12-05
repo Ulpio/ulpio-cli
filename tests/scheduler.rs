@@ -80,6 +80,9 @@ impl Executor for FakeExec {
         self.current.fetch_sub(1, Ordering::SeqCst);
         self.outcomes.get(&job.package_id).cloned().unwrap_or(InstallOutcome::Success)
     }
+    async fn uninstall(&self, _job: ulpio::exec::uninstall::UninstallJob) -> InstallOutcome {
+        InstallOutcome::Success
+    }
 }
 
 #[derive(Default)]

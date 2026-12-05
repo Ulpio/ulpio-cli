@@ -127,3 +127,37 @@ fn extract_zip(src: &Path, dest: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+/// Links de `bin/` que são hardlinks de arquivos em `apps/{id}` (os aliases do pacote).
+/// Vazio se o diretório não existe ou o ID é inválido.
+pub fn owned_links(paths: &Paths, id: &str) -> Vec<PathBuf> {
+    let Ok(id) = safe_segment(id) else { return Vec::new() };
+    let dest = paths.apps_dir().join(id);
+    let mut owned = Vec::new();
+    collect_identities(&dest, &mut owned);
+    if owned.is_empty() {
+        return Vec::new();
+    }
+    let Ok(rd) = std::fs::read_dir(paths.bin_dir()) else { return Vec::new() };
+    rd.flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && file_identity(p).is_some_and(|i| owned.contains(&i)))
+        .collect()
+}
+
+/// Remove `apps/{id}` e os links de `bin/` que apontam para arquivos dele; links de outros
+/// programas ficam intactos. Diretório ausente não é erro. O diretório sai primeiro: se o app
+/// estiver travado, os links continuam no lugar.
+pub fn uninstall(paths: &Paths, id: &str) -> Result<()> {
+    let id = safe_segment(id)?;
+    let dest = paths.apps_dir().join(id);
+    if !dest.exists() {
+        return Ok(());
+    }
+    let links = owned_links(paths, id);
+    std::fs::remove_dir_all(&dest).with_context(|| format!("removendo {}", dest.display()))?;
+    for p in links {
+        std::fs::remove_file(&p).with_context(|| format!("removendo {}", p.display()))?;
+    }
+    Ok(())
+}

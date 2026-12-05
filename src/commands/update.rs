@@ -18,7 +18,7 @@ use crate::commands::pipeline::{self, OnInstalled, Planned, Problems, RunOptions
 use crate::config::{Config, UpdateScope};
 use crate::detect::{detect_all, detect_ids, legacy_portable};
 use crate::installed::ArpEntry;
-use crate::inuse::{app_dir, expand_install_location, is_in_use, is_running};
+use crate::inuse::app_in_use;
 use crate::paths::{Paths, safe_segment};
 use crate::resolve::{Chooser, resolve_all, settle};
 use crate::select::{InstallJob, JobAction, SelectError, Tech, build_job_for_scope, host_arch, select_installer_for};
@@ -327,18 +327,14 @@ fn cheap_checks(
 /// Algum processo roda do diretório do app ou, para portáteis, de `apps\<id>` ou de um
 /// alias em `bin\` (hard link: o processo aparece com o caminho do link).
 fn in_use(paths: &Paths, entry: &ArpEntry, job: &InstallJob, default_loc: Option<&str>, running: &[PathBuf]) -> bool {
-    if app_dir(entry).is_some_and(|d| is_in_use(&d, running)) {
-        return true;
-    }
-    // MSI sem InstallLocation/DisplayIcon: o manifest informa o diretório padrão.
-    if default_loc.and_then(expand_install_location).is_some_and(|d| is_in_use(&d, running)) {
-        return true;
-    }
-    let JobAction::Portable { files, .. } = &job.action else {
-        return false;
+    let (dir, links) = match &job.action {
+        JobAction::Portable { files, .. } => (
+            safe_segment(&job.package_id).ok().map(|id| paths.apps_dir().join(id)),
+            files.iter().map(|f| paths.bin_dir().join(format!("{}.exe", f.alias))).collect(),
+        ),
+        _ => (None, Vec::new()),
     };
-    safe_segment(&job.package_id).is_ok_and(|id| is_in_use(&paths.apps_dir().join(id), running))
-        || files.iter().any(|f| is_running(&paths.bin_dir().join(format!("{}.exe", f.alias)), running))
+    app_in_use(entry, default_loc, dir.as_deref(), &links, running)
 }
 
 async fn latest_manifest(

@@ -4,7 +4,9 @@ use std::path::PathBuf;
 
 use ulpio::catalog::manifest::Scope;
 use ulpio::exec::arp::{PortableArp, write_portable_entry};
-use ulpio::installed::{normalize_name, normalize_publisher, read_entries};
+use ulpio::installed::{
+    ArpKey, UninstallInfo, normalize_name, normalize_publisher, open_uninstall_key, read_entries, read_uninstall_info,
+};
 use winreg::RegKey;
 use winreg::enums::HKEY_CURRENT_USER;
 
@@ -72,7 +74,7 @@ fn reads_and_filters_entries() {
     let (noname, _) = b.key.create_subkey("NoName").unwrap();
     noname.set_value("DisplayVersion", &"1.0").unwrap();
 
-    let entries = read_entries(&b.key, Scope::User);
+    let entries = read_entries(&b.key, Scope::User, false);
     assert_eq!(entries.len(), 1);
     let e = &entries[0];
     assert_eq!(e.key_name, "Git_is1");
@@ -95,7 +97,7 @@ fn reads_ulpio_marker() {
         ulpio_exe: PathBuf::from(r"C:\ulpio\ulpio.exe"),
     };
     write_portable_entry(&b.key, &rec).unwrap();
-    let entries = read_entries(&b.key, Scope::User);
+    let entries = read_entries(&b.key, Scope::User, false);
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].ulpio_id.as_deref(), Some("jqlang.jq"));
     assert_eq!(entries[0].install_location, Some(PathBuf::from(r"C:\ulpio\apps\jqlang.jq")));
@@ -113,9 +115,50 @@ fn reads_windows_installer_flag() {
     zero.set_value("DisplayName", &"Zero").unwrap();
     zero.set_value("WindowsInstaller", &0u32).unwrap();
 
-    let entries = read_entries(&b.key, Scope::Machine);
+    let entries = read_entries(&b.key, Scope::Machine, false);
     let msi_of = |k: &str| entries.iter().find(|e| e.key_name == k).unwrap().msi;
     assert!(msi_of("{23170F69-40C1-2702-2604-000001000000}"));
     assert!(!msi_of("7-Zip"));
     assert!(!msi_of("Zero"));
+}
+
+#[test]
+fn reads_uninstall_strings_and_trims_empty() {
+    let b = TestBase::new();
+    let (k, _) = b.key.create_subkey("App").unwrap();
+    k.set_value("DisplayName", &"App").unwrap();
+    k.set_value("QuietUninstallString", &"  ").unwrap();
+    k.set_value("UninstallString", &r#""C:\x\unins000.exe""#).unwrap();
+    let entries = read_entries(&b.key, Scope::User, false);
+    assert_eq!(
+        entries[0].uninstall,
+        UninstallInfo { quiet: None, command: Some(r#""C:\x\unins000.exe""#.into()) }
+    );
+}
+
+#[test]
+fn key_reports_hive_and_view() {
+    let b = TestBase::new();
+    let (k, _) = b.key.create_subkey("App").unwrap();
+    k.set_value("DisplayName", &"App").unwrap();
+    let e = &read_entries(&b.key, Scope::Machine, true)[0];
+    assert!(e.wow32);
+    assert_eq!(e.key(), ArpKey { machine: true, wow32: true, key_name: "App".into() });
+    let e = &read_entries(&b.key, Scope::User, false)[0];
+    assert_eq!(e.key(), ArpKey { machine: false, wow32: false, key_name: "App".into() });
+}
+
+#[test]
+fn open_uninstall_key_rejects_empty_and_separators() {
+    for name in ["", "  ", "a\\b", "a/b"] {
+        let k = ArpKey { machine: false, wow32: false, key_name: name.into() };
+        let err = open_uninstall_key(&k).err().unwrap_or_else(|| panic!("{name:?} aceito"));
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{name:?}");
+    }
+}
+
+#[test]
+fn read_uninstall_info_none_for_missing_key() {
+    let k = ArpKey { machine: false, wow32: false, key_name: format!("ulpio-inexistente-{}", uuid::Uuid::new_v4()) };
+    assert_eq!(read_uninstall_info(&k), None);
 }

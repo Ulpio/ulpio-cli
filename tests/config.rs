@@ -51,7 +51,7 @@ fn missing_file_is_default() {
 fn roundtrip() {
     let d = tempfile::tempdir().unwrap();
     let f = d.path().join("config.toml");
-    let c = Config { update_scope: UpdateScope::All, first_run_asked: true };
+    let c = Config { update_scope: UpdateScope::All, first_run_asked: true, ..Default::default() };
     c.save(&f).unwrap();
     assert!(std::fs::read_to_string(&f).unwrap().contains("update_scope = \"all\""));
     assert_eq!(Config::load(&f).unwrap(), c);
@@ -76,7 +76,7 @@ fn set_scope_marks_asked() {
     assert_eq!(c.update_scope, UpdateScope::All);
     assert!(c.first_run_asked);
     run_config(&paths, None, None, &ui).unwrap();
-    assert_eq!(ui.lines.lock().unwrap().last().unwrap(), "update-scope = all");
+    assert!(ui.lines.lock().unwrap().iter().any(|l| l == "update-scope = all"));
 }
 
 #[test]
@@ -92,4 +92,48 @@ fn invalid_value_fails() {
     );
     assert_eq!(run_config(&paths, s("foo"), None, &ui).unwrap(), 1);
     assert_eq!(ui.lines.lock().unwrap()[1], "erro: chave desconhecida: foo");
+}
+
+#[test]
+fn sync_path_must_be_absolute_and_writes_immediately() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = Paths::with_root(d.path().join("ulpio"));
+    let ui = MemUi::default();
+    assert_eq!(run_config(&paths, s("sync-path"), s(r"rel\x.toml"), &ui).unwrap(), 1);
+    assert!(ui.lines.lock().unwrap().last().unwrap().contains("sync-path precisa ser um caminho absoluto"));
+    let target = d.path().join("sync").join("lista.toml");
+    assert_eq!(run_config(&paths, s("sync-path"), s(target.to_str().unwrap()), &ui).unwrap(), 0);
+    assert!(target.exists());
+    assert_eq!(Config::load(&paths.config_file()).unwrap().sync_path.as_deref(), Some(target.as_path()));
+    run_config(&paths, None, None, &ui).unwrap();
+    assert!(ui.lines.lock().unwrap().iter().any(|l| l.starts_with("sync-path = ")));
+    assert_eq!(run_config(&paths, s("sync-path"), s("none"), &ui).unwrap(), 0);
+    assert_eq!(Config::load(&paths.config_file()).unwrap().sync_path, None);
+}
+
+#[test]
+fn sync_path_keeps_an_existing_list() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = Paths::with_root(d.path().join("ulpio"));
+    let ui = MemUi::default();
+    let target = d.path().join("lista.toml");
+    let body = "format = 1\n\n[[package]]\nid = \"Git.Git\"\nsource = \"winget\"\n";
+    std::fs::write(&target, body).unwrap();
+    assert_eq!(run_config(&paths, s("sync-path"), s(target.to_str().unwrap()), &ui).unwrap(), 0);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), body);
+    assert_eq!(Config::load(&paths.config_file()).unwrap().sync_path.as_deref(), Some(target.as_path()));
+    assert!(ui.lines.lock().unwrap().iter().any(|l| l.contains("já existe; rode ulpio restore")));
+}
+
+#[test]
+fn sync_path_refuses_an_existing_non_list_file() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = Paths::with_root(d.path().join("ulpio"));
+    let ui = MemUi::default();
+    let target = d.path().join("notas.txt");
+    std::fs::write(&target, "minhas notas").unwrap();
+    assert_eq!(run_config(&paths, s("sync-path"), s(target.to_str().unwrap()), &ui).unwrap(), 1);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "minhas notas");
+    assert_eq!(Config::load(&paths.config_file()).unwrap().sync_path, None);
+    assert!(ui.lines.lock().unwrap().iter().any(|l| l.contains("existe e não é uma lista do Ulpio")));
 }

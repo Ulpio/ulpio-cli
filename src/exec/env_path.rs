@@ -64,7 +64,7 @@ fn existing_path(r: std::io::Result<RegValue<'static>>) -> Result<(String, winre
     match r {
         Ok(v) => {
             let s = String::from_utf16_lossy(
-                &v.bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>(),
+                &v.bytes.as_chunks::<2>().0.iter().map(|&c| u16::from_le_bytes(c)).collect::<Vec<_>>(),
             );
             Ok((s.trim_end_matches('\0').to_string(), v.vtype))
         }

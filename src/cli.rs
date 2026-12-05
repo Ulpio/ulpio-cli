@@ -5,6 +5,8 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 
 use crate::commands::install::InstallArgs;
+use crate::commands::remove::RemoveArgs;
+use crate::commands::restore::RestoreArgs;
 use crate::commands::update::UpdateArgs;
 
 #[derive(Debug, Parser)]
@@ -20,6 +22,10 @@ pub enum Command {
     Install(InstallArgs),
     /// Atualiza os pacotes desatualizados (todos, ou os citados)
     Update(UpdateArgs),
+    /// Desinstala pacotes em silêncio e os tira da lista
+    Remove(RemoveArgs),
+    /// Instala os pacotes de uma lista exportada (arquivo, URL ou o sync-path)
+    Restore(RestoreArgs),
     /// Fixa pacotes: `ulpio update` não os atualiza
     Pin {
         #[arg(required = true)]
@@ -32,10 +38,20 @@ pub enum Command {
     },
     /// Lista os pacotes gerenciados com a versão instalada
     List,
+    /// Procura pacotes no catálogo (marca os gerenciados)
+    Search {
+        #[arg(required = true)]
+        terms: Vec<String>,
+    },
     /// Mostra detalhes de um pacote
     Info {
         /// ID, moniker, nome ou alias
         pkg: String,
+    },
+    /// Exporta a lista de pacotes (TOML) para um arquivo, `-` (tela) ou o sync-path
+    Export {
+        /// Arquivo de destino; `-` imprime na tela
+        file: Option<PathBuf>,
     },
     /// Mostra ou altera configurações (ex.: `ulpio config update-scope all`)
     Config {

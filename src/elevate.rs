@@ -2,7 +2,7 @@
 //!
 //! O helper é o próprio `ulpio.exe` aberto com `runas` (um único UAC por operação) e fala
 //! com o processo pai por um named pipe com nome aleatório, em linhas JSON:
-//! `Request { job_id, job, file, verify_hash }` → `Response { job_id, outcome }`.
+//! `Request { job_id, work }` (instalação ou desinstalação) → `Response { job_id, outcome }`.
 //! As respostas podem chegar fora de ordem; o cliente as casa pelo `job_id`.
 
 use std::collections::HashMap;
@@ -36,6 +36,7 @@ use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELL
 use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 use windows::core::{PCWSTR, w};
 
+use crate::exec::uninstall::{KNOWN_UNINSTALL_SWITCHES, UninstallAction, UninstallJob, is_guid, run_uninstall};
 use crate::exec::{InstallOutcome, run_job};
 use crate::paths::Paths;
 use crate::select::InstallJob;
@@ -52,9 +53,28 @@ pub const CHANGED_AFTER_DOWNLOAD: &str = "arquivo alterado após download";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Request {
     pub job_id: u64,
-    pub job: InstallJob,
-    pub file: PathBuf,
-    pub verify_hash: bool,
+    pub work: Work,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum Work {
+    Install { job: InstallJob, file: PathBuf, verify_hash: bool },
+    Uninstall(UninstallJob),
+}
+
+pub const INVALID_UNINSTALL: &str = "requisição de desinstalação inválida para o helper elevado";
+
+/// O helper nunca executa uma linha de comando vinda do pipe: só desinstala por chave
+/// de `HKLM` (a localização é relida no registro) ou por MSI com ProductCode em formato GUID.
+fn uninstall_allowed(job: &UninstallJob) -> bool {
+    match &job.action {
+        UninstallAction::Portable => false,
+        UninstallAction::Msi { product_code } => is_guid(product_code),
+        UninstallAction::Quiet { key } => key.machine && !key.key_name.trim().is_empty(),
+        UninstallAction::Command { key, switches } => {
+            key.machine && !key.key_name.trim().is_empty() && KNOWN_UNINSTALL_SWITCHES.contains(&switches.as_str())
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,6 +96,7 @@ pub enum ElevationError {
 #[async_trait]
 pub trait Executor: Send + Sync {
     async fn execute(&self, job: InstallJob, file: PathBuf, verify_hash: bool) -> InstallOutcome;
+    async fn uninstall(&self, job: UninstallJob) -> InstallOutcome;
 }
 
 /// Executa no próprio processo via `run_job` (em `spawn_blocking`). É também o executor
@@ -97,6 +118,13 @@ impl Executor for LocalExecutor {
         tokio::task::spawn_blocking(move || execute_blocking(&paths, &job, &file, verify_hash))
             .await
             .unwrap_or_else(|e| InstallOutcome::Failed { code: None, reason: format!("falha interna na instalação: {e}") })
+    }
+
+    async fn uninstall(&self, job: UninstallJob) -> InstallOutcome {
+        let paths = self.paths.clone();
+        tokio::task::spawn_blocking(move || run_uninstall(&paths, &job))
+            .await
+            .unwrap_or_else(|e| InstallOutcome::Failed { code: None, reason: format!("falha interna na desinstalação: {e}") })
     }
 }
 
@@ -218,7 +246,18 @@ fn lost(reason: &str) -> InstallOutcome {
 impl Executor for ElevatedExecutor {
     async fn execute(&self, job: InstallJob, file: PathBuf, verify_hash: bool) -> InstallOutcome {
         let job_id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let mut line = match serde_json::to_string(&Request { job_id, job, file, verify_hash }) {
+        self.send(job_id, Work::Install { job, file, verify_hash }).await
+    }
+
+    async fn uninstall(&self, job: UninstallJob) -> InstallOutcome {
+        let job_id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.send(job_id, Work::Uninstall(job)).await
+    }
+}
+
+impl ElevatedExecutor {
+    async fn send(&self, job_id: u64, work: Work) -> InstallOutcome {
+        let mut line = match serde_json::to_string(&Request { job_id, work }) {
             Ok(l) => l,
             Err(e) => return lost(&format!("falha ao serializar o job: {e}")),
         };
@@ -263,9 +302,15 @@ where
         let Ok(req) = serde_json::from_str::<Request>(&line) else { continue };
         let (exec, tx) = (executor.clone(), tx.clone());
         running.spawn(async move {
-            let Request { job_id, job, file, verify_hash } = req;
+            let Request { job_id, work } = req;
             // Supervisão: um pânico no executor ainda gera resposta.
-            let inner = tokio::spawn(async move { exec.execute(job, file, verify_hash).await });
+            let inner = tokio::spawn(async move {
+                match work {
+                    Work::Install { job, file, verify_hash } => exec.execute(job, file, verify_hash).await,
+                    Work::Uninstall(job) if uninstall_allowed(&job) => exec.uninstall(job).await,
+                    Work::Uninstall(_) => InstallOutcome::Failed { code: None, reason: INVALID_UNINSTALL.into() },
+                }
+            });
             let outcome = inner.await.unwrap_or_else(|e| InstallOutcome::Failed {
                 code: None,
                 reason: format!("falha interna no helper elevado: {e}"),

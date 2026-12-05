@@ -76,10 +76,10 @@ pub async fn fetch_manifest(
 ) -> Result<Manifest> {
     check_rel_path(&e.rel_path)?;
     let cached = paths.manifest_cache().join(&e.rel_path);
-    if let Ok(bytes) = std::fs::read(&cached) {
-        if Sha256::digest(&bytes).as_slice() == e.sha256 {
-            return parse_bytes(&bytes);
-        }
+    if let Ok(bytes) = std::fs::read(&cached)
+        && Sha256::digest(&bytes).as_slice() == e.sha256
+    {
+        return parse_bytes(&bytes);
     }
     let url = format!("{}/{}", src.base_url.trim_end_matches('/'), e.rel_path);
     let bytes = get_bytes(client, &url).await?;

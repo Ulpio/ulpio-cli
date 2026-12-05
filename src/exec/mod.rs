@@ -3,6 +3,7 @@
 pub mod arp;
 pub mod env_path;
 pub mod portable;
+pub mod uninstall;
 
 use std::fs::File;
 use std::os::windows::process::CommandExt;
@@ -43,7 +44,7 @@ pub fn run_job(paths: &Paths, job: &InstallJob, file: &Path) -> InstallOutcome {
                 let msi_log = msi_log_path(paths, id);
                 let args = msiexec_args(file, raw_args, &msi_log);
                 (
-                    run_installer_logged(Path::new("msiexec.exe"), &args, &job.success_codes, log.as_deref()),
+                    run_installer_logged(&msiexec_path(), &args, &job.success_codes, log.as_deref()),
                     Some(msi_log),
                 )
             } else {
@@ -66,6 +67,12 @@ pub fn run_job(paths: &Paths, job: &InstallJob, file: &Path) -> InstallOutcome {
             }
         }
     }
+}
+
+/// `msiexec.exe` por caminho absoluto (`%SystemRoot%\System32`), sem busca no PATH nem na pasta do ulpio.
+pub fn msiexec_path() -> PathBuf {
+    let root = std::env::var_os("SystemRoot").filter(|v| !v.is_empty()).unwrap_or_else(|| r"C:\Windows".into());
+    PathBuf::from(root).join("System32").join("msiexec.exe")
 }
 
 /// Argumentos do `msiexec` para instalar `file` com log verboso em `log`.
