@@ -269,6 +269,25 @@ async fn outdated_dependency_is_installed_first() {
 }
 
 #[tokio::test]
+async fn new_dependency_is_not_recorded_as_managed() {
+    // Frameworks/runtimes entram só como dependência: não viram pacote gerenciado (sem entrada
+    // em Apps & Features, o `list`/`update` os mostrariam como "não encontrado").
+    let e = env().await;
+    add_vcredist(&e);
+    mount(&e, &vcredist()).await;
+    mount(&e, &with_deps(go())).await;
+    let ui = MemUi::yes();
+    let mut sys = FakeSys::new(false);
+    sys.installed = vec![vcredist_entry("12.0")];
+    let code = install(&e.paths, &e.src, args(&["GoLang.Go"]), &NeverChooser, &ui, &sys).await.unwrap();
+    assert_eq!(code, 0, "{}", ui.text());
+    assert_eq!(*sys.exec.calls.lock().unwrap(), vec![VCREDIST.to_string(), "GoLang.Go".to_string()]);
+    let db = PackageDb::load(&e.paths.packages_file()).unwrap();
+    assert!(db.get(VCREDIST).is_none());
+    assert!(db.get("GoLang.Go").is_some());
+}
+
+#[tokio::test]
 async fn shared_dependency_is_planned_once() {
     let e = env().await;
     add_vcredist(&e);
@@ -292,7 +311,7 @@ async fn shared_dependency_is_planned_once() {
         assert_eq!(j.after, vec![VCREDIST.to_string()]);
     }
     let toml = std::fs::read_to_string(e.paths.packages_file()).unwrap();
-    assert!(toml.contains(VCREDIST), "{toml}");
+    assert!(!toml.contains(VCREDIST) && toml.contains("GoLang.Go"), "{toml}");
 }
 
 #[tokio::test]

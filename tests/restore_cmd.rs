@@ -267,7 +267,8 @@ async fn restore_installs_declared_dependencies_first() {
     assert!(t.contains("  Microsoft.VCRedist.2015+.x64 (14.40.0) [admin] (dependência de Discord.Discord)"), "{t}");
     assert_eq!(*sys.exec.calls.lock().unwrap(), vec![fake::VCREDIST.to_string(), "Discord.Discord".to_string()]);
     let db = PackageDb::load(&e.paths.packages_file()).unwrap();
-    assert!(db.get(fake::VCREDIST).is_some());
+    assert!(db.get(fake::VCREDIST).is_none());
+    assert!(db.get("Discord.Discord").is_some());
 }
 
 #[tokio::test]
