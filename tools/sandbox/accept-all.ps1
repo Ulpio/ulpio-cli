@@ -22,11 +22,15 @@ Write-Host ("alias existe: {0}" -f (Test-Path $alias))
 Step '1. config update-scope ulpio (marca a 1a execucao como respondida)'
 & $u config update-scope ulpio | Out-Host
 
+# Fallback: zip com instalador Inno dentro (o Ulpio nao roda; o winget sim) e sem dependencias.
+# (drsaint.WixTool.Red exige o recurso NetFx3 do Windows, que o winget nao ativa no Sandbox.)
+$fb = 'Greatis.DesktopSecretLock.Premium'
+
 Step 'P4.1-a. dry-run: deve mostrar "(winget, para o fallback de ...)"'
-Timed 'install --dry-run' { & $u install drsaint.WixTool.Red jqlang.jq --dry-run }
+Timed 'install --dry-run' { & $u install $fb jqlang.jq --dry-run }
 
 Step 'P4.1-b. install real: instala o winget e depois os pacotes (fallback real)'
-Timed 'install real' { & $u install drsaint.WixTool.Red jqlang.jq -y }
+Timed 'install real' { & $u install $fb jqlang.jq -y }
 
 Step 'P4.1-c. verificacao pos-install'
 try { $v = & $alias --version 2>&1; Write-Host ("winget (alias) --version: {0}" -f $v) } catch { Write-Host "winget (alias) falhou: $_" }
@@ -35,8 +39,8 @@ if ($cmd) {
   Write-Host ("Get-Command winget: {0}" -f $cmd.Source)
   try { $v = & winget --version 2>&1; Write-Host ("winget --version: {0}" -f $v) } catch { Write-Host "winget falhou: $_" }
 } else { Write-Host 'Get-Command winget: NAO encontrado' }
-Get-AppxPackage Microsoft.DesktopAppInstaller, Microsoft.VCLibs.140.00.UWPDesktop, Microsoft.VCLibs.140.00, Microsoft.WindowsAppRuntime.1.8 |
-  Select-Object Name, Version, PackageFamilyName | Format-Table -AutoSize | Out-Host
+'Microsoft.DesktopAppInstaller', 'Microsoft.VCLibs.140.00.UWPDesktop', 'Microsoft.VCLibs.140.00', 'Microsoft.WindowsAppRuntime.1.8' |
+  ForEach-Object { Get-AppxPackage -Name $_ } | Select-Object Name, Version, PackageFamilyName | Format-Table -AutoSize | Out-Host
 & $u list | Out-Host
 
 Step 'P4.1-d. repair winget (esperado: ja funciona, exit 0)'
@@ -47,9 +51,9 @@ Timed 'repair winget --force' { & $u repair winget --force -y }
 try { $v = & $alias --version 2>&1; Write-Host ("winget (alias) --version apos --force: {0}" -f $v) } catch { Write-Host "winget (alias) falhou: $_" }
 
 Step 'P4-A1. MSIX + dependencia: Windows Terminal (depende de Microsoft.UI.Xaml.2.8)'
-Get-AppxPackage *WindowsTerminal*, *UI.Xaml* | Select-Object Name, Version | Format-Table | Out-Host
+'*WindowsTerminal*', '*UI.Xaml*' | ForEach-Object { Get-AppxPackage -Name $_ } | Select-Object Name, Version | Format-Table | Out-Host
 Timed 'install terminal' { & $u install microsoft.windowsterminal -y }
-Get-AppxPackage *WindowsTerminal*, *UI.Xaml* | Select-Object Name, Version, PackageFamilyName | Format-Table | Out-Host
+'*WindowsTerminal*', '*UI.Xaml*' | ForEach-Object { Get-AppxPackage -Name $_ } | Select-Object Name, Version, PackageFamilyName | Format-Table | Out-Host
 & $u list | Out-Host
 & $u info microsoft.windowsterminal | Out-Host
 
@@ -59,7 +63,9 @@ Write-Host ("Terminal ainda instalado: {0}" -f [bool](Get-AppxPackage Microsoft.
 & $u list | Out-Host
 
 Step 'SPEC-10. criterio principal (9 pacotes)'
-$pkgs = 'discord','git','vscode','golang','sqlite','zen-browser','claude-desktop','claude-code','steam'
+# golang e claude-desktop sao ambiguos: com -y nao ha menu (no uso normal o usuario escolhe e o
+# Ulpio lembra), entao aqui vao os IDs exatos.
+$pkgs = 'discord','git','vscode','GoLang.Go','sqlite','zen-browser','Anthropic.Claude','claude-code','steam'
 Timed 'ulpio 9 pacotes' { & $u install @pkgs -y }
 if ($LASTEXITCODE -ne 0) {
   Step 'SPEC-10b. repete com --ignore-hash (os ja instalados aparecem como ja gerenciados)'
