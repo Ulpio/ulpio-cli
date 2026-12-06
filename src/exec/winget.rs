@@ -71,6 +71,8 @@ pub const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Roda `cmd` (stdin nulo, stdout capturado, stderr descartado, sem janela) e devolve a saída se
 /// ele terminar dentro de `limit`; senão mata o processo e devolve `None`. Erro ao iniciar: `None`.
+/// Só para saídas curtas: o stdout não é lido durante a espera, então um filho que encha o pipe
+/// trava e acaba morto como se tivesse estourado o prazo.
 pub fn output_with_timeout(cmd: &mut Command, limit: Duration) -> Option<Output> {
     let mut child = cmd
         .stdin(Stdio::null())

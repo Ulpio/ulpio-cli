@@ -31,7 +31,10 @@ Timed 'install real' { & $u install drsaint.WixTool.Red jqlang.jq -y }
 Step 'P4.1-c. verificacao pos-install'
 try { $v = & $alias --version 2>&1; Write-Host ("winget (alias) --version: {0}" -f $v) } catch { Write-Host "winget (alias) falhou: $_" }
 $cmd = Get-Command winget -ErrorAction SilentlyContinue
-if ($cmd) { Write-Host ("Get-Command winget: {0}" -f $cmd.Source) } else { Write-Host 'Get-Command winget: NAO encontrado' }
+if ($cmd) {
+  Write-Host ("Get-Command winget: {0}" -f $cmd.Source)
+  try { $v = & winget --version 2>&1; Write-Host ("winget --version: {0}" -f $v) } catch { Write-Host "winget falhou: $_" }
+} else { Write-Host 'Get-Command winget: NAO encontrado' }
 Get-AppxPackage Microsoft.DesktopAppInstaller, Microsoft.VCLibs.140.00.UWPDesktop, Microsoft.VCLibs.140.00, Microsoft.WindowsAppRuntime.1.8 |
   Select-Object Name, Version, PackageFamilyName | Format-Table -AutoSize | Out-Host
 & $u list | Out-Host
@@ -47,11 +50,13 @@ Step 'P4-A1. MSIX + dependencia: Windows Terminal (depende de Microsoft.UI.Xaml.
 Get-AppxPackage *WindowsTerminal*, *UI.Xaml* | Select-Object Name, Version | Format-Table | Out-Host
 Timed 'install terminal' { & $u install microsoft.windowsterminal -y }
 Get-AppxPackage *WindowsTerminal*, *UI.Xaml* | Select-Object Name, Version, PackageFamilyName | Format-Table | Out-Host
+& $u list | Out-Host
 & $u info microsoft.windowsterminal | Out-Host
 
 Step 'P4-A2. remove MSIX'
 Timed 'remove terminal' { & $u remove microsoft.windowsterminal -y }
 Write-Host ("Terminal ainda instalado: {0}" -f [bool](Get-AppxPackage Microsoft.WindowsTerminal))
+& $u list | Out-Host
 
 Step 'SPEC-10. criterio principal (9 pacotes)'
 $pkgs = 'discord','git','vscode','golang','sqlite','zen-browser','claude-desktop','claude-code','steam'
@@ -65,6 +70,7 @@ if ($LASTEXITCODE -ne 0) {
 Step 'P4-A7. ulpio sem nada para atualizar'
 Timed 'ulpio update -y' { & $u update -y }
 Timed 'ulpio (2a vez)' { & $u }
+& $u list | Out-Host
 
 Step 'Copia estado e logs para C:\out'
 Copy-Item "$env:LOCALAPPDATA\ulpio\packages.toml", "$env:LOCALAPPDATA\ulpio\aliases.toml" C:\out -ErrorAction SilentlyContinue

@@ -28,4 +28,4 @@ O script baixa o `ulpio.exe` da última release, confere o SHA256, instala em `%
 | `ulpio config [chave] [valor]` | Mostra ou altera configurações: `update-scope` (`ulpio`/`all`), `downloads`, `sync-path` |
 | `ulpio repair winget [--force]` | Instala (ou, com `--force`, reinstala) o winget (App Installer) pelo próprio Ulpio |
 
-Flags: `-y/--yes` (sem confirmações), `--dry-run` (só mostra o plano) e, em `install`/`update`/`restore`, `--ignore-hash [IDs...]` (tolera hash divergente do catálogo).
+Em `install`/`update`/`remove`/`restore`/`repair`: `-y/--yes` (sem confirmações) e `--dry-run` (só mostra o plano); em `install`/`update`/`restore`, `--ignore-hash [IDs...]` (tolera hash divergente do catálogo).
