@@ -312,7 +312,7 @@ O teste sem winget precisa de uma costura. `SystemOps` ganha `fn winget_availabl
 
     Uma dependência que não está no catálogo faz o **pai** falhar com `dependência <id> não encontrada no catálogo`.
   - Scheduler: um job com `after` não começa enquanto alguma dependência não tiver `JobResult::Installed`. Se uma dependência falhar, o job falha com `Stage::Install` e o motivo `dependência <id> falhou`, sem ser executado.
-  - Dependências instaladas entram no `packages.toml` como pacotes gerenciados comuns.
+  - Dependências instaladas entram no `packages.toml` como pacotes gerenciados comuns. *(Revisto no P4.2: dependência nova não é registrada — frameworks/runtimes não aparecem em Apps & Features e o `list`/`update` os mostravam como "não encontrado".)*
   - O `update` não expande dependências, como o winget.
 
 - [ ] **Step 1: Testes**

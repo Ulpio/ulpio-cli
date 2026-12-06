@@ -510,7 +510,9 @@ pub(crate) struct SaveToDb {
 
 impl OnInstalled for SaveToDb {
     /// Pacote já gerenciado (uma dependência replanejada) mantém o registro: alias e pins
-    /// continuam, salvo os pins da lista do `restore`.
+    /// continuam, salvo os pins da lista do `restore`. Uma dependência que ainda não era
+    /// gerenciada não é registrada: frameworks e runtimes não têm entrada em Apps & Features e
+    /// apareceriam como "não encontrado" no `list` e no `update`.
     fn installed(&self, p: &Planned, _reboot: bool) -> Result<()> {
         let id = &p.job.package_id;
         let mut db = self.db.lock().unwrap();
@@ -523,6 +525,7 @@ impl OnInstalled for SaveToDb {
                 }
                 m
             }
+            None if p.is_dep => return Ok(()),
             None => {
                 let (pinned, auto_pinned) = pins.unwrap_or((p.job.auto_pin, p.job.auto_pin));
                 ManagedPackage {
