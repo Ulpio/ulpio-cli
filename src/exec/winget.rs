@@ -4,7 +4,8 @@
 
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::catalog::manifest::Scope;
 use crate::exec::{CREATE_NO_WINDOW, InstallOutcome};
@@ -64,15 +65,38 @@ pub fn winget_path() -> Option<PathBuf> {
     })
 }
 
-/// Saída aparada de `winget --version` (exit 0), ou `None` se não há `winget.exe` ou ele falha.
-pub fn version() -> Option<String> {
-    let out = Command::new(winget_path()?)
-        .arg("--version")
+/// Prazo do `winget --version`: um alias quebrado ou o primeiro uso pedindo aceite de termos
+/// não pode travar o `install`/`repair`.
+pub const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Roda `cmd` (stdin nulo, stdout capturado, stderr descartado, sem janela) e devolve a saída se
+/// ele terminar dentro de `limit`; senão mata o processo e devolve `None`. Erro ao iniciar: `None`.
+pub fn output_with_timeout(cmd: &mut Command, limit: Duration) -> Option<Output> {
+    let mut child = cmd
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
-        .output()
+        .spawn()
         .ok()?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return child.wait_with_output().ok(),
+            Ok(None) if start.elapsed() < limit => std::thread::sleep(Duration::from_millis(50)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+/// Saída aparada de `winget --version` (exit 0), ou `None` se não há `winget.exe`, ele falha ou
+/// passa de [`VERSION_TIMEOUT`].
+pub fn version() -> Option<String> {
+    let out = output_with_timeout(Command::new(winget_path()?).arg("--version"), VERSION_TIMEOUT)?;
     if !out.status.success() {
         return None;
     }

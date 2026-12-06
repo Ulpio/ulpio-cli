@@ -95,3 +95,21 @@ fn not_found_reason_suggests_repair() {
         "instalador não suportado (x) e o winget não foi encontrado para o fallback; rode ulpio repair winget"
     );
 }
+
+#[test]
+fn output_with_timeout_kills_slow_process() {
+    let mut cmd = std::process::Command::new("cmd");
+    cmd.args(["/C", "ping -n 30 127.0.0.1 >NUL"]);
+    let t = std::time::Instant::now();
+    assert!(ulpio::exec::winget::output_with_timeout(&mut cmd, std::time::Duration::from_millis(500)).is_none());
+    assert!(t.elapsed() < std::time::Duration::from_secs(5));
+}
+
+#[test]
+fn output_with_timeout_returns_fast_output() {
+    let mut cmd = std::process::Command::new("cmd");
+    cmd.args(["/C", "echo v1.2.3"]);
+    let out = ulpio::exec::winget::output_with_timeout(&mut cmd, std::time::Duration::from_secs(5)).unwrap();
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "v1.2.3");
+}
