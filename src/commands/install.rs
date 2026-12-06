@@ -194,8 +194,15 @@ pub(crate) async fn plan_one(
     }
 }
 
-/// Quem pediu a dependência e se ela é o winget de um job do winget.
-type Requester = Option<(String, bool)>;
+/// Por que um pacote entrou no plano.
+enum Requester {
+    /// Pedido pelo usuário.
+    Root,
+    /// Dependência declarada do pacote dado.
+    Dependency(String),
+    /// O winget (App Installer) para o fallback do pacote dado.
+    WingetFor(String),
+}
 
 /// Um pacote do plano com as dependências ainda por expandir.
 struct Node {
@@ -247,9 +254,9 @@ pub(crate) async fn plan_with_dependencies(
     let mut failed: HashSet<String> = HashSet::new();
     let mut own_apps: Option<Vec<ArpEntry>> = None;
     let mut frameworks: Option<Vec<ArpEntry>> = None;
-    // (nome digitado, pacote, (dependente, a dependência é o winget de um job do winget))
+    // (nome digitado, pacote, por que entrou no plano)
     let mut level: Vec<(String, CatalogPackage, Requester)> =
-        roots.into_iter().map(|(input, pkg)| (input, pkg, None)).collect();
+        roots.into_iter().map(|(input, pkg)| (input, pkg, Requester::Root)).collect();
     for depth in 0..=MAX_DEP_DEPTH {
         if level.is_empty() {
             break;
@@ -264,15 +271,15 @@ pub(crate) async fn plan_with_dependencies(
             match r {
                 Ok((job, deps)) => {
                     let line = match &parent {
-                        None => root_line(&input, &job),
-                        Some((p, true)) => format!(
+                        Requester::Root => root_line(&input, &job),
+                        Requester::WingetFor(p) => format!(
                             "  {} ({}){} [{}] (winget, para o fallback de {p})",
                             job.package_id,
                             job.version,
                             via_winget(&job),
                             if job.elevated { "admin" } else { "user" }
                         ),
-                        Some((p, false)) => format!(
+                        Requester::Dependency(p) => format!(
                             "  {} ({}){} [{}] (dependência de {p})",
                             job.package_id,
                             job.version,
@@ -280,7 +287,7 @@ pub(crate) async fn plan_with_dependencies(
                             if job.elevated { "admin" } else { "user" }
                         ),
                     };
-                    let planned = Planned { input, name: pkg.name.clone(), job, line, is_dep: parent.is_some() };
+                    let planned = Planned { input, name: pkg.name.clone(), job, line, is_dep: !matches!(parent, Requester::Root) };
                     nodes.push(Node { planned, deps, failed: None });
                 }
                 Err(e) => {
@@ -339,7 +346,12 @@ pub(crate) async fn plan_with_dependencies(
                         Some(pkg) => {
                             let for_winget = parent_is_winget && pkg.id.eq_ignore_ascii_case(WINGET_PACKAGE_ID);
                             nodes[i].planned.job.after.push(pkg.id.clone());
-                            level.push((pkg.id.clone(), pkg, Some((parent.clone(), for_winget))));
+                            let why = if for_winget {
+                                Requester::WingetFor(parent.clone())
+                            } else {
+                                Requester::Dependency(parent.clone())
+                            };
+                            level.push((pkg.id.clone(), pkg, why));
                         }
                         None => {
                             nodes[i].failed.get_or_insert(format!("dependência {} não encontrada no catálogo", d.id));
