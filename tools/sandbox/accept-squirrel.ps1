@@ -44,7 +44,7 @@ foreach ($r in 1..3) {
   }
   $list = & $u list
   $list | Out-Host
-  if ($list -match 'não encontrado') { $good = $false }
+  if ($list -match 'o encontrado') { $good = $false }
   $dv = (Get-ItemProperty "$uninst\Discord" -ErrorAction SilentlyContinue).DisplayVersion
   $cv = (Get-ItemProperty "$uninst\AnthropicClaude" -ErrorAction SilentlyContinue).DisplayVersion
   if ($dv -and $dv -eq $cv) { Write-Host '  ! as duas entradas com a mesma versao (corrompido)' -ForegroundColor Red; $good = $false }
