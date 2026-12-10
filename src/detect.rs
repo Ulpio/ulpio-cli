@@ -27,11 +27,14 @@ pub struct Detected {
     pub entry: ArpEntry,
 }
 
-/// Ids candidatos para a entrada: marcador do Ulpio, depois ProductCode, depois nome + publisher.
+/// Ids candidatos para a entrada: marcador do Ulpio, PFN (pacotes MSIX, só por ele), depois ProductCode, depois nome + publisher.
 /// Para no primeiro passo que devolver algo.
 pub fn candidates(cat: &Catalog, e: &ArpEntry) -> Result<Vec<String>> {
     if let Some(id) = e.ulpio_id.as_deref().filter(|s| !s.is_empty()) {
         return Ok(vec![id.to_string()]);
+    }
+    if let Some(pfn) = e.msix.as_deref() {
+        return cat.ids_by_pfn(pfn);
     }
     let by_code = cat.ids_by_product_code(&e.key_name)?;
     if !by_code.is_empty() {
@@ -107,6 +110,7 @@ pub fn legacy_portable(paths: &Paths, id: &str) -> Option<Detected> {
         ulpio_id: Some(id.to_string()),
         msi: false,
         wow32: false,
+        msix: None,
         uninstall: UninstallInfo::default(),
     };
     Some(Detected { id: id.to_string(), version: None, entry })

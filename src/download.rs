@@ -14,7 +14,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Semaphore, mpsc};
 
 use crate::paths::{Paths, safe_segment};
-use crate::select::InstallJob;
+use crate::select::{InstallJob, JobAction};
 
 const CHANNEL_CAPACITY: usize = 256;
 const PROGRESS_BYTES: u64 = 64 * 1024;
@@ -29,7 +29,7 @@ pub struct DownloadOptions {
 
 impl Default for DownloadOptions {
     fn default() -> Self {
-        DownloadOptions { concurrency: 6, ignore_hash: HashSet::new() }
+        DownloadOptions { concurrency: crate::config::DEFAULT_DOWNLOADS, ignore_hash: HashSet::new() }
     }
 }
 
@@ -49,7 +49,8 @@ pub enum DownloadEvent {
 }
 
 /// Inicia os downloads; exige um runtime tokio ativo. Cada job termina com exatamente
-/// um evento `Done` ou `Failed`; o canal fecha quando todos terminam.
+/// um evento `Done` ou `Failed`; o canal fecha quando todos terminam. Jobs do winget não
+/// baixam nada (o winget baixa por conta própria): saem com `Done` e caminho vazio.
 pub fn spawn_downloads(
     client: reqwest::Client,
     paths: &Paths,
@@ -65,6 +66,10 @@ pub fn spawn_downloads(
             (tx.clone(), sem.clone(), client.clone(), ignore.clone(), cache.clone());
         tokio::spawn(async move {
             let id = job.package_id.clone();
+            if matches!(job.action, JobAction::Winget { .. }) {
+                let _ = tx.send(DownloadEvent::Done { package_id: id, path: PathBuf::new(), hash_ignored: false }).await;
+                return;
+            }
             let ignored = ignore.contains(&id.to_lowercase());
             let tx2 = tx.clone();
             // Supervisão: um pânico na tarefa interna ainda gera o evento terminal.

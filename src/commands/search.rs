@@ -18,7 +18,9 @@ pub async fn search(paths: &Paths, src: &CatalogSource, terms: &[String], ui: &d
     let client = http_client()?;
     let index = ensure_index(&client, paths, src, DEFAULT_INDEX_MAX_AGE).await?;
     let cat = Catalog::open(&index)?;
-    let found = cat.search(&term, SEARCH_LIMIT)?;
+    let mut found = cat.search(&term, SEARCH_LIMIT + 1)?;
+    let cut = found.len() > SEARCH_LIMIT;
+    found.truncate(SEARCH_LIMIT);
     if found.is_empty() {
         ui.line(&format!("Nada encontrado para '{term}'"));
         return Ok(1);
@@ -32,6 +34,9 @@ pub async fn search(paths: &Paths, src: &CatalogSource, terms: &[String], ui: &d
             line.push_str(" [gerenciado]");
         }
         ui.line(&line);
+    }
+    if cut {
+        ui.line(&format!(":: mais de {SEARCH_LIMIT} resultados; refine a busca"));
     }
     Ok(0)
 }

@@ -3,7 +3,7 @@
 use std::path::{Component, Path};
 
 use anyhow::{Context, Result, bail};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::CatalogSource;
@@ -178,7 +178,7 @@ pub enum Arch {
     Neutral,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Scope {
     User,
@@ -265,7 +265,8 @@ pub struct Installer {
     pub install_modes: Option<Vec<String>>,
     pub installer_url: Option<String>,
     pub installer_sha256: Option<String>,
-    pub dependencies: Option<serde_yaml::Value>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub dependencies: Option<Dependencies>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -290,15 +291,64 @@ pub struct Manifest {
     pub install_modes: Option<Vec<String>>,
     #[serde(default)]
     pub installers: Vec<Installer>,
-    /// Valor opaco; só interessa saber se declara `PackageDependencies`.
-    pub dependencies: Option<serde_yaml::Value>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub dependencies: Option<Dependencies>,
 }
 
-fn has_package_dependencies(v: &Option<serde_yaml::Value>) -> bool {
-    v.as_ref()
-        .and_then(|v| v.get("PackageDependencies"))
-        .and_then(|v| v.as_sequence())
-        .is_some_and(|s| !s.is_empty())
+/// `Dependencies` do manifest: só `PackageDependencies` interessa ao Ulpio.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct Dependencies {
+    #[serde(default)]
+    pub package_dependencies: Vec<RawPackageDependency>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct RawPackageDependency {
+    pub package_identifier: String,
+    #[serde(default, deserialize_with = "scalar_text")]
+    pub minimum_version: Option<String>,
+}
+
+/// Texto de um escalar: `MinimumVersion: 14.0` chega como número quando passa por `lenient`.
+fn scalar_text<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(match Option::<serde_yaml::Value>::deserialize(d)? {
+        Some(serde_yaml::Value::String(s)) => Some(s),
+        Some(serde_yaml::Value::Number(n)) => Some(n.to_string()),
+        _ => None,
+    })
+}
+
+/// Pacote do catálogo que precisa estar instalado (na versão mínima, se houver) antes deste.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageDependency {
+    pub id: String,
+    pub minimum_version: Option<String>,
+}
+
+/// Junta as listas sem repetir IDs (sem diferenciar maiúsculas); um ID repetido fica com a
+/// maior `MinimumVersion` declarada.
+fn merge_dependencies<'a>(lists: impl IntoIterator<Item = &'a Option<Dependencies>>) -> Vec<PackageDependency> {
+    let mut out: Vec<PackageDependency> = Vec::new();
+    for d in lists.into_iter().flatten().flat_map(|d| &d.package_dependencies) {
+        let id = d.package_identifier.trim();
+        if id.is_empty() {
+            continue;
+        }
+        let min = d.minimum_version.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(String::from);
+        match out.iter_mut().find(|o| o.id.eq_ignore_ascii_case(id)) {
+            Some(o) => {
+                if let Some(m) = min
+                    && o.minimum_version.as_deref().is_none_or(|cur| crate::version::compare(&m, cur).is_gt())
+                {
+                    o.minimum_version = Some(m);
+                }
+            }
+            None => out.push(PackageDependency { id: id.to_string(), minimum_version: min }),
+        }
+    }
+    out
 }
 
 impl Manifest {
@@ -314,10 +364,10 @@ impl Manifest {
             .collect()
     }
 
-    /// O manifest (raiz ou algum instalador) declara `Dependencies.PackageDependencies`.
-    pub fn declares_package_dependencies(&self) -> bool {
-        has_package_dependencies(&self.dependencies)
-            || self.installers.iter().any(|i| has_package_dependencies(&i.dependencies))
+    /// `Dependencies.PackageDependencies` da raiz e de todos os instaladores, sem duplicatas.
+    /// As de um instalador efetivo ficam em [`EffectiveInstaller::package_dependencies`].
+    pub fn package_dependencies(&self) -> Vec<PackageDependency> {
+        merge_dependencies(std::iter::once(&self.dependencies).chain(self.installers.iter().map(|i| &i.dependencies)))
     }
 }
 
@@ -339,6 +389,8 @@ pub struct EffectiveInstaller {
     pub require_explicit_upgrade: bool,
     /// `InstallationMetadata.DefaultInstallLocation` (pode conter `%VAR%`).
     pub default_install_location: Option<String>,
+    /// `PackageDependencies` da raiz e deste instalador, sem duplicatas.
+    pub package_dependencies: Vec<PackageDependency>,
 }
 
 impl Manifest {
@@ -412,6 +464,7 @@ impl Manifest {
                 .as_ref()
                 .and_then(|m| m.default_install_location.clone())
                 .or_else(|| self.installation_metadata.as_ref().and_then(|m| m.default_install_location.clone())),
+            package_dependencies: merge_dependencies([&self.dependencies, &i.dependencies]),
         })
     }
 }

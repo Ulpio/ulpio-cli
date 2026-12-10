@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use ulpio::exec::arp::{PortableArp, delete_portable_entry, write_portable_entry};
+use ulpio::exec::arp::{PortableArp, clear_legacy_no_remove, delete_portable_entry, write_portable_entry};
 use winreg::RegKey;
 use winreg::enums::{HKEY_CURRENT_USER, KEY_READ};
 
@@ -83,4 +83,21 @@ fn delete_portable_entry_removes_key_and_ignores_missing() {
     delete_portable_entry(&b.key, "jqlang.jq").unwrap();
     assert!(b.key.open_subkey_with_flags("Ulpio_jqlang.jq", KEY_READ).is_err());
     delete_portable_entry(&b.key, "jqlang.jq").unwrap();
+}
+
+#[test]
+fn clear_legacy_no_remove_only_touches_ulpio_keys() {
+    let b = TestBase::new();
+    let (a, _) = b.key.create_subkey("Ulpio_a").unwrap();
+    a.set_value("NoRemove", &1u32).unwrap();
+    let (c, _) = b.key.create_subkey("Ulpio_c").unwrap(); // já sem NoRemove
+    c.set_value("DisplayName", &"c").unwrap();
+    let (o, _) = b.key.create_subkey("Outro").unwrap();
+    o.set_value("NoRemove", &1u32).unwrap();
+    assert_eq!(clear_legacy_no_remove(&b.key), 1);
+    let a = b.key.open_subkey_with_flags("Ulpio_a", KEY_READ).unwrap();
+    assert!(a.get_value::<u32, _>("NoRemove").is_err());
+    let o = b.key.open_subkey_with_flags("Outro", KEY_READ).unwrap();
+    assert_eq!(o.get_value::<u32, _>("NoRemove").unwrap(), 1);
+    assert_eq!(clear_legacy_no_remove(&b.key), 0);
 }

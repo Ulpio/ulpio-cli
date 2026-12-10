@@ -13,7 +13,7 @@ use ulpio::catalog::manifest::Scope;
 use ulpio::commands::update::{UpdateArgs, update};
 use ulpio::config::{Config, UpdateScope};
 use ulpio::installed::ArpEntry;
-use ulpio::select::JobAction;
+use ulpio::select::{JobAction, WingetMode};
 use ulpio::resolve::NeverChooser;
 use ulpio::state::{ManagedPackage, PackageDb};
 
@@ -31,6 +31,7 @@ fn entry(key: &str, name: &str, ver: Option<&str>, publisher: Option<&str>, scop
         ulpio_id: None,
         msi: false,
         wow32: false,
+        msix: None,
         uninstall: Default::default(),
     }
 }
@@ -100,6 +101,25 @@ async fn up_to_date_says_nothing_to_update_without_prompt() {
     assert_eq!(code, 0, "{}", ui.text());
     assert!(ui.text().contains(":: Nada para atualizar"), "{}", ui.text());
     assert_eq!(ui.prompts.load(Ordering::SeqCst), 0);
+    // Limpeza do NoRemove do P2: uma vez por execução, em silêncio.
+    assert_eq!(sys.clear_calls.load(Ordering::SeqCst), 1);
+    assert!(!ui.text().contains("NoRemove"), "{}", ui.text());
+}
+
+#[tokio::test]
+async fn dry_run_does_not_clear_legacy_no_remove() {
+    let e = env().await;
+    mount(&e, &no_download(sqlite(portable_zip()))).await;
+    manage(&e, &[("SQLite.SQLite", false)]);
+    let ui = MemUi::yes();
+    let sys = sys_with(vec![sqlite_entry(Some("3.40.0"))]);
+    let mut a = args(&[]);
+    a.dry_run = true;
+    set_scope(&e, UpdateScope::Ulpio);
+    let code = update(&e.paths, &e.src, a, &NeverChooser, &ui, &sys).await.unwrap();
+    assert_eq!(code, 0, "{}", ui.text());
+    assert!(ui.text().contains("SQLite.SQLite  3.40.0 → 3.45.0"), "{}", ui.text());
+    assert_eq!(sys.clear_calls.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -475,4 +495,76 @@ async fn msi_in_use_detected_via_manifest_default_install_location() {
     let t = ui.text();
     assert_eq!(code, 0, "{t}");
     assert!(t.contains("= GoLang.Go: em uso"), "{t}");
+}
+
+/// Instalação MSIX (entrada por PFN) + manifest com nullsoft e MSIX: o update usa o MSIX, por usuário e
+/// sem UAC, mesmo com `Scope: machine` no manifest.
+#[tokio::test]
+async fn update_of_msix_app_keeps_msix() {
+    let e = env().await;
+    let p = Pkg { id: "Microsoft.WindowsTerminal", version: "2.0.0.0", kind: Kind::ExeAndMsix, ..go() };
+    mount(&e, &p).await;
+    manage(&e, &[("Microsoft.WindowsTerminal", false)]);
+    let t = ArpEntry {
+        msix: Some("Microsoft.WindowsTerminal_8wekyb3d8bbwe".into()),
+        ..entry("Microsoft.WindowsTerminal_1.0.0.0_x64__8wekyb3d8bbwe", "Windows Terminal", Some("1.0.0.0"), Some("Microsoft Corporation"), Scope::User)
+    };
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![t]));
+    let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    let out = ui.text();
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("  Microsoft.WindowsTerminal  1.0.0.0 → 2.0.0.0 [user]"), "{out}");
+    assert_eq!(*sys.local_args.lock().unwrap(), vec!["<msix>".to_string()], "{out}");
+    assert!(sys.exec.calls.lock().unwrap().is_empty(), "MSIX nunca vai ao helper elevado");
+}
+
+#[tokio::test]
+async fn scope_mismatch_is_never_fallback() {
+    let e = env().await;
+    mount(&e, &no_download(go())).await; // manifest só tem instalador machine
+    manage(&e, &[("GoLang.Go", false)]);
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![go_entry("1.21.0", Scope::User)]));
+    let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("= GoLang.Go: sem instalador para o escopo user"), "{t}");
+    assert!(!t.contains("via winget"), "{t}");
+    assert!(!sys.exec.actions.lock().unwrap().iter().any(|a| matches!(a, JobAction::Winget { .. })));
+    assert!(sys.local_args.lock().unwrap().is_empty());
+}
+
+fn go_pwa() -> Pkg {
+    Pkg { id: "GoLang.Go", version: "1.22.0", kind: Kind::Pwa, body: b"pwa".to_vec(), declared: None, expect_downloads: Some(0), deps: false, extra: "" }
+}
+
+#[tokio::test]
+async fn unsupported_update_falls_back_to_winget_upgrade_in_entry_scope() {
+    let e = env().await;
+    mount(&e, &go_pwa()).await;
+    manage(&e, &[("GoLang.Go", false)]);
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![go_entry("1.21.0", Scope::Machine)]));
+    let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("GoLang.Go  1.21.0 → 1.22.0 (via winget) [admin]"), "{t}");
+    assert!(t.contains("+ GoLang.Go 1.22.0 (via winget)"), "{t}");
+    assert_eq!(
+        *sys.exec.actions.lock().unwrap(),
+        vec![JobAction::Winget { mode: WingetMode::Upgrade, scope: Some(Scope::Machine) }]
+    );
+}
+
+#[tokio::test]
+async fn unsupported_update_without_winget_fails() {
+    let e = env().await;
+    mount(&e, &go_pwa()).await;
+    manage(&e, &[("GoLang.Go", false)]);
+    let ui = MemUi::yes();
+    let mut sys = sys_with(vec![go_entry("1.21.0", Scope::User)]);
+    sys.winget = false;
+    let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 1, "{t}");
+    assert!(t.contains("! GoLang.Go: instalador não suportado (tipo de instalador não suportado: Pwa) e o winget não foi encontrado para o fallback"), "{t}");
+    assert!(sys.exec.actions.lock().unwrap().is_empty() && sys.local_args.lock().unwrap().is_empty());
 }

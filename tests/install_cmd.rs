@@ -8,9 +8,16 @@ mod fake;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
-use fake::{FakeExec, FakeSys, MemUi, env, go, lint, mount, portable_zip, sqlite};
-use ulpio::commands::install::{InstallArgs, install};
+use fake::{
+    Env, FakeExec, FakeSys, Kind, MemUi, Pkg, VCREDIST, VCREDIST_CODE, add_vcredist, env, go, lint, mount, portable_zip,
+    sqlite, vcredist,
+};
+use ulpio::catalog::manifest::Scope;
+use ulpio::installed::ArpEntry;
+use ulpio::commands::install::{InstallArgs, http_client, install};
+use ulpio::commands::pipeline::{self, OnInstalled, Planned, Problems, RunOptions};
 use ulpio::resolve::NeverChooser;
+use ulpio::select::{InstallJob, JobAction, WingetMode};
 use ulpio::state::{ManagedPackage, PackageDb};
 
 fn args(pkgs: &[&str]) -> InstallArgs {
@@ -204,16 +211,125 @@ async fn path_update_is_announced() {
     assert!(ui.text().contains("PATH atualizado: abra um novo terminal para usar os comandos instalados."), "{}", ui.text());
 }
 
-#[tokio::test]
-async fn declared_package_dependencies_produce_a_warning() {
-    let e = env().await;
-    let mut p = sqlite(portable_zip());
+fn vcredist_entry(ver: &str) -> ArpEntry {
+    ArpEntry {
+        key_name: VCREDIST_CODE.into(),
+        display_name: "Microsoft Visual C++ 2015-2022 Redistributable (x64)".into(),
+        display_version: Some(ver.into()),
+        publisher: Some("Microsoft Corporation".into()),
+        install_location: None,
+        display_icon: None,
+        scope: Scope::Machine,
+        ulpio_id: None,
+        msi: false,
+        wow32: false,
+        msix: None,
+        uninstall: Default::default(),
+    }
+}
+
+fn with_deps(mut p: Pkg) -> Pkg {
     p.deps = true;
+    p
+}
+
+#[tokio::test]
+async fn installed_dependency_is_not_reinstalled() {
+    let e = env().await;
+    add_vcredist(&e);
+    let mut vc = vcredist();
+    vc.expect_downloads = Some(0);
+    mount(&e, &vc).await;
+    mount(&e, &with_deps(go())).await;
+    let ui = MemUi::yes();
+    let mut sys = FakeSys::new(false);
+    sys.installed = vec![vcredist_entry("14.1.0")];
+    let code = install(&e.paths, &e.src, args(&["GoLang.Go"]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(!t.contains("dependência de") && !t.contains("declara dependências"), "{t}");
+    assert!(t.contains(":: 1 pacotes"), "{t}");
+    assert_eq!(*sys.exec.calls.lock().unwrap(), vec!["GoLang.Go".to_string()]);
+}
+
+#[tokio::test]
+async fn outdated_dependency_is_installed_first() {
+    let e = env().await;
+    add_vcredist(&e);
+    mount(&e, &vcredist()).await;
+    mount(&e, &with_deps(go())).await;
+    let ui = MemUi::yes();
+    let mut sys = FakeSys::new(false);
+    sys.installed = vec![vcredist_entry("12.0")];
+    let code = install(&e.paths, &e.src, args(&["GoLang.Go"]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("  Microsoft.VCRedist.2015+.x64 (14.40.0) [admin] (dependência de GoLang.Go)"), "{t}");
+    assert_eq!(*sys.exec.calls.lock().unwrap(), vec![VCREDIST.to_string(), "GoLang.Go".to_string()]);
+}
+
+#[tokio::test]
+async fn shared_dependency_is_planned_once() {
+    let e = env().await;
+    add_vcredist(&e);
+    mount(&e, &vcredist()).await;
+    mount(&e, &with_deps(go())).await;
+    mount(&e, &with_deps(lint())).await;
+    let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
+    let code = install(&e.paths, &e.src, args(&["GoLang.Go", "Foo.GolangCILint"]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert_eq!(t.matches("(dependência de").count(), 1, "{t}");
+    assert!(t.contains(":: 3 pacotes"), "{t}");
+    let lines = ui.lines.lock().unwrap().clone();
+    let pos = |s: &str| lines.iter().position(|l| l.contains(s)).unwrap_or_else(|| panic!("faltou {s}: {lines:#?}"));
+    assert!(pos("(dependência de") < pos("→ GoLang.Go") && pos("(dependência de") < pos("→ Foo.GolangCILint"), "{t}");
+    let jobs = sys.exec.jobs.lock().unwrap().clone();
+    assert_eq!(jobs[0].package_id, VCREDIST);
+    assert!(jobs[0].after.is_empty());
+    for id in ["GoLang.Go", "Foo.GolangCILint"] {
+        let j = jobs.iter().find(|j| j.package_id == id).unwrap();
+        assert_eq!(j.after, vec![VCREDIST.to_string()]);
+    }
+    let toml = std::fs::read_to_string(e.paths.packages_file()).unwrap();
+    assert!(toml.contains(VCREDIST), "{toml}");
+}
+
+#[tokio::test]
+async fn dependency_missing_from_catalog_fails_parent() {
+    let e = env().await;
+    let mut p = with_deps(go());
+    p.expect_downloads = Some(0);
+    mount(&e, &p).await;
+    mount(&e, &sqlite(portable_zip())).await;
+    let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
+    let code = install(&e.paths, &e.src, args(&["GoLang.Go", "SQLite.SQLite"]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 1, "{t}");
+    assert!(t.contains("! GoLang.Go: dependência Microsoft.VCRedist.2015+.x64 não encontrada no catálogo"), "{t}");
+    assert!(t.contains("Pronto: 1 instalados, 1 falhas"), "{t}");
+    assert!(sys.exec.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn failed_parent_leaves_no_orphan_dependency() {
+    let e = env().await;
+    add_vcredist(&e);
+    let mut vc = vcredist();
+    vc.expect_downloads = Some(0);
+    mount(&e, &vc).await;
+    let mut p = with_deps(go());
+    p.expect_downloads = Some(0);
+    p.extra = "  - PackageIdentifier: Nao.Existe
+";
     mount(&e, &p).await;
     let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
-    let code = install(&e.paths, &e.src, args(&["SQLite.SQLite"]), &NeverChooser, &ui, &sys).await.unwrap();
-    assert_eq!(code, 0);
-    assert!(ui.text().contains("SQLite.SQLite declara dependências que o Ulpio ainda não instala automaticamente"), "{}", ui.text());
+    let code = install(&e.paths, &e.src, args(&["GoLang.Go"]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 1, "{t}");
+    assert!(t.contains("! GoLang.Go: dependência Nao.Existe não encontrada no catálogo"), "{t}");
+    assert!(!t.contains("dependência de"), "{t}");
+    assert!(sys.exec.calls.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -266,4 +382,338 @@ async fn install_rewrites_sync_file() {
     assert_eq!(code, 0, "{}", ui.text());
     let text = std::fs::read_to_string(&target).unwrap();
     assert!(text.contains("SQLite.SQLite"), "{text}");
+}
+
+/// VS Code só com instalador PWA: o Ulpio não o instala e cai no fallback do winget.
+fn vscode_pwa() -> Pkg {
+    Pkg {
+        id: "Microsoft.VisualStudioCode",
+        version: "1.90.0",
+        kind: Kind::Pwa,
+        body: b"pwa".to_vec(),
+        declared: None,
+        expect_downloads: Some(0),
+        deps: false,
+        extra: "",
+    }
+}
+
+#[tokio::test]
+async fn unsupported_installer_falls_back_to_winget() {
+    let e = env().await;
+    mount(&e, &vscode_pwa()).await;
+    let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
+    let code = install(&e.paths, &e.src, args(&["Microsoft.VisualStudioCode"]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("Microsoft.VisualStudioCode (1.90.0) (via winget) [admin]"), "{t}");
+    assert!(t.contains("+ Microsoft.VisualStudioCode 1.90.0 (via winget)"), "{t}");
+    assert_eq!(
+        *sys.exec.actions.lock().unwrap(),
+        vec![JobAction::Winget { mode: WingetMode::Install, scope: None }]
+    );
+    let toml = std::fs::read_to_string(e.paths.packages_file()).unwrap();
+    assert!(toml.contains("Microsoft.VisualStudioCode"), "{toml}");
+}
+
+#[tokio::test]
+async fn fallback_without_winget_fails_only_that_package() {
+    let e = env().await;
+    mount(&e, &sqlite(portable_zip())).await;
+    mount(&e, &vscode_pwa()).await;
+    let ui = MemUi::yes();
+    let mut sys = FakeSys::new(false);
+    sys.winget = false;
+    let pkgs = ["SQLite.SQLite", "Microsoft.VisualStudioCode"];
+    let code = install(&e.paths, &e.src, args(&pkgs), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 1, "{t}");
+    assert!(
+        t.contains(
+            "! Microsoft.VisualStudioCode: instalador não suportado (tipo de instalador não suportado: Pwa) \
+             e o winget não foi encontrado para o fallback"
+        ),
+        "{t}"
+    );
+    assert!(t.contains("Pronto: 1 instalados, 1 falhas"), "{t}");
+    assert!(sys.exec.actions.lock().unwrap().is_empty());
+    assert_eq!(sys.start_calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn ignore_hash_naming_a_winget_package_warns() {
+    let e = env().await;
+    mount(&e, &vscode_pwa()).await;
+    let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
+    let mut a = args(&["vscode"]);
+    a.ignore_hash = Some(vec!["vscode".into()]);
+    let code = install(&e.paths, &e.src, a, &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("aviso: --ignore-hash não vale para Microsoft.VisualStudioCode (instalado pelo winget)"), "{t}");
+    assert!(!t.contains("hash ignorado"), "{t}");
+
+    // Sem valores, a flag não cita nenhum pacote: sem aviso.
+    let e = env().await;
+    mount(&e, &vscode_pwa()).await;
+    let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
+    let mut a = args(&["vscode"]);
+    a.ignore_hash = Some(vec![]);
+    let code = install(&e.paths, &e.src, a, &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(!t.contains("--ignore-hash não vale"), "{t}");
+}
+
+const XAML: &str = "Microsoft.UI.Xaml.2.8";
+
+/// Acrescenta o framework [`XAML`] ao índice, com o PFN (minúsculo, como no índice do winget).
+fn add_xaml(e: &Env) {
+    let conn = rusqlite::Connection::open(e.paths.index_db()).unwrap();
+    conn.execute(
+        "INSERT INTO packages(rowid,id,name,moniker,latest_version,hash) VALUES(101,?1,'Microsoft.UI.Xaml',NULL,'8.2310.30001.0',?2)",
+        rusqlite::params![XAML, vec![0u8; 32]],
+    )
+    .unwrap();
+    conn.execute("INSERT INTO pfns2 VALUES('microsoft.ui.xaml.2.8_8wekyb3d8bbwe',101)", []).unwrap();
+}
+
+/// Framework MSIX instalado (só aparece em `msix_frameworks`).
+fn xaml_entry() -> ArpEntry {
+    ArpEntry {
+        key_name: "Microsoft.UI.Xaml.2.8_8.2310.30001.0_x64__8wekyb3d8bbwe".into(),
+        display_name: "Microsoft.UI.Xaml.2.8".into(),
+        display_version: Some("8.2310.30001.0".into()),
+        publisher: Some("Microsoft Platform Extensions".into()),
+        install_location: None,
+        display_icon: None,
+        scope: Scope::User,
+        ulpio_id: None,
+        msi: false,
+        wow32: false,
+        msix: Some("Microsoft.UI.Xaml.2.8_8wekyb3d8bbwe".into()),
+        uninstall: Default::default(),
+    }
+}
+
+/// Go dependendo do framework [`XAML`].
+fn go_needing_xaml() -> Pkg {
+    let mut p = go();
+    p.extra = "Dependencies:\n  PackageDependencies:\n  - PackageIdentifier: Microsoft.UI.Xaml.2.8\n    MinimumVersion: 8.2306.22001.0\n";
+    p
+}
+
+fn xaml() -> Pkg {
+    Pkg { id: XAML, version: "8.2310.30001.0", kind: Kind::Elevated, body: b"xaml".to_vec(), declared: None, expect_downloads: Some(0), deps: false, extra: "" }
+}
+
+#[tokio::test]
+async fn installed_msix_framework_satisfies_dependency() {
+    let e = env().await;
+    add_xaml(&e);
+    mount(&e, &xaml()).await;
+    mount(&e, &go_needing_xaml()).await;
+    let ui = MemUi::yes();
+    let mut sys = FakeSys::new(false);
+    sys.frameworks = vec![xaml_entry()];
+    let code = install(&e.paths, &e.src, args(&["GoLang.Go"]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(!t.contains("dependência de"), "{t}");
+    assert_eq!(*sys.exec.calls.lock().unwrap(), vec!["GoLang.Go".to_string()]);
+    let toml = std::fs::read_to_string(e.paths.packages_file()).unwrap();
+    assert!(!toml.contains(XAML), "{toml}");
+
+    // Sem o framework instalado, ele entra no plano como dependência.
+    let e = env().await;
+    add_xaml(&e);
+    mount(&e, &xaml()).await;
+    mount(&e, &go_needing_xaml()).await;
+    let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
+    let mut a = args(&["GoLang.Go"]);
+    a.dry_run = true;
+    install(&e.paths, &e.src, a, &NeverChooser, &ui, &sys).await.unwrap();
+    assert!(ui.text().contains("  Microsoft.UI.Xaml.2.8 (8.2310.30001.0) [admin] (dependência de GoLang.Go)"), "{}", ui.text());
+}
+
+#[tokio::test]
+async fn managed_dependency_keeps_pin_and_alias() {
+    let e = env().await;
+    add_vcredist(&e);
+    mount(&e, &vcredist()).await;
+    mount(&e, &with_deps(go())).await;
+    let mut db = PackageDb::default();
+    let vc = ManagedPackage { id: VCREDIST.into(), source: "winget".into(), alias: Some("vcredist".into()), pinned: true, auto_pinned: false };
+    db.upsert(vc.clone());
+    db.save(&e.paths.packages_file()).unwrap();
+    let ui = MemUi::yes();
+    let mut sys = FakeSys::new(false);
+    sys.installed = vec![vcredist_entry("12.0")]; // abaixo da MinimumVersion: replanejado
+    let code = install(&e.paths, &e.src, args(&["GoLang.Go"]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("(dependência de GoLang.Go)"), "{t}");
+    assert_eq!(*sys.exec.calls.lock().unwrap(), vec![VCREDIST.to_string(), "GoLang.Go".to_string()]);
+    let db = PackageDb::load(&e.paths.packages_file()).unwrap();
+    assert_eq!(db.get(VCREDIST), Some(&vc));
+    assert!(db.get("GoLang.Go").is_some());
+}
+
+#[tokio::test]
+async fn bare_ignore_hash_does_not_cover_unnamed_dependencies() {
+    let e = env().await;
+    add_vcredist(&e);
+    let mut vc = vcredist();
+    vc.declared = Some([9; 32]);
+    mount(&e, &vc).await;
+    mount(&e, &with_deps(go())).await;
+    let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
+    let mut a = args(&["GoLang.Go"]);
+    a.ignore_hash = Some(vec![]);
+    let code = install(&e.paths, &e.src, a, &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 1, "{t}");
+    assert!(!t.contains("hash ignorado"), "{t}");
+    assert!(t.contains(&format!("dica: ulpio install {VCREDIST} --ignore-hash")), "{t}");
+    assert!(sys.exec.calls.lock().unwrap().is_empty());
+
+    // Citada pelo nome, a dependência entra.
+    let e = env().await;
+    add_vcredist(&e);
+    let mut vc = vcredist();
+    vc.declared = Some([9; 32]);
+    mount(&e, &vc).await;
+    mount(&e, &with_deps(go())).await;
+    let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
+    let mut a = args(&["GoLang.Go"]);
+    a.ignore_hash = Some(vec![VCREDIST.into()]);
+    let code = install(&e.paths, &e.src, a, &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains(&format!("+ {VCREDIST} 14.40.0 (hash ignorado)")), "{t}");
+}
+
+/// Cadeia Chain.A → B → C → D → E → F: E está no nível 4.
+fn chain(e: &Env) -> Vec<Pkg> {
+    let conn = rusqlite::Connection::open(e.paths.index_db()).unwrap();
+    let ids = ["Chain.A", "Chain.B", "Chain.C", "Chain.D", "Chain.E", "Chain.F"];
+    for (i, id) in ids.iter().enumerate() {
+        conn.execute(
+            "INSERT INTO packages(rowid,id,name,moniker,latest_version,hash) VALUES(?1,?2,?2,NULL,'1.0.0',?3)",
+            rusqlite::params![110 + i as i64, id, vec![0u8; 32]],
+        )
+        .unwrap();
+    }
+    let extras = [
+        "Dependencies:\n  PackageDependencies:\n  - PackageIdentifier: Chain.B\n",
+        "Dependencies:\n  PackageDependencies:\n  - PackageIdentifier: Chain.C\n",
+        "Dependencies:\n  PackageDependencies:\n  - PackageIdentifier: Chain.D\n",
+        "Dependencies:\n  PackageDependencies:\n  - PackageIdentifier: Chain.E\n",
+        "Dependencies:\n  PackageDependencies:\n  - PackageIdentifier: Chain.F\n",
+        "",
+    ];
+    ids.into_iter()
+        .zip(extras)
+        .map(|(id, extra)| Pkg { id, version: "1.0.0", kind: Kind::Elevated, body: id.as_bytes().to_vec(), declared: None, expect_downloads: Some(0), deps: false, extra })
+        .collect()
+}
+
+#[tokio::test]
+async fn dependency_depth_limit_is_announced() {
+    let e = env().await;
+    for p in chain(&e) {
+        mount(&e, &p).await;
+    }
+    let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
+    let mut a = args(&["Chain.A"]);
+    a.dry_run = true;
+    install(&e.paths, &e.src, a, &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(t.matches("aviso: dependências de").count(), 1, "{t}");
+    assert!(t.contains("aviso: dependências de Chain.E além de 4 níveis não foram verificadas"), "{t}");
+    assert!(t.contains("Chain.E (1.0.0)") && !t.contains("Chain.F (1.0.0)"), "{t}");
+    assert!(t.contains(":: 5 pacotes"), "{t}");
+}
+
+#[tokio::test]
+async fn invalid_winget_version_fails_in_the_plan() {
+    let e = env().await;
+    let mut p = vscode_pwa();
+    p.version = "1.90.0~beta";
+    mount(&e, &p).await;
+    mount(&e, &sqlite(portable_zip())).await;
+    let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
+    let code = install(&e.paths, &e.src, args(&["Microsoft.VisualStudioCode", "SQLite.SQLite"]), &NeverChooser, &ui, &sys)
+        .await
+        .unwrap();
+    let t = ui.text();
+    assert_eq!(code, 1, "{t}");
+    assert!(t.contains("! Microsoft.VisualStudioCode: ID ou versão inválidos para o winget"), "{t}");
+    assert!(!t.contains("(via winget)"), "{t}");
+    assert!(t.contains(":: 1 pacotes"), "{t}");
+    assert!(sys.exec.actions.lock().unwrap().is_empty());
+    assert_eq!(sys.start_calls.load(Ordering::SeqCst), 0);
+}
+
+struct NoHook;
+
+impl OnInstalled for NoHook {
+    fn installed(&self, _: &Planned, _: bool) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+fn planned_go() -> Vec<Planned> {
+    let job = InstallJob {
+        package_id: "GoLang.Go".into(),
+        version: "1.22.0".into(),
+        url: "http://127.0.0.1:9/go.exe".into(),
+        sha256: [0; 32],
+        file_ext: "exe".into(),
+        action: JobAction::Run { via_msiexec: false, raw_args: "/S".into() },
+        elevated: false,
+        msi_lane: false,
+        success_codes: vec![0],
+        auto_pin: false,
+        fallback_reason: None,
+        after: Vec::new(),
+    };
+    vec![Planned { input: "go".into(), name: "Go".into(), job, line: "  go → GoLang.Go (1.22.0) [user]".into(), is_dep: false }]
+}
+
+fn run_opts(yes: bool, dry_run: bool) -> RunOptions {
+    RunOptions {
+        yes,
+        dry_run,
+        concurrency: 1,
+        ignore_hash: Default::default(),
+        done_verb: "instalados",
+        hint_command: "install",
+    }
+}
+
+#[tokio::test]
+async fn execute_reports_cancel_distinctly() {
+    let e = env().await;
+    let client = http_client().unwrap();
+    let sys = FakeSys::new(false);
+    let started = std::time::Instant::now();
+
+    let ui = MemUi::default(); // responde "não"
+    let run = pipeline::execute(&e.paths, &client, planned_go(), Problems::default(), run_opts(false, false), &ui, &sys, &NoHook, started)
+        .await
+        .unwrap();
+    assert!(run.cancelled, "{}", ui.text());
+    assert_eq!(run.code, 1);
+    assert!(ui.text().contains("Cancelado."), "{}", ui.text());
+
+    // `--dry-run` sai antes da confirmação, sem ser cancelamento.
+    let ui = MemUi::default();
+    let run = pipeline::execute(&e.paths, &client, planned_go(), Problems::default(), run_opts(false, true), &ui, &sys, &NoHook, started)
+        .await
+        .unwrap();
+    assert!(!run.cancelled);
+    assert_eq!(run.code, 0);
+    assert_eq!(ui.prompts.load(Ordering::SeqCst), 0);
+    assert!(sys.local_runs.lock().unwrap().is_empty());
 }

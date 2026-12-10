@@ -79,6 +79,8 @@ pub struct FakeExec {
     pub calls: Mutex<Vec<String>>,
     /// Ação de cada job recebido (ex.: `via_msiexec`).
     pub actions: Mutex<Vec<JobAction>>,
+    /// Cada job recebido, na ordem de chegada.
+    pub jobs: Mutex<Vec<InstallJob>>,
     /// Antes de instalar, espera até 2 s que este arquivo contenha o texto; senão falha.
     pub wait_for: Option<(PathBuf, String)>,
     /// `UninstallJob`s recebidos.
@@ -95,6 +97,7 @@ pub fn job_key(job: &UninstallJob) -> String {
         UninstallAction::Portable => format!("Ulpio_{}", job.package_id),
         UninstallAction::Msi { product_code } => product_code.clone(),
         UninstallAction::Quiet { key } | UninstallAction::Command { key, .. } => key.key_name.clone(),
+        UninstallAction::Msix { full_name } => full_name.clone(),
     }
 }
 
@@ -117,6 +120,7 @@ fn record_uninstall(
 impl Executor for FakeExec {
     async fn execute(&self, job: InstallJob, _: PathBuf, _: bool) -> InstallOutcome {
         self.actions.lock().unwrap().push(job.action.clone());
+        self.jobs.lock().unwrap().push(job.clone());
         self.calls.lock().unwrap().push(job.package_id);
         if let Some((file, text)) = &self.wait_for {
             let deadline = Instant::now() + Duration::from_secs(2);
@@ -154,6 +158,17 @@ impl Executor for FakeLocal {
                 self.runs.lock().unwrap().push(job.package_id);
                 InstallOutcome::Success
             }
+            // Sem instalar de verdade: o marcador `<msix>` ocupa o lugar dos argumentos.
+            JobAction::Msix => {
+                self.args.lock().unwrap().push("<msix>".into());
+                self.runs.lock().unwrap().push(job.package_id);
+                InstallOutcome::Success
+            }
+            JobAction::Winget { .. } => {
+                self.args.lock().unwrap().push("<winget>".into());
+                self.runs.lock().unwrap().push(job.package_id);
+                InstallOutcome::Success
+            }
         }
     }
     async fn uninstall(&self, job: UninstallJob) -> InstallOutcome {
@@ -164,6 +179,8 @@ impl Executor for FakeLocal {
 pub struct FakeSys {
     pub deny: bool,
     pub elevated: bool,
+    /// Resposta de `winget_available` (padrão: `true`).
+    pub winget: bool,
     pub exec: Arc<FakeExec>,
     pub local_runs: Arc<Mutex<Vec<String>>>,
     /// `raw_args` de cada instalador rodado pelo executor local.
@@ -173,11 +190,17 @@ pub struct FakeSys {
     /// Resultado das desinstalações do executor local (`None` = `Success`).
     pub local_uninstall_outcome: Arc<Mutex<Option<InstallOutcome>>>,
     pub start_calls: AtomicUsize,
+    /// Chamadas a `clear_legacy_no_remove`.
+    pub clear_calls: AtomicUsize,
     pub path_calls: Mutex<Vec<PathBuf>>,
     pub arp_calls: Mutex<Vec<PortableArp>>,
     pub running: Vec<PathBuf>,
     /// Entradas de Apps & Features devolvidas por `installed_apps`.
     pub installed: Vec<ArpEntry>,
+    /// Frameworks MSIX devolvidos por `msix_frameworks` (fora de `installed_apps`).
+    pub frameworks: Vec<ArpEntry>,
+    /// Chamadas a `installed_apps`.
+    pub apps_calls: AtomicUsize,
     /// IDs passados a `unregister_portable`.
     pub unregistered: Mutex<Vec<String>>,
     /// Chaves já desinstaladas: somem de `installed_apps` (simula o desinstalador).
@@ -196,16 +219,20 @@ impl FakeSys {
         FakeSys {
             deny,
             elevated: false,
+            winget: true,
             exec: Arc::new(exec),
             local_runs: Arc::new(Mutex::new(Vec::new())),
             local_args: Arc::new(Mutex::new(Vec::new())),
             local_uninstalls: Arc::new(Mutex::new(Vec::new())),
             local_uninstall_outcome: Arc::new(Mutex::new(None)),
             start_calls: AtomicUsize::new(0),
+            clear_calls: AtomicUsize::new(0),
             path_calls: Mutex::new(Vec::new()),
             arp_calls: Mutex::new(Vec::new()),
             running: Vec::new(),
             installed: Vec::new(),
+            frameworks: Vec::new(),
+            apps_calls: AtomicUsize::new(0),
             unregistered: Mutex::new(Vec::new()),
             uninstalled_keys,
             linger: 0,
@@ -224,13 +251,21 @@ impl SystemOps for FakeSys {
         self.arp_calls.lock().unwrap().push(rec.clone());
         Ok(())
     }
+    fn clear_legacy_no_remove(&self) -> usize {
+        self.clear_calls.fetch_add(1, Ordering::SeqCst);
+        0
+    }
     fn is_elevated(&self) -> bool {
         self.elevated
+    }
+    fn winget_available(&self) -> bool {
+        self.winget
     }
     fn running_executables(&self) -> Vec<PathBuf> {
         self.running.clone()
     }
     fn installed_apps(&self) -> Vec<ArpEntry> {
+        self.apps_calls.fetch_add(1, Ordering::SeqCst);
         let gone = self.uninstalled_keys.lock().unwrap().clone();
         let mut lingered = self.lingered.lock().unwrap();
         self.installed
@@ -245,6 +280,9 @@ impl SystemOps for FakeSys {
             })
             .cloned()
             .collect()
+    }
+    fn msix_frameworks(&self) -> Vec<ArpEntry> {
+        self.frameworks.clone()
     }
     fn unregister_portable(&self, id: &str) -> anyhow::Result<()> {
         self.unregistered.lock().unwrap().push(id.to_string());
@@ -300,6 +338,10 @@ pub enum Kind {
     Msi,
     /// Nullsoft e MSI, ambos `Scope: machine` (como o 7-Zip).
     ExeAndMsi,
+    /// Nullsoft e MSIX, ambos `Scope: machine` (como o Windows Terminal).
+    ExeAndMsix,
+    /// Só PWA, tipo que o Ulpio não instala (cai no fallback do winget).
+    Pwa,
 }
 
 pub struct Pkg {
@@ -313,7 +355,7 @@ pub struct Pkg {
     pub declared: Option<[u8; 32]>,
     /// Número esperado de requisições ao instalador.
     pub expect_downloads: Option<u64>,
-    /// Manifest declara `Dependencies.PackageDependencies`.
+    /// Manifest declara `Dependencies.PackageDependencies`: [`VCREDIST`] com `MinimumVersion: 14.0`.
     pub deps: bool,
     /// YAML extra acrescentado à raiz do manifest (ex.: `AppsAndFeaturesEntries`).
     pub extra: &'static str,
@@ -338,6 +380,26 @@ pub fn go() -> Pkg {
 
 pub fn lint() -> Pkg {
     Pkg { id: "Foo.GolangCILint", version: "1.0.0", kind: Kind::Elevated, body: b"lint-installer".to_vec(), declared: None, expect_downloads: None, deps: false, extra: "" }
+}
+
+pub const VCREDIST: &str = "Microsoft.VCRedist.2015+.x64";
+/// ProductCode da entrada de Apps & Features do [`VCREDIST`] no índice de teste.
+pub const VCREDIST_CODE: &str = "{vcredist-x64}";
+
+/// O VC++ Redistributable, que não está no índice de teste: [`add_vcredist`] o acrescenta.
+pub fn vcredist() -> Pkg {
+    Pkg { id: VCREDIST, version: "14.40.0", kind: Kind::Elevated, body: b"vcredist".to_vec(), declared: None, expect_downloads: None, deps: false, extra: "" }
+}
+
+/// Acrescenta o [`VCREDIST`] ao índice (com o ProductCode [`VCREDIST_CODE`]); `mount` grava o hash.
+pub fn add_vcredist(e: &Env) {
+    let conn = rusqlite::Connection::open(e.paths.index_db()).unwrap();
+    conn.execute(
+        "INSERT INTO packages(rowid,id,name,moniker,latest_version,hash) VALUES(100,?1,'Microsoft Visual C++ Redistributable',NULL,'14.40.0',?2)",
+        rusqlite::params![VCREDIST, vec![0u8; 32]],
+    )
+    .unwrap();
+    conn.execute("INSERT INTO productcodes2 VALUES(?1,100)", rusqlite::params![VCREDIST_CODE]).unwrap();
 }
 
 pub async fn mount(e: &Env, p: &Pkg) {
@@ -374,11 +436,21 @@ pub async fn mount(e: &Env, p: &Pkg) {
              - Architecture: x64\n  InstallerType: msi\n  InstallerUrl: {url}\n  InstallerSha256: {sha}\n",
             id = p.id, v = p.version, sha = hex::encode(sha)
         ),
+        Kind::ExeAndMsix => format!(
+            "PackageIdentifier: {id}\nPackageVersion: {v}\nScope: machine\nInstallers:\n- Architecture: x64\n  InstallerType: nullsoft\n  InstallerUrl: {url}\n  InstallerSha256: {sha}\n- Architecture: x64\n  InstallerType: msix\n  InstallerUrl: {url}\n  InstallerSha256: {sha}\n",
+            id = p.id, v = p.version, sha = hex::encode(sha)
+        ),
+        Kind::Pwa => format!(
+            "PackageIdentifier: {id}\nPackageVersion: {v}\nInstallerType: pwa\n\
+             Installers:\n- Architecture: neutral\n  InstallerUrl: {url}\n  InstallerSha256: {sha}\n",
+            id = p.id, v = p.version, sha = hex::encode(sha)
+        ),
     };
     let manifest = if p.deps {
         manifest + "Dependencies:
   PackageDependencies:
   - PackageIdentifier: Microsoft.VCRedist.2015+.x64
+    MinimumVersion: 14.0
 "
     } else {
         manifest

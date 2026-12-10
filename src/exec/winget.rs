@@ -1,0 +1,142 @@
+//! Fallback pelo `winget.exe` para instaladores que o Ulpio não sabe rodar. Só o código de
+//! saída é lido (a saída sai no idioma do Windows). A linha de comando é montada aqui, com o
+//! ID e a versão validados: o helper elevado nunca executa argumentos vindos do pipe.
+
+use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+use crate::catalog::manifest::Scope;
+use crate::exec::{CREATE_NO_WINDOW, InstallOutcome};
+use crate::select::{InstallJob, JobAction, WingetMode};
+
+/// Reinicialização necessária para concluir a instalação (`INSTALL_REBOOT_REQUIRED_TO_FINISH`).
+const REBOOT_TO_FINISH: u32 = 0x8A15_0109;
+/// O instalador concluiu e já iniciou a reinicialização (`INSTALL_REBOOT_INITIATED`).
+const REBOOT_INITIATED: u32 = 0x8A15_010B;
+
+/// Códigos conhecidos do winget (`doc/windows/package-manager/winget/returnCodes.md`).
+const KNOWN_CODES: &[(u32, &str)] = &[
+    (0x8A15_0010, "nenhum instalador aplicável a este sistema"),
+    (0x8A15_0011, "hash do instalador diverge do manifest"),
+    (0x8A15_0014, "pacote não encontrado"),
+    (0x8A15_002B, "nenhuma atualização aplicável"),
+    (0x8A15_003A, "bloqueado por política de grupo"),
+    (0x8A15_0056, "o instalador não pode rodar como administrador"),
+    (0x8A15_0061, "o pacote já está instalado"),
+    (0x8A15_0101, "o aplicativo está em execução"),
+    (0x8A15_0103, "arquivo em uso"),
+    (0x8A15_0104, "dependência ausente"),
+    (0x8A15_0105, "disco cheio"),
+    (0x8A15_0107, "sem conexão com a internet"),
+    (0x8A15_010A, "reinicie o PC e tente de novo"),
+    (0x8A15_010B, "reinicialização iniciada"),
+    (0x8A15_010C, "instalação cancelada"),
+    (0x8A15_010D, "outra versão já está instalada"),
+    (0x8A15_010E, "uma versão mais nova já está instalada"),
+    (0x8A15_010F, "bloqueado por política da organização"),
+    (0x8A15_0110, "falha ao instalar as dependências"),
+];
+
+/// Motivo de falha de um job do fallback cujo ID ou versão o winget não aceitaria.
+pub const INVALID_ARGS: &str = "ID ou versão inválidos para o winget";
+
+/// Motivo de falha de um job do fallback quando o winget não existe.
+pub fn not_found_reason(reason: &str) -> String {
+    format!("instalador não suportado ({reason}) e o winget não foi encontrado para o fallback")
+}
+
+/// `%LOCALAPPDATA%\Microsoft\WindowsApps\winget.exe` (o alias do App Installer) ou, sem ele,
+/// o primeiro `winget.exe` do PATH.
+pub fn winget_path() -> Option<PathBuf> {
+    let alias = std::env::var_os("LOCALAPPDATA")
+        .filter(|v| !v.is_empty())
+        .map(|d| PathBuf::from(d).join(r"Microsoft\WindowsApps\winget.exe"));
+    // O alias é um reparse point que só o CreateProcess resolve: confere a entrada, sem segui-la.
+    let exists = |p: &PathBuf| p.is_absolute() && std::fs::symlink_metadata(p).is_ok();
+    alias.filter(exists).or_else(|| {
+        std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join("winget.exe")).find(exists)
+    })
+}
+
+/// ID e versão aceitos na linha de comando: `^[A-Za-z0-9][A-Za-z0-9._+-]*$`.
+pub fn valid_token(s: &str) -> bool {
+    let mut chars = s.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
+}
+
+/// Argumentos do winget para o job; `None` se não for um job do winget ou se o ID ou a
+/// versão forem inválidos.
+pub fn args(job: &InstallJob) -> Option<Vec<String>> {
+    let JobAction::Winget { mode, scope } = &job.action else { return None };
+    if !valid_token(&job.package_id) || !valid_token(&job.version) {
+        return None;
+    }
+    let verb = match mode {
+        WingetMode::Install => "install",
+        WingetMode::Upgrade => "upgrade",
+    };
+    let mut a = vec![
+        verb,
+        "--id",
+        &job.package_id,
+        "--exact",
+        "--version",
+        &job.version,
+        "--source",
+        "winget",
+        "--silent",
+        "--disable-interactivity",
+        "--accept-package-agreements",
+        "--accept-source-agreements",
+    ];
+    match scope {
+        Some(Scope::User) => a.extend(["--scope", "user"]),
+        Some(Scope::Machine) => a.extend(["--scope", "machine"]),
+        None => {}
+    }
+    Some(a.into_iter().map(String::from).collect())
+}
+
+/// Traduz o código de saída do winget.
+pub fn outcome(code: i64) -> InstallOutcome {
+    let code = code as u32;
+    match code {
+        0 => InstallOutcome::Success,
+        REBOOT_TO_FINISH | REBOOT_INITIATED => InstallOutcome::SuccessRebootRequired,
+        _ => {
+            let mut reason = format!("winget falhou (0x{code:08X})");
+            if let Some((_, name)) = KNOWN_CODES.iter().find(|(c, _)| *c == code) {
+                reason.push_str(": ");
+                reason.push_str(name);
+            }
+            InstallOutcome::Failed { code: Some(i64::from(code)), reason }
+        }
+    }
+}
+
+/// Roda o winget para o job, sem janela e sem ler a saída. Bloqueante.
+pub fn run(job: &InstallJob) -> InstallOutcome {
+    let Some(args) = args(job) else {
+        return InstallOutcome::Failed { code: None, reason: INVALID_ARGS.into() };
+    };
+    let Some(winget) = winget_path() else {
+        let reason = job.fallback_reason.as_deref().unwrap_or("motivo desconhecido");
+        return InstallOutcome::Failed { code: None, reason: not_found_reason(reason) };
+    };
+    let status = Command::new(&winget)
+        .args(&args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    match status {
+        Ok(s) => match s.code() {
+            Some(c) => outcome(i64::from(c)),
+            None => InstallOutcome::Failed { code: None, reason: "winget encerrado sem código de saída".into() },
+        },
+        Err(e) => InstallOutcome::Failed { code: None, reason: format!("não foi possível executar o winget: {e}") },
+    }
+}

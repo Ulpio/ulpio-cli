@@ -1,0 +1,39 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: Conferir tag e versão
+        shell: pwsh
+        run: |
+          $m = Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          $version = $m.Matches[0].Groups[1].Value
+          if ($env:GITHUB_REF_NAME -ne "v$version") {
+            throw "A tag $env:GITHUB_REF_NAME não bate com a versão v$version do Cargo.toml"
+          }
+      - name: Testes
+        run: cargo test --release
+      - name: Build
+        run: cargo build --release
+      - name: SHA256
+        shell: pwsh
+        run: |
+          Copy-Item target/release/ulpio.exe ulpio.exe
+          $hash = (Get-FileHash -Algorithm SHA256 ulpio.exe).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText("$PWD/ulpio.exe.sha256", "$hash  ulpio.exe`n")
+      - name: Publicar release
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create $env:TAG target/release/ulpio.exe ulpio.exe.sha256 tools/install.ps1 --generate-notes

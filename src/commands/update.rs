@@ -14,14 +14,20 @@ use crate::catalog::CatalogSource;
 use crate::catalog::index::{Catalog, CatalogPackage, DEFAULT_INDEX_MAX_AGE, ensure_index};
 use crate::catalog::manifest::{Manifest, fetch_manifest, fetch_version_entry};
 use crate::commands::install::{MANIFEST_FETCH_LIMIT, SystemOps, http_client, ignore_set};
-use crate::commands::pipeline::{self, OnInstalled, Planned, Problems, RunOptions};
+use crate::commands::restore::list_client;
+use crate::commands::pipeline::{self, OnInstalled, Planned, Problems, RunOptions, via_winget};
 use crate::config::{Config, UpdateScope};
 use crate::detect::{detect_all, detect_ids, legacy_portable};
+use crate::exec::winget::{INVALID_ARGS, not_found_reason};
 use crate::installed::ArpEntry;
 use crate::inuse::app_in_use;
 use crate::paths::{Paths, safe_segment};
 use crate::resolve::{Chooser, resolve_all, settle};
-use crate::select::{InstallJob, JobAction, SelectError, Tech, build_job_for_scope, host_arch, select_installer_for};
+use crate::selfupdate;
+use crate::select::{
+    InstallJob, JobAction, SelectError, Tech, WingetMode, build_job_for_scope, fallback_job, host_arch,
+    select_installer_for,
+};
 use crate::state::{AliasDb, PackageDb};
 use crate::ui::Ui;
 use crate::version::{compare, is_comparable};
@@ -98,6 +104,10 @@ pub async fn update(
         cfg.save(&cfg_file)?;
     }
     let db = PackageDb::load(&paths.packages_file())?;
+    // `--dry-run` não grava nada, nem no registro.
+    if !args.dry_run {
+        sys.clear_legacy_no_remove();
+    }
     let entries = sys.installed_apps();
 
     let mut failures: Vec<(String, String, Option<String>)> = Vec::new();
@@ -114,6 +124,7 @@ pub async fn update(
         .buffered(MANIFEST_FETCH_LIMIT)
         .collect::<Vec<_>>()
         .await;
+    let winget = sys.winget_available();
     let mut running: Option<Vec<PathBuf>> = None;
     let mut planned: Vec<Planned> = Vec::new();
     for (o, m) in outdated.into_iter().zip(manifests) {
@@ -131,10 +142,23 @@ pub async fn update(
             continue;
         }
         let scope = o.entry.scope;
-        // Mesmo escopo e mesma tecnologia (MSI ou não) da instalação: senão o app duplica.
-        let tech = Tech::of_msi(o.entry.msi);
-        let inst = match select_installer_for(&m, host_arch(), Some(scope), Some(tech)) {
-            Ok(i) => i,
+        // Mesmo escopo e mesma tecnologia (MSI, MSIX ou outra) da instalação: senão o app duplica.
+        let tech = Tech::of_entry(&o.entry);
+        // Instalador que o Ulpio não sabe rodar: `winget upgrade` no escopo da instalação.
+        let fallback = |e: SelectError| match fallback_job(&m, &e, WingetMode::Upgrade, Some(scope)) {
+            Some(job) if winget && crate::exec::winget::args(&job).is_none() => Err(INVALID_ARGS.to_string()),
+            Some(job) if winget => Ok(job),
+            Some(_) => Err(not_found_reason(&e.to_string())),
+            None => Err(e.to_string()),
+        };
+        let (job, default_loc) = match select_installer_for(&m, host_arch(), Some(scope), Some(tech)) {
+            Ok(inst) => {
+                if !o.managed && !o.named && inst.require_explicit_upgrade {
+                    skipped.push(format!("{id}: se atualiza sozinho"));
+                    continue;
+                }
+                (build_job_for_scope(&m, &inst, Some(scope)).or_else(&fallback), inst.default_install_location)
+            }
             // Na atualização em massa, falta de instalador compatível com a instalação é pulo, não falha.
             Err(SelectError::NoInstallerForScope(s)) if !o.named => {
                 skipped.push(format!("{id}: sem instalador para o escopo {s}"));
@@ -144,19 +168,12 @@ pub async fn update(
                 skipped.push(format!("{id}: {e}"));
                 continue;
             }
-            Err(e) => {
-                failures.push((id, e.to_string(), None));
-                continue;
-            }
+            Err(e) => (fallback(e), None),
         };
-        if !o.managed && !o.named && inst.require_explicit_upgrade {
-            skipped.push(format!("{id}: se atualiza sozinho"));
-            continue;
-        }
-        let mut job = match build_job_for_scope(&m, &inst, Some(scope)) {
+        let mut job = match job {
             Ok(j) => j,
-            Err(e) => {
-                failures.push((id, e.to_string(), None));
+            Err(reason) => {
+                failures.push((id, reason, None));
                 continue;
             }
         };
@@ -166,19 +183,20 @@ pub async fn update(
             continue;
         }
         let running = running.get_or_insert_with(|| sys.running_executables());
-        if in_use(paths, &o.entry, &job, inst.default_install_location.as_deref(), running) {
+        if in_use(paths, &o.entry, &job, default_loc.as_deref(), running) {
             skipped.push(format!("{id}: em uso"));
             continue;
         }
         // O update não grava pins: a marca "(auto-pin)" do resumo não se aplica.
         job.auto_pin = false;
         let line = format!(
-            "  {id}  {} → {} [{}]",
+            "  {id}  {} → {}{} [{}]",
             o.installed.as_deref().unwrap_or(UNKNOWN_VERSION),
             job.version,
+            via_winget(&job),
             if job.elevated { "admin" } else { "user" }
         );
-        planned.push(Planned { input: o.input, name: o.pkg.name, job, line });
+        planned.push(Planned { input: o.input, name: o.pkg.name, job, line, is_dep: false });
     }
 
     if planned.is_empty() && failures.is_empty() {
@@ -186,17 +204,56 @@ pub async fn update(
         for s in &skipped {
             ui.line(&format!("  = {s}"));
         }
+        if args.pkgs.is_empty() {
+            update_self(paths, args.dry_run, ui).await;
+        }
         return Ok(0);
     }
     let opts = RunOptions {
         yes: args.yes,
         dry_run: args.dry_run,
+        concurrency: cfg.concurrency(),
         ignore_hash: ignore_set(args.ignore_hash.as_deref(), &planned),
         done_verb: "atualizados",
         hint_command: "update",
     };
     let problems = Problems { failures, skipped };
-    pipeline::execute(paths, &client, planned, problems, opts, ui, sys, &NoStateChange, started).await
+    let mass = args.pkgs.is_empty();
+    let dry_run = args.dry_run;
+    let run = pipeline::execute(paths, &client, planned, problems, opts, ui, sys, &NoStateChange, started).await?;
+    // Depois dos pacotes: o helper elevado sai do exe atual e o protocolo do pipe pode mudar entre versões.
+    // Quem recusou o "Continuar?" não quer mudança nenhuma, nem no próprio ulpio.
+    if mass && !run.cancelled {
+        update_self(paths, dry_run, ui).await;
+    }
+    Ok(run.code)
+}
+
+const SELF_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Atualiza o próprio ulpio.exe (só a cópia instalada em `bin\`). Falha vira aviso, nunca muda o exit code.
+async fn update_self(paths: &Paths, dry_run: bool, ui: &dyn Ui) {
+    let Some(exe) = paths.self_exe_in_bin() else { return };
+    if let Err(e) = try_update_self(&exe, dry_run, ui).await {
+        ui.line(&format!("aviso: não foi possível verificar/atualizar o ulpio: {e:#}"));
+    }
+}
+
+async fn try_update_self(exe: &std::path::Path, dry_run: bool, ui: &dyn Ui) -> Result<()> {
+    let client = list_client()?;
+    let api = selfupdate::releases_url();
+    let release = tokio::time::timeout(SELF_CHECK_TIMEOUT, selfupdate::fetch_latest(&client, &api))
+        .await
+        .map_err(|_| anyhow::anyhow!("tempo esgotado consultando os releases"))??;
+    let current = env!("CARGO_PKG_VERSION");
+    if dry_run {
+        if compare(&release.version, current) == Ordering::Greater {
+            ui.line(&format!(":: ulpio {current} → {} disponível", release.version));
+        }
+    } else if let Some(new) = selfupdate::self_update(&client, &release, current, exe).await? {
+        ui.line(&format!(":: ulpio atualizado: {current} → {new}"));
+    }
+    Ok(())
 }
 
 /// Com `pkgs`: cada nome vira um ID (ID/alias do `packages.toml`, senão o resolvedor do catálogo).

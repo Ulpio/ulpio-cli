@@ -1,6 +1,6 @@
 [package]
 name = "ulpio"
-version = "0.1.0"
+version = "0.4.0"
 edition = "2024"
 
 [dependencies]
@@ -33,6 +33,10 @@ windows = { version = "0.101.0", features = [
     "Win32_System_Pipes",
     "Win32_System_Threading",
     "Win32_System_Diagnostics_ToolHelp",
+    "Management_Deployment",
+    "ApplicationModel",
+    "Foundation",
+    "Foundation_Collections",
 ] }
 winreg = "0.56.0"
 zip = "9.9.0"

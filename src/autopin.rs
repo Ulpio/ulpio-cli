@@ -19,6 +19,9 @@ pub const KNOWN_SELF_UPDATING: &[&str] = &[
 ];
 
 pub fn should_auto_pin(id: &str, inst: &EffectiveInstaller) -> bool {
-    inst.require_explicit_upgrade
-        || KNOWN_SELF_UPDATING.iter().any(|k| k.eq_ignore_ascii_case(id))
+    inst.require_explicit_upgrade || is_known_self_updating(id)
+}
+
+pub fn is_known_self_updating(id: &str) -> bool {
+    KNOWN_SELF_UPDATING.iter().any(|k| k.eq_ignore_ascii_case(id))
 }

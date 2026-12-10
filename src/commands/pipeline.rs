@@ -22,6 +22,15 @@ pub struct Planned {
     pub name: String,
     pub job: InstallJob,
     pub line: String,
+    /// Entrou no plano como dependência de outro pacote (não foi citado no comando).
+    pub is_dep: bool,
+}
+
+/// Resultado de [`execute`]: código de saída e se o usuário recusou o "Continuar?".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunOutcome {
+    pub code: i32,
+    pub cancelled: bool,
 }
 
 /// Problemas anteriores à instalação: `(nome, motivo, dica)` e `"<id>: <motivo>"`.
@@ -34,6 +43,8 @@ pub struct Problems {
 pub struct RunOptions {
     pub yes: bool,
     pub dry_run: bool,
+    /// Downloads simultâneos (`downloads` da configuração).
+    pub concurrency: usize,
     /// IDs (minúsculos) cujo hash divergente é tolerado; nunca é persistido.
     pub ignore_hash: HashSet<String>,
     /// `"instalados"` ou `"atualizados"`.
@@ -107,6 +118,11 @@ impl ProgressSink for Tee<'_> {
     }
 }
 
+/// Marca dos jobs do fallback, depois da versão no plano e no resultado.
+pub fn via_winget(job: &InstallJob) -> &'static str {
+    if matches!(job.action, JobAction::Winget { .. }) { " (via winget)" } else { "" }
+}
+
 fn stage_name(s: Stage) -> &'static str {
     match s {
         Stage::Download => "download",
@@ -121,14 +137,20 @@ pub async fn execute(
     client: &reqwest::Client,
     planned: Vec<Planned>,
     problems: Problems,
-    opts: RunOptions,
+    mut opts: RunOptions,
     ui: &dyn Ui,
     sys: &dyn SystemOps,
     hook: &dyn OnInstalled,
     started: Instant,
-) -> Result<i32> {
+) -> Result<RunOutcome> {
     let Problems { mut failures, skipped } = problems;
     let already_elevated = sys.is_elevated();
+    // O winget confere o hash por conta própria: `--ignore-hash` citando o pacote não vale.
+    for p in &planned {
+        if matches!(p.job.action, JobAction::Winget { .. }) && opts.ignore_hash.remove(&p.job.package_id.to_lowercase()) {
+            ui.line(&format!("aviso: --ignore-hash não vale para {} (instalado pelo winget)", p.job.package_id));
+        }
+    }
 
     // Problemas anteriores à instalação (nome ambíguo/não encontrado, já gerenciado, manifest)
     // saem junto do plano, antes da confirmação; o resumo final mostra só os posteriores.
@@ -144,11 +166,11 @@ pub async fn execute(
         (shown_failures, skipped_shown) = (failures.len(), true);
         ui.line(&format!(":: {} pacotes, {admin} exigem admin{uac}", planned.len()));
         if opts.dry_run {
-            return Ok(i32::from(!failures.is_empty()));
+            return Ok(RunOutcome { code: i32::from(!failures.is_empty()), cancelled: false });
         }
         if !opts.yes && !ui.confirm("Continuar? [S/n]") {
             ui.line("Cancelado.");
-            return Ok(1);
+            return Ok(RunOutcome { code: 1, cancelled: true });
         }
     }
 
@@ -168,7 +190,7 @@ pub async fn execute(
             client.clone(),
             paths,
             jobs.clone(),
-            DownloadOptions { ignore_hash: opts.ignore_hash, ..DownloadOptions::default() },
+            DownloadOptions { concurrency: opts.concurrency, ignore_hash: opts.ignore_hash },
         );
         let mut pending: HashMap<String, VecDeque<usize>> = HashMap::new();
         for (i, j) in jobs.iter().enumerate() {
@@ -198,7 +220,7 @@ pub async fn execute(
                 JobResult::Installed { id, reboot, hash_ignored } => {
                     installed_count += 1;
                     portable_installed |= matches!(p.job.action, JobAction::Portable { .. });
-                    let mut line = format!("  + {id} {}", p.job.version);
+                    let mut line = format!("  + {id} {}{}", p.job.version, via_winget(&p.job));
                     if p.job.auto_pin {
                         line.push_str(" (auto-pin)");
                     }
@@ -248,7 +270,7 @@ pub async fn execute(
         skipped.len(),
         started.elapsed().as_secs_f32()
     ));
-    Ok(i32::from(!failures.is_empty()))
+    Ok(RunOutcome { code: i32::from(!failures.is_empty()), cancelled: false })
 }
 
 fn report_problems(ui: &dyn Ui, failures: &[(String, String, Option<String>)], skipped: &[String]) {

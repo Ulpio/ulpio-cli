@@ -16,6 +16,8 @@ pub enum UninstallAction {
     Msi { product_code: String },
     Quiet { key: ArpKey },
     Command { key: ArpKey, switches: String },
+    /// Pacote MSIX/AppX do usuário (`PackageFullName`); nunca vai ao helper elevado.
+    Msix { full_name: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +58,9 @@ fn is_inno_key(e: &ArpEntry) -> bool {
 }
 
 pub fn plan_uninstall(e: &ArpEntry, installer_type: Option<&InstallerType>) -> Result<UninstallAction, String> {
+    if e.msix.is_some() {
+        return Ok(UninstallAction::Msix { full_name: e.key_name.clone() });
+    }
     if e.ulpio_id.is_some() {
         return Ok(UninstallAction::Portable);
     }
@@ -83,7 +88,8 @@ pub fn plan_uninstall(e: &ArpEntry, installer_type: Option<&InstallerType>) -> R
 
 /// `true` só quando os passos 1 a 5 de `plan_uninstall` não decidem: só então vale buscar o manifest.
 pub fn needs_installer_type(e: &ArpEntry) -> bool {
-    !(e.ulpio_id.is_some()
+    !(e.msix.is_some()
+        || e.ulpio_id.is_some()
         || is_winget_portable(e)
         || e.uninstall.quiet.is_some()
         || (e.msi && is_guid(&e.key_name))
@@ -131,6 +137,7 @@ pub fn uninstall_command(
     };
     match &job.action {
         UninstallAction::Portable => Err("desinstalação portátil não usa comando".into()),
+        UninstallAction::Msix { .. } => Err("desinstalação MSIX não usa comando".into()),
         UninstallAction::Msi { product_code } if !is_guid(product_code) => {
             Err(format!("código de produto inválido: {product_code}"))
         }
@@ -171,6 +178,12 @@ pub fn run_uninstall(paths: &Paths, job: &UninstallJob) -> InstallOutcome {
         return match portable::uninstall(paths, id) {
             Ok(()) => InstallOutcome::Success,
             Err(e) => fail(format!("{e:#}")),
+        };
+    }
+    if let UninstallAction::Msix { full_name } = &job.action {
+        return match crate::msix::remove_package(full_name) {
+            Ok(()) => InstallOutcome::Success,
+            Err(reason) => fail(reason),
         };
     }
     let info = key_of(&job.action).and_then(read_uninstall_info);

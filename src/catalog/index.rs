@@ -90,6 +90,16 @@ impl Catalog {
         Ok(v)
     }
 
+    /// Ids dos pacotes cujo PackageFamilyName (guardado em minúsculas no índice) é `pfn`.
+    pub fn ids_by_pfn(&self, pfn: &str) -> Result<Vec<String>> {
+        let sql = format!(
+            "SELECT p.id FROM pfns2 c JOIN packages p ON p.rowid = c.package WHERE c.pfn = ?1 AND {HASH_OK} ORDER BY p.id"
+        );
+        let mut st = self.conn.prepare_cached(&sql)?;
+        let v = st.query_map(params![pfn.to_lowercase()], |r| r.get::<_, String>(0))?.collect::<Result<_, _>>()?;
+        Ok(v)
+    }
+
     /// Ids dos pacotes cujo ProductCode (guardado em minúsculas no índice) é `code`.
     pub fn ids_by_product_code(&self, code: &str) -> Result<Vec<String>> {
         let sql = format!(

@@ -2,8 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::autopin::should_auto_pin;
+use crate::autopin::{is_known_self_updating, should_auto_pin};
 use crate::catalog::manifest::{Arch, Elevation, EffectiveInstaller, InstallerType, Manifest, Scope};
+use crate::installed::ArpEntry;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SelectError {
@@ -33,6 +34,18 @@ pub struct PortableFile {
 pub enum JobAction {
     Run { via_msiexec: bool, raw_args: String },
     Portable { from_zip: bool, files: Vec<PortableFile> },
+    /// Pacote MSIX/AppX: instalado por usuário pelo `PackageManager`, nunca no helper elevado.
+    Msix,
+    /// Fallback pelo `winget.exe`, para instaladores que o Ulpio não sabe rodar. Sem download:
+    /// o winget baixa e confere o hash por conta própria.
+    Winget { mode: WingetMode, scope: Option<Scope> },
+}
+
+/// Subcomando do winget no fallback: `install` (install/restore) ou `upgrade` (update).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum WingetMode {
+    Install,
+    Upgrade,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -47,6 +60,13 @@ pub struct InstallJob {
     pub msi_lane: bool,
     pub success_codes: Vec<i64>,
     pub auto_pin: bool,
+    /// Job do fallback: por que o Ulpio não instala sozinho (motivo da seleção).
+    #[serde(default)]
+    pub fallback_reason: Option<String>,
+    /// IDs que precisam terminar com sucesso antes de este job começar a instalar (o download
+    /// não espera). Só contam os IDs presentes entre os jobs da mesma execução.
+    #[serde(default)]
+    pub after: Vec<String>,
 }
 
 pub fn host_arch() -> Arch {
@@ -80,10 +100,40 @@ fn is_supported(i: &EffectiveInstaller) -> bool {
         | InstallerType::Inno
         | InstallerType::Nullsoft
         | InstallerType::Exe
+        | InstallerType::Msix
+        | InstallerType::Appx
         | InstallerType::Portable => true,
         InstallerType::Zip => i.nested_type == Some(InstallerType::Portable),
         _ => false,
     }
+}
+
+fn is_msix(i: &EffectiveInstaller) -> bool {
+    matches!(i.installer_type, InstallerType::Msix | InstallerType::Appx)
+}
+
+/// Switch silencioso do instalador que roda por linha de comando: o `Silent` do manifest, o
+/// padrão do tipo ou, para exe com `InstallModes: silent`, nenhum (já é silencioso). `None`:
+/// o [`build_job`] falharia com `NoSilentSwitch`.
+fn silent_switch(i: &EffectiveInstaller) -> Option<String> {
+    let t = &i.installer_type;
+    match i.silent.clone().filter(|s| !s.trim().is_empty()) {
+        Some(s) => Some(s),
+        None => match default_silent(t) {
+            Some(d) => Some(d.to_string()),
+            // Semântica do winget: InstallModes com `silent` => o instalador já é silencioso.
+            None if *t == InstallerType::Exe && i.install_modes.iter().any(|m| m.eq_ignore_ascii_case("silent")) => {
+                Some(String::new())
+            }
+            None => None,
+        },
+    }
+}
+
+/// Instalador suportado que mesmo assim não monta job (exe sem switch silencioso).
+fn lacks_silent(i: &EffectiveInstaller) -> bool {
+    let runs = !is_msix(i) && !matches!(i.installer_type, InstallerType::Zip | InstallerType::Portable);
+    is_supported(i) && runs && silent_switch(i).is_none()
 }
 
 fn scope_rank(s: Option<Scope>) -> u8 {
@@ -95,26 +145,40 @@ fn scope_rank(s: Option<Scope>) -> u8 {
 }
 
 /// Tecnologia da instalação existente. Como no winget, o update a mantém: uma instalação MSI
-/// só aceita MSI/WiX (Burn registra outra entrada, a do bundle) e uma não-MSI não aceita
-/// MSI/WiX; do contrário o app fica duplicado em Apps & Features.
+/// só aceita MSI/WiX (Burn registra outra entrada, a do bundle), uma MSIX só aceita MSIX/AppX
+/// e uma não-MSI não aceita MSI/WiX nem MSIX/AppX; do contrário o app fica duplicado em
+/// Apps & Features.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tech {
     Msi,
+    Msix,
     NonMsi,
 }
 
 impl Tech {
-    pub fn of_msi(msi: bool) -> Tech {
-        if msi { Tech::Msi } else { Tech::NonMsi }
+    pub fn of_entry(e: &ArpEntry) -> Tech {
+        if e.msix.is_some() {
+            Tech::Msix
+        } else if e.msi {
+            Tech::Msi
+        } else {
+            Tech::NonMsi
+        }
     }
     fn label(self) -> &'static str {
         match self {
             Tech::Msi => "msi",
+            Tech::Msix => "msix",
             Tech::NonMsi => "exe",
         }
     }
     fn accepts(self, i: &EffectiveInstaller) -> bool {
-        matches!(i.installer_type, InstallerType::Msi | InstallerType::Wix) == (self == Tech::Msi)
+        let msi = matches!(i.installer_type, InstallerType::Msi | InstallerType::Wix);
+        match self {
+            Tech::Msi => msi,
+            Tech::Msix => is_msix(i),
+            Tech::NonMsi => !msi && !is_msix(i),
+        }
     }
 }
 
@@ -138,14 +202,17 @@ pub fn select_installer_for(
     };
     let order = arch_order(host);
     let in_arch = |i: &&EffectiveInstaller| order.contains(&i.arch);
-    let in_scope = |i: &&EffectiveInstaller| want.is_none_or(|w| i.scope.is_none_or(|s| s == w));
+    // MSIX é sempre por usuário: o `Scope` do manifest não o exclui.
+    let in_scope = |i: &&EffectiveInstaller| want.is_none_or(|w| is_msix(i) || i.scope.is_none_or(|s| s == w));
     let in_tech = |i: &&EffectiveInstaller| tech.is_none_or(|t| t.accepts(i));
     let best = all
         .iter()
         .filter(in_scope)
         .filter(in_tech)
         .filter_map(|i| order.iter().position(|a| *a == i.arch).map(|r| (i, r)))
-        .min_by_key(|(i, r)| (!is_supported(i), *r, rank(i.scope)));
+        // Exe sem switch silencioso não monta job: perde para qualquer outro suportado. MSIX
+        // vem depois dos demais: só entra quando o manifest não tem outro instalador utilizável.
+        .min_by_key(|(i, r)| (!is_supported(i), lacks_silent(i), is_msix(i), *r, rank(i.scope)));
     match best {
         Some((i, _)) if is_supported(i) => Ok(i.clone()),
         Some((i, _)) => Err(SelectError::Unsupported(type_name(&i.installer_type))),
@@ -175,10 +242,23 @@ fn default_silent(t: &InstallerType) -> Option<&'static str> {
     }
 }
 
-fn file_stem_of_url(url: &str) -> String {
+fn file_name_of_url(url: &str) -> &str {
     let path = url.split(['?', '#']).next().unwrap_or(url);
-    let name = path.rsplit('/').next().unwrap_or(path);
-    strip_ext(name)
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+fn file_stem_of_url(url: &str) -> String {
+    strip_ext(file_name_of_url(url))
+}
+
+/// Extensão do arquivo MSIX/AppX: a da URL quando é `msix`, `msixbundle`, `appx` ou
+/// `appxbundle` (o `PackageManager` distingue o bundle pela extensão); senão `msix`.
+fn msix_ext(url: &str) -> String {
+    let ext = file_name_of_url(url).rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some(e @ ("msix" | "msixbundle" | "appx" | "appxbundle")) => e.to_string(),
+        _ => "msix".to_string(),
+    }
 }
 
 fn strip_ext(name: &str) -> String {
@@ -219,9 +299,20 @@ pub fn build_job_for_scope(
         return Err(SelectError::Unsupported(type_name(t)));
     }
     let via_msiexec = matches!(t, InstallerType::Msi | InstallerType::Wix);
-    let file_ext = if via_msiexec { "msi" } else if is_zip { "zip" } else { "exe" };
+    let is_msix = is_msix(inst);
+    let file_ext = if via_msiexec {
+        "msi".to_string()
+    } else if is_msix {
+        msix_ext(&inst.url)
+    } else if is_zip {
+        "zip".to_string()
+    } else {
+        "exe".to_string()
+    };
 
-    let action = if is_zip {
+    let action = if is_msix {
+        JobAction::Msix
+    } else if is_zip {
         let files = inst
             .nested_files
             .iter()
@@ -235,19 +326,7 @@ pub fn build_job_for_scope(
         let alias = inst.commands.first().cloned().unwrap_or_else(|| file_stem_of_url(&inst.url));
         JobAction::Portable { from_zip: false, files: vec![PortableFile { rel_path: None, alias }] }
     } else {
-        let silent = match inst.silent.clone().filter(|s| !s.trim().is_empty()) {
-            Some(s) => s,
-            None => match default_silent(t) {
-                Some(d) => d.to_string(),
-                // Semântica do winget: InstallModes com `silent` => o instalador já é silencioso.
-                None if *t == InstallerType::Exe
-                    && inst.install_modes.iter().any(|m| m.eq_ignore_ascii_case("silent")) =>
-                {
-                    String::new()
-                }
-                None => return Err(SelectError::NoSilentSwitch),
-            },
-        };
+        let Some(silent) = silent_switch(inst) else { return Err(SelectError::NoSilentSwitch) };
         let scope_flags: &[&str] = match (t, scope) {
             (InstallerType::Inno, Some(Scope::User)) => &["/CURRENTUSER"],
             (InstallerType::Inno, Some(Scope::Machine)) => &["/ALLUSERS"],
@@ -271,14 +350,18 @@ pub fn build_job_for_scope(
 
     let clearly_user = scope == Some(Scope::User) || is_portable || is_zip;
     // `elevationProhibited` nunca vai ao helper elevado, mesmo sem Scope.
-    let elevated = inst.elevation != Some(Elevation::ElevationProhibited)
+    let elevated = !is_msix
+        && inst.elevation != Some(Elevation::ElevationProhibited)
         && !(clearly_user && !matches!(inst.elevation, Some(Elevation::ElevationRequired | Elevation::ElevatesSelf)));
     let msi_lane = matches!(t, InstallerType::Msi | InstallerType::Wix | InstallerType::Burn);
 
-    let mut success_codes = vec![0, 3010, 1641];
-    for c in &inst.success_codes {
-        if !success_codes.contains(c) {
-            success_codes.push(*c);
+    // O `PackageManager` só distingue sucesso de falha: o manifest não acrescenta códigos.
+    let mut success_codes = if is_msix { vec![0] } else { vec![0, 3010, 1641] };
+    if !is_msix {
+        for c in &inst.success_codes {
+            if !success_codes.contains(c) {
+                success_codes.push(*c);
+            }
         }
     }
 
@@ -287,11 +370,37 @@ pub fn build_job_for_scope(
         version: m.package_version.clone(),
         url: inst.url.clone(),
         sha256: inst.sha256,
-        file_ext: file_ext.to_string(),
+        file_ext,
         action,
         elevated,
         msi_lane,
         success_codes,
         auto_pin: should_auto_pin(&m.package_identifier, inst),
+        fallback_reason: None,
+        after: Vec::new(),
+    })
+}
+
+/// Job do fallback pelo winget, só quando a seleção falhou por um motivo que o winget pode
+/// resolver (`Unsupported`, `NoSilentSwitch`, `NoInstaller`). Escopo ou tecnologia
+/// incompatível com a instalação existente nunca cai aqui: o app ficaria duplicado.
+pub fn fallback_job(m: &Manifest, reason: &SelectError, mode: WingetMode, scope: Option<Scope>) -> Option<InstallJob> {
+    if !matches!(reason, SelectError::Unsupported(_) | SelectError::NoSilentSwitch | SelectError::NoInstaller { .. }) {
+        return None;
+    }
+    Some(InstallJob {
+        package_id: m.package_identifier.clone(),
+        version: m.package_version.clone(),
+        url: String::new(),
+        sha256: [0; 32],
+        file_ext: String::new(),
+        action: JobAction::Winget { mode, scope },
+        elevated: scope != Some(Scope::User),
+        // O winget roda um por vez.
+        msi_lane: true,
+        success_codes: vec![0],
+        auto_pin: is_known_self_updating(&m.package_identifier),
+        fallback_reason: Some(reason.to_string()),
+        after: Vec::new(),
     })
 }

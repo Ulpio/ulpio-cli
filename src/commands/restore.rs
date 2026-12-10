@@ -10,8 +10,8 @@ use futures_util::StreamExt;
 
 use crate::catalog::CatalogSource;
 use crate::catalog::index::{Catalog, DEFAULT_INDEX_MAX_AGE, ensure_index};
-use crate::commands::install::{MANIFEST_FETCH_LIMIT, SaveToDb, SystemOps, http_client, ignore_set, plan_one};
-use crate::commands::pipeline::{self, Planned, Problems, RunOptions};
+use crate::commands::install::{SaveToDb, SystemOps, http_client, ignore_set, plan_with_dependencies};
+use crate::commands::pipeline::{self, Problems, RunOptions, via_winget};
 use crate::config::Config;
 use crate::detect::detect_ids;
 use crate::paths::Paths;
@@ -57,7 +57,7 @@ pub async fn fetch_list(client: &reqwest::Client, url: &str) -> Result<String> {
 }
 
 /// Cliente só para baixar a lista: recusa redirecionamentos que saiam de https.
-fn list_client() -> Result<reqwest::Client> {
+pub(crate) fn list_client() -> Result<reqwest::Client> {
     let policy = reqwest::redirect::Policy::custom(|attempt| {
         if attempt.url().scheme() != "https" {
             attempt.error("redirecionamento para um endereço que não é https")
@@ -121,12 +121,14 @@ pub async fn restore(
     let mut pins: HashMap<String, (bool, bool)> = HashMap::new();
     let mut adopted = false;
     let mut to_plan = Vec::new();
+    // Inventário lido uma vez: serve à adoção e às dependências.
+    let apps = sys.installed_apps();
     {
         let cat = Catalog::open(&index)?;
         let mut seen: HashSet<String> = HashSet::new();
         let entries: Vec<_> = list.packages.iter().filter(|p| seen.insert(p.id.to_lowercase())).collect();
         let wanted: Vec<String> = entries.iter().map(|p| p.id.clone()).collect();
-        let installed = detect_ids(&cat, &sys.installed_apps(), &wanted)?;
+        let installed = detect_ids(&cat, &apps, &wanted)?;
         for p in entries {
             pins.insert(p.id.to_lowercase(), (p.pinned, p.auto_pinned));
             let is_installed = installed.contains_key(&p.id.to_lowercase());
@@ -163,36 +165,23 @@ pub async fn restore(
             .with_context(|| format!("não foi possível gravar {}", paths.packages_file().display()))?;
     }
 
-    let results = futures_util::stream::iter(to_plan.iter())
-        .map(|pkg| plan_one(&client, paths, src, pkg))
-        .buffered(MANIFEST_FETCH_LIMIT)
-        .collect::<Vec<_>>()
-        .await;
-    let mut planned: Vec<Planned> = Vec::new();
-    for (pkg, r) in to_plan.into_iter().zip(results) {
-        match r {
-            Ok((job, has_deps)) => {
-                if has_deps {
-                    ui.line(&format!(
-                        "aviso: {} declara dependências que o Ulpio ainda não instala automaticamente",
-                        job.package_id
-                    ));
-                }
-                let line = format!(
-                    "  {} ({}) [{}]",
-                    job.package_id,
-                    job.version,
-                    if job.elevated { "admin" } else { "user" }
-                );
-                planned.push(Planned { input: pkg.id.clone(), name: pkg.name.clone(), job, line });
-            }
-            Err(e) => failures.push((pkg.id, format!("{e:#}"), None)),
-        }
-    }
+    let roots = to_plan.into_iter().map(|pkg| (pkg.id.clone(), pkg)).collect();
+    let root_line = |_: &str, job: &crate::select::InstallJob| {
+        format!(
+            "  {} ({}){} [{}]",
+            job.package_id,
+            job.version,
+            via_winget(job),
+            if job.elevated { "admin" } else { "user" }
+        )
+    };
+    let planned = plan_with_dependencies(&client, paths, src, &index, sys, ui, Some(&apps), roots, root_line, &mut failures)
+        .await?;
 
     let opts = RunOptions {
         yes: args.yes,
         dry_run: args.dry_run,
+        concurrency: Config::load(&paths.config_file())?.concurrency(),
         ignore_hash: ignore_set(args.ignore_hash.as_deref(), &planned),
         done_verb: "instalados",
         hint_command: "restore",
@@ -209,5 +198,5 @@ pub async fn restore(
     if !args.dry_run && (adopted || hook.changed.load(Ordering::SeqCst)) {
         crate::sync::write_sync(paths, ui);
     }
-    result
+    result.map(|r| r.code)
 }

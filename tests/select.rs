@@ -48,10 +48,6 @@ fn args(j: &InstallJob) -> &str {
     assert_eq!(i.arch, Arch::X86);
     assert!(build_job(&m, &i).unwrap().elevated);
 }
-#[test] fn msix_only_manifest_is_unsupported() {
-    let m = parse_manifest("PackageIdentifier: A.B\nPackageVersion: '1'\nInstallers:\n- Architecture: x64\n  InstallerType: msix\n  InstallerUrl: https://x/a.msix\n  InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000\n").unwrap();
-    assert!(matches!(select_installer(&m, Arch::X64, None), Err(SelectError::Unsupported(t)) if t == "Msix"));
-}
 #[test] fn no_installer_lists_skip_reasons() {
     let m = parse_manifest("PackageIdentifier: A.B\nPackageVersion: '1'\nInstallers:\n- Architecture: riscv64\n  InstallerType: exe\n  InstallerUrl: https://x/a.exe\n  InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000\n").unwrap();
     let e = select_installer(&m, Arch::X64, None).unwrap_err().to_string();
@@ -79,9 +75,40 @@ fn synth(items: &[(&str, &str, &str, &str)]) -> ulpio::catalog::manifest::Manife
     let i = select_installer(&m, Arch::X64, None).unwrap();
     assert_eq!((i.arch, i.installer_type), (Arch::X86, InstallerType::Nullsoft));
 }
-#[test] fn x64_msix_only_is_unsupported() {
-    let m = synth(&[("x64", "msix", "user", "")]);
-    assert!(matches!(select_installer(&m, Arch::X64, None), Err(SelectError::Unsupported(_))));
+#[test] fn msix_installer_builds_unelevated_job() {
+    let m = synth(&[("x64", "msix", "machine", "")]);
+    let j = build_job(&m, &select_installer(&m, Arch::X64, None).unwrap()).unwrap();
+    assert_eq!(j.action, JobAction::Msix);
+    assert!(!j.elevated && !j.msi_lane);
+    assert_eq!(j.file_ext, "msix");
+    assert_eq!(j.success_codes, vec![0]);
+}
+#[test] fn appx_installer_builds_msix_job() {
+    let m = synth(&[("x64", "appx", "", "")]);
+    let j = build_job(&m, &select_installer(&m, Arch::X64, None).unwrap()).unwrap();
+    // `synth` serve o instalador em `https://x/a.appx`: a extensão vem da URL.
+    assert_eq!((j.action, j.file_ext.as_str()), (JobAction::Msix, "appx"));
+}
+#[test] fn msix_install_only_accepts_msix_on_update() {
+    let m = synth(&[("x64", "msix", "machine", ""), ("x64", "exe", "machine", "  InstallerSwitches:\n    Silent: /s\n")]);
+    let i = select_installer_for(&m, Arch::X64, Some(Scope::User), Some(Tech::Msix)).unwrap();
+    assert_eq!(i.installer_type, InstallerType::Msix);
+    let i = select_installer_for(&m, Arch::X64, Some(Scope::Machine), Some(Tech::NonMsi)).unwrap();
+    assert_eq!(i.installer_type, InstallerType::Exe);
+}
+#[test] fn msix_manifest_cannot_update_exe_install() {
+    let m = synth(&[("x64", "msix", "machine", "")]);
+    let e = select_installer_for(&m, Arch::X64, Some(Scope::Machine), Some(Tech::NonMsi)).unwrap_err();
+    assert!(matches!(&e, SelectError::NoInstallerForTech(t) if t == "exe"), "{e:?}");
+}
+#[test] fn exe_only_manifest_cannot_update_msix_install() {
+    let m = synth(&[("x64", "exe", "user", "  InstallerSwitches:\n    Silent: /s\n")]);
+    let e = select_installer_for(&m, Arch::X64, Some(Scope::User), Some(Tech::Msix)).unwrap_err();
+    assert!(matches!(&e, SelectError::NoInstallerForTech(t) if t == "msix"), "{e:?}");
+}
+#[test] fn exe_is_preferred_to_msix_across_arch() {
+    let m = synth(&[("x64", "msix", "user", ""), ("x86", "nullsoft", "user", "")]);
+    assert_eq!(select_installer(&m, Arch::X64, None).unwrap().installer_type, InstallerType::Nullsoft);
 }
 
 #[test] fn elevation_prohibited_never_elevates() {
@@ -199,4 +226,72 @@ fn msi_and_nullsoft() -> ulpio::catalog::manifest::Manifest {
     let a = select_installer_for(&m, Arch::X64, None, None).unwrap();
     let b = select_installer(&m, Arch::X64, None).unwrap();
     assert_eq!(a.installer_type, b.installer_type);
+}
+
+// --- fallback pelo winget ---
+
+#[test] fn still_unsupported_types_are_unsupported() {
+    // `Unsupported` é o gatilho do fallback: PWA, fonte e zip sem portátil aninhado.
+    for (ty, extra, name) in [("pwa", "", "Pwa"), ("font", "", "Font"), ("zip", "NestedInstallerType: exe\n", "Zip")] {
+        let m = unscoped(ty, extra);
+        match select_installer(&m, Arch::X64, None) {
+            Err(SelectError::Unsupported(t)) => assert_eq!(t, name),
+            other => panic!("{ty}: {other:?}"),
+        }
+    }
+}
+#[test] fn fallback_job_only_for_eligible_errors() {
+    let m = unscoped("pwa", "");
+    let err = select_installer(&m, Arch::X64, None).unwrap_err();
+    let j = fallback_job(&m, &err, WingetMode::Install, None).unwrap();
+    assert_eq!(j.action, JobAction::Winget { mode: WingetMode::Install, scope: None });
+    assert_eq!((j.package_id.as_str(), j.version.as_str()), ("A.B", "1.0"));
+    assert_eq!((j.url.as_str(), j.sha256, j.file_ext.as_str()), ("", [0; 32], ""));
+    assert!(j.msi_lane && j.elevated && !j.auto_pin);
+    assert_eq!(j.success_codes, vec![0]);
+    assert_eq!(j.fallback_reason.as_deref(), Some("tipo de instalador não suportado: Pwa"));
+
+    let user = fallback_job(&m, &SelectError::NoSilentSwitch, WingetMode::Upgrade, Some(Scope::User)).unwrap();
+    assert!(!user.elevated);
+    assert_eq!(user.action, JobAction::Winget { mode: WingetMode::Upgrade, scope: Some(Scope::User) });
+    let machine = fallback_job(&m, &SelectError::NoInstaller { arch: "x64".into(), reasons: vec![] }, WingetMode::Install, Some(Scope::Machine));
+    assert!(machine.unwrap().elevated);
+
+    // Escopo ou tecnologia incompatível nunca vira fallback (o app duplicaria).
+    assert!(fallback_job(&m, &SelectError::NoInstallerForScope("user".into()), WingetMode::Upgrade, None).is_none());
+    assert!(fallback_job(&m, &SelectError::NoInstallerForTech("msi".into()), WingetMode::Upgrade, None).is_none());
+}
+#[test] fn fallback_job_auto_pins_known_self_updating_ids() {
+    let mut m = unscoped("pwa", "");
+    m.package_identifier = "Discord.Discord".into();
+    let j = fallback_job(&m, &SelectError::Unsupported("Pwa".into()), WingetMode::Install, None).unwrap();
+    assert!(j.auto_pin);
+}
+#[test] fn usable_msix_beats_exe_without_silent_switch() {
+    // Exe sem `Silent` nem `InstallModes` não monta job (NoSilentSwitch): o MSIX ganha.
+    let m = synth(&[("x64", "exe", "machine", ""), ("x64", "msix", "user", "")]);
+    let i = select_installer(&m, Arch::X64, None).unwrap();
+    assert_eq!(i.installer_type, InstallerType::Msix);
+    assert_eq!(build_job(&m, &i).unwrap().action, JobAction::Msix);
+    // Exe com `InstallModes: [silent]` monta job: continua preferido.
+    let m = synth(&[("x64", "msix", "user", ""), ("x64", "exe", "machine", "  InstallModes:\n  - silent\n")]);
+    assert_eq!(select_installer(&m, Arch::X64, None).unwrap().installer_type, InstallerType::Exe);
+    // Só o exe sem switch: ele é escolhido e o build falha (fallback do winget, como antes).
+    let m = synth(&[("x64", "exe", "machine", "")]);
+    let i = select_installer(&m, Arch::X64, None).unwrap();
+    assert!(matches!(build_job(&m, &i), Err(SelectError::NoSilentSwitch)));
+}
+#[test] fn msix_file_ext_follows_the_url() {
+    let with_url = |ty: &str, url: &str| {
+        let y = format!("PackageIdentifier: A.B\nPackageVersion: '1'\nInstallers:\n- Architecture: x64\n  InstallerType: {ty}\n  InstallerUrl: {url}\n  InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000\n");
+        let m = parse_manifest(&y).unwrap();
+        build_job(&m, &select_installer(&m, Arch::X64, None).unwrap()).unwrap().file_ext
+    };
+    assert_eq!(with_url("msix", "https://x/Terminal.msixbundle"), "msixbundle");
+    assert_eq!(with_url("msix", "https://x/App.MsixBundle?v=1#frag"), "msixbundle");
+    assert_eq!(with_url("appx", "https://x/App.AppxBundle"), "appxbundle");
+    assert_eq!(with_url("appx", "https://x/App.appx"), "appx");
+    assert_eq!(with_url("msix", "https://x/App.MSIX"), "msix");
+    assert_eq!(with_url("msix", "https://x/download?id=42"), "msix");
+    assert_eq!(with_url("msix", "https://x/app.zip"), "msix");
 }

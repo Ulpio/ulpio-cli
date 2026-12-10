@@ -4,7 +4,9 @@ mod common;
 #[path = "common/fake.rs"]
 mod fake;
 
-use fake::{Env, FakeSys, Kind, MemUi, Pkg, env, mount, portable_zip, sqlite};
+use std::sync::atomic::Ordering;
+
+use fake::{Env, FakeSys, Kind, MemUi, Pkg, add_vcredist, env, go, mount, portable_zip, sqlite, vcredist};
 use ulpio::catalog::manifest::Scope;
 use ulpio::commands::restore::{RestoreArgs, fetch_list, restore};
 use ulpio::config::Config;
@@ -43,6 +45,7 @@ fn git_entry() -> ArpEntry {
         ulpio_id: Some("Git.Git".into()),
         msi: false,
         wow32: false,
+        msix: None,
         uninstall: Default::default(),
     }
 }
@@ -73,6 +76,27 @@ async fn already_installed_is_adopted_not_reinstalled() {
     let db = PackageDb::load(&e.paths.packages_file()).unwrap();
     assert!(db.get("Git.Git").unwrap().pinned);
     assert!(ui.text().contains("já instalado; adicionado à lista"), "{}", ui.text());
+}
+
+#[tokio::test]
+async fn inventory_is_read_once_with_dependencies() {
+    let e = env().await;
+    add_vcredist(&e);
+    mount(&e, &vcredist()).await;
+    let mut go = go();
+    go.deps = true;
+    mount(&e, &go).await;
+    let f = list_file(&e, &format!("format = 1
+{}{}", pkg_toml("GoLang.Go", false, false), pkg_toml("Git.Git", false, false)));
+    let (ui, mut sys) = (MemUi::yes(), FakeSys::new(false));
+    sys.installed = vec![git_entry()];
+    let mut a = args(Some(f));
+    a.dry_run = true;
+    let code = restore(&e.paths, &e.src, a, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("(dependência de GoLang.Go)"), "{t}");
+    assert_eq!(sys.apps_calls.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -225,4 +249,23 @@ async fn managed_and_installed_gets_file_pins() {
     assert_eq!(code, 0, "{}", ui.text());
     assert!(ui.text().contains("já gerenciado; pins aplicados da lista"), "{}", ui.text());
     assert!(PackageDb::load(&e.paths.packages_file()).unwrap().get("SQLite.SQLite").unwrap().pinned);
+}
+
+#[tokio::test]
+async fn restore_installs_declared_dependencies_first() {
+    let e = env().await;
+    fake::add_vcredist(&e);
+    mount(&e, &fake::vcredist()).await;
+    let mut d = discord();
+    d.deps = true;
+    mount(&e, &d).await;
+    let f = list_file(&e, &format!("format = 1\n{}", pkg_toml("Discord.Discord", false, false)));
+    let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
+    let code = restore(&e.paths, &e.src, args(Some(f)), &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("  Microsoft.VCRedist.2015+.x64 (14.40.0) [admin] (dependência de Discord.Discord)"), "{t}");
+    assert_eq!(*sys.exec.calls.lock().unwrap(), vec![fake::VCREDIST.to_string(), "Discord.Discord".to_string()]);
+    let db = PackageDb::load(&e.paths.packages_file()).unwrap();
+    assert!(db.get(fake::VCREDIST).is_some());
 }

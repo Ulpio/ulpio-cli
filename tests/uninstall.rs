@@ -14,6 +14,7 @@ fn entry(key_name: &str, msi: bool, quiet: Option<&str>, command: Option<&str>) 
         ulpio_id: None,
         msi,
         wow32: false,
+        msix: None,
         uninstall: UninstallInfo { quiet: quiet.map(Into::into), command: command.map(Into::into) },
     }
 }
@@ -205,4 +206,16 @@ fn run_uninstall_portable_succeeds() {
     assert_eq!(run_uninstall(&paths, &job), InstallOutcome::Success);
     assert!(!paths.apps_dir().join("P.A").exists());
     assert!(!paths.bin_dir().join("tool.exe").exists());
+}
+
+#[test]
+fn msix_entry_plans_msix_removal_first() {
+    let mut e = entry("Microsoft.WindowsTerminal_1.25.3131.0_x64__8wekyb3d8bbwe", false, Some("x.exe /S"), None);
+    e.msix = Some("Microsoft.WindowsTerminal_8wekyb3d8bbwe".into());
+    e.ulpio_id = Some("A.B".into());
+    assert_eq!(
+        plan_uninstall(&e, None),
+        Ok(UninstallAction::Msix { full_name: "Microsoft.WindowsTerminal_1.25.3131.0_x64__8wekyb3d8bbwe".into() })
+    );
+    assert!(!needs_installer_type(&e));
 }

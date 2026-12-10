@@ -46,6 +46,7 @@ fn entry(key: &str, name: &str, ver: &str, scope: Scope) -> ArpEntry {
         ulpio_id: None,
         msi: false,
         wow32: false,
+        msix: None,
         uninstall: UninstallInfo::default(),
     }
 }
@@ -266,6 +267,8 @@ async fn dry_run_changes_nothing() {
     assert!(sys.local_uninstalls.lock().unwrap().is_empty());
     assert!(sys.unregistered.lock().unwrap().is_empty());
     assert_eq!(std::fs::read_to_string(e.paths.packages_file()).unwrap(), before);
+    // O inventário (registro + MSIX) é lido uma vez só no planejamento.
+    assert_eq!(sys.apps_calls.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -323,4 +326,35 @@ async fn manifest_failure_when_installer_type_is_needed_fails_the_package() {
     assert!(t.contains("  ! GoLang.Go: "), "{t}");
     assert_eq!(sys.start_calls.load(Ordering::SeqCst), 0);
     assert!(sys.exec.uninstalls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn unknown_name_says_not_installed() {
+    let e = setup().await;
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![]));
+    let code = remove(&e.paths, &e.src, args(&["pacote-que-nao-existe"]), &NeverChooser, &ui, &sys, WAIT).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 1, "{t}");
+    assert!(t.contains("  ! pacote-que-nao-existe: não está instalado nem é gerenciado pelo Ulpio"), "{t}");
+    assert!(sys.local_uninstalls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn ambiguous_name_with_no_installed_candidate_says_not_installed() {
+    let e = setup().await;
+    rusqlite::Connection::open(e.paths.index_db())
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO packages(rowid,id,name,moniker,latest_version,hash) VALUES
+                (110,'Acme.Widget','Widget',NULL,'1.0',zeroblob(32)),
+                (111,'Zed.Widget','Widget',NULL,'1.0',zeroblob(32));",
+        )
+        .unwrap();
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![]));
+    // Dois pacotes do catálogo casam com "widget", mas nenhum está instalado nem gerenciado.
+    let code = remove(&e.paths, &e.src, args(&["widget"]), &NeverChooser, &ui, &sys, WAIT).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 1, "{t}");
+    assert!(t.contains("não está instalado nem é gerenciado pelo Ulpio"), "{t}");
+    assert!(!t.contains("ambíguo"), "{t}");
 }

@@ -22,7 +22,7 @@ use crate::exec::uninstall::{UninstallAction, UninstallJob, needs_installer_type
 use crate::installed::ArpEntry;
 use crate::inuse::app_in_use;
 use crate::paths::{Paths, safe_segment};
-use crate::resolve::{Chooser, resolve_all, settle};
+use crate::resolve::{Chooser, Resolution, resolve_all, settle};
 use crate::select::{Tech, host_arch, select_installer_for};
 use crate::state::{AliasDb, PackageDb};
 use crate::ui::Ui;
@@ -80,8 +80,10 @@ pub async fn remove(
 
     let mut failures: Failures = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
-    let targets = resolve_targets(&cat, &db, paths, &args.pkgs, chooser, &mut failures)?;
-    let works = plan(&cat, &client, paths, src, sys, targets, &mut failures, &mut skipped).await?;
+    // Inventário (registro + MSIX) lido uma vez para resolver os nomes e planejar.
+    let entries = sys.installed_apps();
+    let targets = resolve_targets(&cat, &db, paths, &args.pkgs, chooser, &entries, &mut failures)?;
+    let works = plan(&cat, &client, paths, src, sys, &entries, targets, &mut failures, &mut skipped).await?;
 
     let mut shown_failures = 0usize;
     let mut skipped_shown = false;
@@ -206,6 +208,7 @@ fn resolve_targets(
     paths: &Paths,
     pkgs: &[String],
     chooser: &dyn Chooser,
+    entries: &[ArpEntry],
     failures: &mut Failures,
 ) -> Result<Vec<Target>> {
     let managed_id = |input: &str| {
@@ -220,7 +223,9 @@ fn resolve_targets(
         let mut aliases = AliasDb::load(&paths.aliases_file())?;
         let before = aliases.clone();
         let res = resolve_all(cat, &aliases, &to_resolve)?;
+        let (res, unknown) = keep_installed_candidates(cat, db, entries, res)?;
         let (ok, unresolved) = settle(res, chooser, &mut aliases);
+        failures.extend(unknown);
         if aliases != before {
             aliases.save(&paths.aliases_file())?;
         }
@@ -239,6 +244,39 @@ fn resolve_targets(
     Ok(out)
 }
 
+/// Só instalado ou gerenciado pode ser removido: o menu de um nome ambíguo fica limitado a
+/// esses candidatos e, sem nenhum, o nome vira falha direta (`NotFound` também).
+fn keep_installed_candidates(
+    cat: &Catalog,
+    db: &PackageDb,
+    entries: &[ArpEntry],
+    res: Vec<Resolution>,
+) -> Result<(Vec<Resolution>, Failures)> {
+    let mut kept = Vec::new();
+    let mut unknown: Failures = Vec::new();
+    for r in res {
+        let unmanaged = |input: String| (input, "não está instalado nem é gerenciado pelo Ulpio".to_string());
+        match r {
+            Resolution::NotFound { input } => unknown.push(unmanaged(input)),
+            Resolution::Ambiguous { input, candidates } => {
+                let ids: Vec<String> = candidates.iter().map(|c| c.id.clone()).collect();
+                let installed = detect_ids(cat, entries, &ids)?;
+                let candidates: Vec<_> = candidates
+                    .into_iter()
+                    .filter(|c| db.get(&c.id).is_some() || installed.contains_key(&c.id.to_lowercase()))
+                    .collect();
+                if candidates.is_empty() {
+                    unknown.push(unmanaged(input));
+                } else {
+                    kept.push(Resolution::Ambiguous { input, candidates });
+                }
+            }
+            found => kept.push(found),
+        }
+    }
+    Ok((kept, unknown))
+}
+
 /// Detecta a instalação, decide como desinstalar (buscando o manifest só quando o tipo do
 /// instalador importa) e pula os apps em uso.
 #[allow(clippy::too_many_arguments)]
@@ -248,13 +286,13 @@ async fn plan(
     paths: &Paths,
     src: &CatalogSource,
     sys: &dyn SystemOps,
+    entries: &[ArpEntry],
     targets: Vec<Target>,
     failures: &mut Failures,
     skipped: &mut Vec<String>,
 ) -> Result<Vec<Work>> {
-    let entries = sys.installed_apps();
     let ids: Vec<String> = targets.iter().map(|t| t.id.clone()).collect();
-    let mut detected = detect_ids(cat, &entries, &ids)?;
+    let mut detected = detect_ids(cat, entries, &ids)?;
 
     // `None`: só sai da lista (ou falha, se não for gerenciado).
     let mut found: Vec<(Target, Option<Detected>)> = Vec::new();
@@ -307,7 +345,8 @@ async fn plan(
             skipped.push(format!("{id}: em uso"));
             continue;
         }
-        let elevated = d.entry.scope == Scope::Machine && action != UninstallAction::Portable;
+        let elevated = d.entry.scope == Scope::Machine
+            && !matches!(action, UninstallAction::Portable | UninstallAction::Msix { .. });
         let version = d.version.unwrap_or_else(|| UNKNOWN_VERSION.to_string());
         works.push(Work::Uninstall { job: UninstallJob { package_id: id, action, elevated }, version, managed: t.managed });
     }
@@ -319,7 +358,7 @@ async fn plan(
 fn installer_of(m: Option<Result<Manifest>>, entry: &ArpEntry) -> Result<(Option<InstallerType>, Option<String>), String> {
     let Some(m) = m else { return Ok((None, None)) };
     let m = m.map_err(|e| format!("{e:#}"))?;
-    let inst = select_installer_for(&m, host_arch(), Some(entry.scope), Some(Tech::of_msi(entry.msi)))
+    let inst = select_installer_for(&m, host_arch(), Some(entry.scope), Some(Tech::of_entry(entry)))
         .map_err(|e| e.to_string())?;
     Ok((Some(inst.installer_type), inst.default_install_location))
 }
