@@ -13,7 +13,7 @@ use ulpio::download::{DownloadEvent, DownloadFailure};
 use ulpio::elevate::{ElevationError, Executor};
 use ulpio::exec::InstallOutcome;
 use ulpio::scheduler::{self, JobResult, ProgressSink, SchedulerConfig, Stage};
-use ulpio::select::{InstallJob, JobAction};
+use ulpio::select::{InstallJob, JobAction, Lane};
 
 fn job(id: &str, elevated: bool, msi_lane: bool) -> InstallJob {
     InstallJob {
@@ -24,7 +24,7 @@ fn job(id: &str, elevated: bool, msi_lane: bool) -> InstallJob {
         file_ext: if msi_lane { "msi".into() } else { "exe".into() },
         action: JobAction::Run { via_msiexec: msi_lane, raw_args: String::new() },
         elevated,
-        msi_lane,
+        lane: if msi_lane { Lane::Msi } else { Lane::General },
         success_codes: vec![0],
         auto_pin: false,
         fallback_reason: None,
@@ -37,7 +37,7 @@ fn done(id: &str) -> DownloadEvent {
 }
 
 fn cfg() -> SchedulerConfig {
-    SchedulerConfig { general_slots: 3, msi_slots: 1 }
+    SchedulerConfig { general_slots: 3, msi_slots: 1, exe_slots: 1 }
 }
 
 /// Executor falso: dorme `delay`, registra concorrência máxima, chamadas e avisa início.
@@ -136,6 +136,37 @@ async fn msi_jobs_never_overlap() {
     assert_eq!(elevated.max(), 1);
     assert_eq!(elevated.calls().len(), 3);
     assert!(local.calls().is_empty());
+}
+
+/// `exe` genérico (Squirrel e afins): fila própria de 1 vaga.
+fn exe_job(id: &str) -> InstallJob {
+    InstallJob { lane: Lane::Exe, ..job(id, false, false) }
+}
+
+#[tokio::test]
+async fn exe_lane_jobs_never_overlap() {
+    // Dois instaladores Squirrel juntos dividem %LOCALAPPDATA%\SquirrelTemp e se corrompem.
+    let jobs: Vec<_> = ["discord", "claude", "x"].iter().map(|id| exe_job(id)).collect();
+    let rx = feed(jobs.iter().map(|j| done(&j.package_id)).collect()).await;
+    let local = Arc::new(FakeExec::new(80));
+    let elevated = Arc::new(FakeExec::new(10));
+    let sink = RecSink::default();
+    let res = scheduler::run(jobs, rx, local.clone(), Ok(elevated), cfg(), &sink).await;
+    assert_eq!(res, vec![installed("discord"), installed("claude"), installed("x")]);
+    assert_eq!(local.max(), 1);
+}
+
+#[tokio::test]
+async fn exe_lane_shares_general_slots() {
+    // 1 exe + 3 gerais: o exe ocupa uma das 3 vagas gerais, então nunca passam de 3 juntos.
+    let jobs = vec![exe_job("e"), job("g1", false, false), job("g2", false, false), job("g3", false, false)];
+    let rx = feed(jobs.iter().map(|j| done(&j.package_id)).collect()).await;
+    let local = Arc::new(FakeExec::new(100));
+    let elevated = Arc::new(FakeExec::new(10));
+    let sink = RecSink::default();
+    let res = scheduler::run(jobs, rx, local.clone(), Ok(elevated), cfg(), &sink).await;
+    assert!(res.iter().all(|r| matches!(r, JobResult::Installed { .. })));
+    assert_eq!(local.max(), 3);
 }
 
 #[tokio::test]

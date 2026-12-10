@@ -1,5 +1,6 @@
 //! Scheduler de instalação: consome os eventos de download e dispara cada instalação assim
-//! que o arquivo fica pronto, em duas filas (MSI com 1 vaga, geral com 3), usando o
+//! que o arquivo fica pronto, em filas (MSI com 1 vaga, geral com 3 e `exe` genérico com 1
+//! vaga que também ocupa uma geral), usando o
 //! executor local ou o elevado conforme o job. Um job com `after` só começa a instalar depois
 //! que as dependências dele (as presentes nesta execução) foram instaladas com sucesso.
 
@@ -12,17 +13,18 @@ use tokio::sync::{Semaphore, mpsc};
 use crate::download::{DownloadEvent, DownloadFailure};
 use crate::elevate::{ElevationError, Executor};
 use crate::exec::InstallOutcome;
-use crate::select::InstallJob;
+use crate::select::{InstallJob, Lane};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SchedulerConfig {
     pub general_slots: usize,
     pub msi_slots: usize,
+    pub exe_slots: usize,
 }
 
 impl Default for SchedulerConfig {
     fn default() -> Self {
-        SchedulerConfig { general_slots: 3, msi_slots: 1 }
+        SchedulerConfig { general_slots: 3, msi_slots: 1, exe_slots: 1 }
     }
 }
 
@@ -90,6 +92,7 @@ struct State<'a> {
     elevated: Result<Arc<dyn Executor>, ElevationError>,
     msi: Arc<Semaphore>,
     general: Arc<Semaphore>,
+    exe: Arc<Semaphore>,
     tx: mpsc::UnboundedSender<Msg>,
     in_flight: usize,
     ui: &'a dyn ProgressSink,
@@ -182,10 +185,19 @@ impl State<'_> {
         } else {
             self.local.clone()
         };
-        let lane = if job.msi_lane { self.msi.clone() } else { self.general.clone() };
+        // Fila Exe: primeiro a vaga exclusiva, depois a geral (não segura vaga geral parado).
+        let (exclusive, lane) = match job.lane {
+            Lane::Msi => (None, self.msi.clone()),
+            Lane::Exe => (Some(self.exe.clone()), self.general.clone()),
+            Lane::General => (None, self.general.clone()),
+        };
         let tx = self.tx.clone();
         self.in_flight += 1;
         tokio::spawn(async move {
+            let exclusive_permit = match exclusive {
+                Some(s) => s.acquire_owned().await.ok(),
+                None => None,
+            };
             let permit = lane.acquire_owned().await.ok();
             let _ = tx.send(Msg::Started(idx));
             let id = job.package_id.clone();
@@ -196,6 +208,7 @@ impl State<'_> {
                 reason: format!("falha interna na instalação: {e}"),
             });
             drop(permit);
+            drop(exclusive_permit);
             let _ = tx.send(Msg::Finished(idx, outcome_result(id, outcome, hash_ignored)));
         });
     }
@@ -238,6 +251,7 @@ pub async fn run(
         elevated,
         msi: Arc::new(Semaphore::new(cfg.msi_slots.max(1))),
         general: Arc::new(Semaphore::new(cfg.general_slots.max(1))),
+        exe: Arc::new(Semaphore::new(cfg.exe_slots.max(1))),
         tx,
         in_flight: 0,
         ui,

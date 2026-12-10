@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use tempfile::tempdir;
 use ulpio::download::{DownloadEvent, DownloadFailure, DownloadOptions, spawn_downloads};
 use ulpio::paths::Paths;
-use ulpio::select::{InstallJob, JobAction, WingetMode};
+use ulpio::select::{InstallJob, JobAction, Lane, WingetMode};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
@@ -24,7 +24,7 @@ fn job(id: &str, url: String, body: &[u8]) -> InstallJob {
         file_ext: "exe".to_string(),
         action: JobAction::Run { via_msiexec: false, raw_args: String::new() },
         elevated: false,
-        msi_lane: false,
+        lane: Lane::General,
         success_codes: vec![0],
         auto_pin: false,
         fallback_reason: None,
