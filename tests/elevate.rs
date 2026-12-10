@@ -20,7 +20,7 @@ use ulpio::exec::uninstall::{UninstallAction, UninstallJob};
 use ulpio::installed::ArpKey;
 use ulpio::paths::Paths;
 use ulpio::catalog::manifest::Scope;
-use ulpio::select::{InstallJob, JobAction, PortableFile, WingetMode};
+use ulpio::select::{InstallJob, JobAction, Lane, PortableFile, WingetMode};
 
 fn job(id: &str) -> InstallJob {
     InstallJob {
@@ -31,7 +31,7 @@ fn job(id: &str) -> InstallJob {
         file_ext: "exe".into(),
         action: JobAction::Portable { from_zip: false, files: vec![PortableFile { rel_path: None, alias: id.into() }] },
         elevated: true,
-        msi_lane: false,
+        lane: Lane::General,
         success_codes: vec![0],
         auto_pin: false,
         fallback_reason: None,
@@ -277,7 +277,7 @@ async fn helper_refuses_user_scope_or_portable_uninstall() {
 fn winget_job(id: &str, version: &str) -> InstallJob {
     let mut j = job(id);
     j.version = version.into();
-    (j.url, j.file_ext, j.msi_lane) = (String::new(), String::new(), true);
+    (j.url, j.file_ext, j.lane) = (String::new(), String::new(), Lane::Msi);
     j.action = JobAction::Winget { mode: WingetMode::Install, scope: Some(Scope::Machine) };
     j.fallback_reason = Some("tipo de instalador não suportado: Pwa".into());
     j

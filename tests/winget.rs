@@ -4,7 +4,7 @@
 use ulpio::catalog::manifest::Scope;
 use ulpio::exec::InstallOutcome;
 use ulpio::exec::winget::{args, not_found_reason, outcome, valid_token};
-use ulpio::select::{InstallJob, JobAction, WingetMode};
+use ulpio::select::{InstallJob, JobAction, Lane, WingetMode};
 
 fn job(id: &str, version: &str, mode: WingetMode, scope: Option<Scope>) -> InstallJob {
     InstallJob {
@@ -15,7 +15,7 @@ fn job(id: &str, version: &str, mode: WingetMode, scope: Option<Scope>) -> Insta
         file_ext: String::new(),
         action: JobAction::Winget { mode, scope },
         elevated: scope != Some(Scope::User),
-        msi_lane: true,
+        lane: Lane::Msi,
         success_codes: vec![0],
         auto_pin: false,
         fallback_reason: Some("tipo de instalador não suportado: Pwa".into()),

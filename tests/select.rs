@@ -14,13 +14,13 @@ fn args(j: &InstallJob) -> &str {
     match &j.action { JobAction::Run { raw_args, .. } => raw_args, _ => panic!("not run") }
 }
 
-#[test] fn discord_user_exe_unelevated() { let j = job("discord"); assert!(!j.elevated); assert!(!j.msi_lane); assert!(j.auto_pin); assert_eq!(args(&j), ""); }
+#[test] fn discord_user_exe_unelevated() { let j = job("discord"); assert!(!j.elevated); assert_eq!(j.lane, Lane::Exe); assert!(j.auto_pin); assert_eq!(args(&j), ""); }
 #[test] fn git_prefers_user_scope_but_elevates_because_elevates_self() {
     let j = job("git");
     assert!(matches!(&j.action, JobAction::Run{ raw_args, .. } if raw_args == "/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER"));
     assert!(j.elevated);
 }
-#[test] fn go_is_msi_lane_elevated_machine() { let j = job("go"); assert!(j.msi_lane && j.elevated); assert_eq!(j.file_ext, "msi"); }
+#[test] fn go_is_msi_lane_elevated_machine() { let j = job("go"); assert!(j.lane == Lane::Msi && j.elevated); assert_eq!(j.file_ext, "msi"); }
 #[test] fn zen_nullsoft_uses_manifest_silent_plus_custom() {
     let j = job("zen");
     assert_eq!(args(&j), "/S /PreventRebootRequired=true /DesktopShortcut=false");
@@ -33,6 +33,13 @@ fn args(j: &InstallJob) -> &str {
     let j = build_job(&m, &i).unwrap();
     assert_eq!(args(&j), "--silent");
     assert!(!j.elevated);
+    assert_eq!(j.lane, Lane::Exe, "Squirrel: dois ao mesmo tempo se corrompem");
+}
+#[test] fn generic_exe_goes_to_exe_lane_typed_installers_do_not() {
+    assert_eq!(job("discord").lane, Lane::Exe);
+    assert_eq!(job("git").lane, Lane::General, "inno");
+    assert_eq!(job("zen").lane, Lane::General, "nullsoft");
+    assert_eq!(job("go").lane, Lane::Msi);
 }
 #[test] fn sqlite_zip_portable_files() {
     let j = job("sqlite");
@@ -79,7 +86,7 @@ fn synth(items: &[(&str, &str, &str, &str)]) -> ulpio::catalog::manifest::Manife
     let m = synth(&[("x64", "msix", "machine", "")]);
     let j = build_job(&m, &select_installer(&m, Arch::X64, None).unwrap()).unwrap();
     assert_eq!(j.action, JobAction::Msix { nested: None });
-    assert!(!j.elevated && !j.msi_lane);
+    assert!(!j.elevated && j.lane == Lane::General);
     assert_eq!(j.file_ext, "msix");
     assert_eq!(j.success_codes, vec![0]);
 }
@@ -247,7 +254,7 @@ fn msi_and_nullsoft() -> ulpio::catalog::manifest::Manifest {
     assert_eq!(j.action, JobAction::Winget { mode: WingetMode::Install, scope: None });
     assert_eq!((j.package_id.as_str(), j.version.as_str()), ("A.B", "1.0"));
     assert_eq!((j.url.as_str(), j.sha256, j.file_ext.as_str()), ("", [0; 32], ""));
-    assert!(j.msi_lane && j.elevated && !j.auto_pin);
+    assert!(j.lane == Lane::Msi && j.elevated && !j.auto_pin);
     assert_eq!(j.success_codes, vec![0]);
     assert_eq!(j.fallback_reason.as_deref(), Some("tipo de instalador não suportado: Pwa"));
 
@@ -312,7 +319,7 @@ fn zip_nested(files: &[&str], ty: &str) -> ulpio::catalog::manifest::Manifest {
     let j = build_job(&m, &i).unwrap();
     assert_eq!(j.action, JobAction::Msix { nested: Some("x64/Foo_1.0_x64.appx".into()) });
     assert_eq!(j.file_ext, "zip");
-    assert!(!j.elevated && !j.msi_lane);
+    assert!(!j.elevated && j.lane == Lane::General);
     assert_eq!(j.success_codes, vec![0]);
     // No update conta como MSIX.
     assert!(select_installer_for(&m, Arch::X64, Some(Scope::User), Some(Tech::Msix)).is_ok());
