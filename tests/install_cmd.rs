@@ -17,7 +17,7 @@ use ulpio::installed::ArpEntry;
 use ulpio::commands::install::{InstallArgs, http_client, install};
 use ulpio::commands::pipeline::{self, OnInstalled, Planned, Problems, RunOptions};
 use ulpio::resolve::NeverChooser;
-use ulpio::select::{InstallJob, JobAction, WingetMode};
+use ulpio::select::{InstallJob, JobAction, Lane, WingetMode};
 use ulpio::state::{ManagedPackage, PackageDb};
 
 fn args(pkgs: &[&str]) -> InstallArgs {
@@ -691,7 +691,7 @@ fn planned_go() -> Vec<Planned> {
         file_ext: "exe".into(),
         action: JobAction::Run { via_msiexec: false, raw_args: "/S".into() },
         elevated: false,
-        msi_lane: false,
+        lane: Lane::General,
         success_codes: vec![0],
         auto_pin: false,
         fallback_reason: None,

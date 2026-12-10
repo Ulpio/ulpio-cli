@@ -4,7 +4,7 @@ use std::path::Path;
 use ulpio::exec::env_path::path_with_dir;
 use ulpio::exec::{inno_log_args, msiexec_args, portable, run_installer, run_job, InstallOutcome};
 use ulpio::paths::Paths;
-use ulpio::select::{InstallJob, JobAction, PortableFile};
+use ulpio::select::{InstallJob, JobAction, Lane, PortableFile};
 
 const CMD: &str = r"C:\Windows\System32\cmd.exe";
 
@@ -118,7 +118,7 @@ fn run_job_for(action: JobAction, codes: Vec<i64>) -> InstallJob {
         file_ext: "exe".into(),
         action,
         elevated: false,
-        msi_lane: false,
+        lane: Lane::General,
         success_codes: codes,
         auto_pin: false,
         fallback_reason: None,

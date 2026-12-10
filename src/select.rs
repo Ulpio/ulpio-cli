@@ -50,6 +50,20 @@ pub enum WingetMode {
     Upgrade,
 }
 
+/// Fila do scheduler em que o job instala.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Lane {
+    /// Até 3 em paralelo.
+    #[default]
+    General,
+    /// MSI/WiX/Burn e o winget: um de cada vez (o Windows Installer só roda um por vez).
+    Msi,
+    /// `exe` genérico (Squirrel e afins): um de cada vez, ocupando também uma vaga geral.
+    /// Dois instaladores Squirrel juntos dividem `%LOCALAPPDATA%\SquirrelTemp` e se corrompem,
+    /// às vezes com código de saída 0.
+    Exe,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct InstallJob {
     pub package_id: String,
@@ -59,7 +73,8 @@ pub struct InstallJob {
     pub file_ext: String,
     pub action: JobAction,
     pub elevated: bool,
-    pub msi_lane: bool,
+    #[serde(default)]
+    pub lane: Lane,
     pub success_codes: Vec<i64>,
     pub auto_pin: bool,
     /// Job do fallback: por que o Ulpio não instala sozinho (motivo da seleção).
@@ -366,7 +381,11 @@ pub fn build_job_for_scope(
     let elevated = !is_msix
         && inst.elevation != Some(Elevation::ElevationProhibited)
         && !(clearly_user && !matches!(inst.elevation, Some(Elevation::ElevationRequired | Elevation::ElevatesSelf)));
-    let msi_lane = matches!(t, InstallerType::Msi | InstallerType::Wix | InstallerType::Burn);
+    let lane = match t {
+        InstallerType::Msi | InstallerType::Wix | InstallerType::Burn => Lane::Msi,
+        InstallerType::Exe => Lane::Exe,
+        _ => Lane::General,
+    };
 
     // O `PackageManager` só distingue sucesso de falha: o manifest não acrescenta códigos.
     let mut success_codes = if is_msix { vec![0] } else { vec![0, 3010, 1641] };
@@ -386,7 +405,7 @@ pub fn build_job_for_scope(
         file_ext,
         action,
         elevated,
-        msi_lane,
+        lane,
         success_codes,
         auto_pin: should_auto_pin(&m.package_identifier, inst),
         fallback_reason: None,
@@ -410,7 +429,7 @@ pub fn fallback_job(m: &Manifest, reason: &SelectError, mode: WingetMode, scope:
         action: JobAction::Winget { mode, scope },
         elevated: scope != Some(Scope::User),
         // O winget roda um por vez.
-        msi_lane: true,
+        lane: Lane::Msi,
         success_codes: vec![0],
         auto_pin: is_known_self_updating(&m.package_identifier),
         fallback_reason: Some(reason.to_string()),
