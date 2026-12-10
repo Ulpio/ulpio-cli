@@ -6,6 +6,7 @@ use ulpio::catalog::CatalogSource;
 use ulpio::cli::{Cli, Command};
 use ulpio::commands::install::{RealSystem, install};
 use ulpio::commands::remove::{REMOVAL_WAIT, remove};
+use ulpio::commands::repair::repair;
 use ulpio::commands::restore::restore;
 use ulpio::commands::update::{UpdateArgs, update};
 use ulpio::paths::Paths;
@@ -93,6 +94,11 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
             let paths = Paths::from_env()?;
             let src = CatalogSource::from_env();
             rt.block_on(restore(&paths, &src, args, &RealUi::new(), &RealSystem))
+        }
+        Command::Repair(args) => {
+            let paths = Paths::from_env()?;
+            let src = CatalogSource::from_env();
+            rt.block_on(repair(&paths, &src, args, &RealUi::new(), &RealSystem))
         }
         Command::Update(args) => {
             let paths = Paths::from_env()?;

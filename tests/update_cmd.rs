@@ -568,3 +568,21 @@ async fn unsupported_update_without_winget_fails() {
     assert!(t.contains("! GoLang.Go: instalador não suportado (tipo de instalador não suportado: Pwa) e o winget não foi encontrado para o fallback"), "{t}");
     assert!(sys.exec.actions.lock().unwrap().is_empty() && sys.local_args.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn update_without_winget_never_bootstraps() {
+    let e = env().await;
+    fake::add_appinstaller(&e);
+    mount(&e, &fake::appinstaller()).await;
+    mount(&e, &go_pwa()).await;
+    manage(&e, &[("GoLang.Go", false)]);
+    let ui = MemUi::yes();
+    let mut sys = sys_with(vec![go_entry("1.21.0", Scope::User)]);
+    sys.winget = false;
+    let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 1, "{t}");
+    assert!(t.contains("e o winget não foi encontrado para o fallback; rode ulpio repair winget"), "{t}");
+    assert!(!t.contains("Microsoft.AppInstaller"), "{t}");
+    assert!(sys.exec.actions.lock().unwrap().is_empty());
+}

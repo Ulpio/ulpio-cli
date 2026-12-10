@@ -17,6 +17,7 @@ use crate::commands::pipeline::{self, OnInstalled, Planned, Problems, RunOptions
 use crate::config::Config;
 use crate::detect::detect_ids;
 use crate::elevate::{ElevationError, Executor, LocalExecutor};
+use crate::exec::winget::WINGET_PACKAGE_ID;
 use crate::exec::arp::{PortableArp, UNINSTALL_KEY, delete_portable_entry, write_portable_entry};
 use crate::installed::ArpEntry;
 use crate::paths::Paths;
@@ -59,6 +60,8 @@ pub trait SystemOps: Send + Sync {
     fn is_elevated(&self) -> bool;
     /// `true` se o `winget.exe` existe para o fallback de instaladores não suportados.
     fn winget_available(&self) -> bool;
+    /// Versão que `winget --version` informa (`None` se o winget não existe ou não roda).
+    fn winget_version(&self) -> Option<String>;
     /// Caminhos dos executáveis dos processos em execução (os que não puderem ser abertos ficam de fora).
     fn running_executables(&self) -> Vec<PathBuf>;
     /// Entradas de Apps & Features (chaves Uninstall de HKLM e HKCU).
@@ -113,6 +116,10 @@ impl SystemOps for RealSystem {
         crate::exec::winget::winget_path().is_some()
     }
 
+    fn winget_version(&self) -> Option<String> {
+        crate::exec::winget::version()
+    }
+
     fn running_executables(&self) -> Vec<PathBuf> {
         crate::inuse::running_executables()
     }
@@ -144,16 +151,27 @@ pub fn http_client() -> Result<reqwest::Client> {
         .build()?)
 }
 
+/// Situação do `winget.exe` para os jobs de fallback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WingetAccess {
+    /// O `winget.exe` existe.
+    Available,
+    /// Não existe, mas o App Installer está no catálogo: entra no plano como dependência.
+    Bootstrap,
+    /// Não existe e não há como instalá-lo.
+    Missing,
+}
+
 /// Job de instalação do pacote e as `PackageDependencies` do instalador escolhido. Instalador
 /// que o Ulpio não sabe rodar cai no fallback pelo winget (escopo do manifest); sem `winget`, ou
 /// com ID ou versão que o winget não aceitaria, é erro. O job do winget não traz dependências:
-/// o próprio winget as instala.
+/// o próprio winget as instala. Com `Bootstrap`, o job do winget depende do App Installer.
 pub(crate) async fn plan_one(
     client: &reqwest::Client,
     paths: &Paths,
     src: &CatalogSource,
     pkg: &CatalogPackage,
-    winget: bool,
+    winget: WingetAccess,
 ) -> Result<(InstallJob, Vec<PackageDependency>)> {
     let entry = fetch_version_entry(client, paths, src, pkg).await?;
     let manifest = fetch_manifest(client, paths, src, &entry).await?;
@@ -162,7 +180,11 @@ pub(crate) async fn plan_one(
     match chosen {
         Ok(planned) => Ok(planned),
         Err(e) => match fallback_job(&manifest, &e, WingetMode::Install, manifest.scope) {
-            Some(job) if winget => match crate::exec::winget::args(&job) {
+            Some(job) if winget != WingetAccess::Missing => match crate::exec::winget::args(&job) {
+                Some(_) if winget == WingetAccess::Bootstrap => {
+                    let dep = PackageDependency { id: WINGET_PACKAGE_ID.into(), minimum_version: None };
+                    Ok((job, vec![dep]))
+                }
                 Some(_) => Ok((job, Vec::new())),
                 None => Err(anyhow!(crate::exec::winget::INVALID_ARGS)),
             },
@@ -170,6 +192,16 @@ pub(crate) async fn plan_one(
             None => Err(e.into()),
         },
     }
+}
+
+/// Por que um pacote entrou no plano.
+enum Requester {
+    /// Pedido pelo usuário.
+    Root,
+    /// Dependência declarada do pacote dado.
+    Dependency(String),
+    /// O winget (App Installer) para o fallback do pacote dado.
+    WingetFor(String),
 }
 
 /// Um pacote do plano com as dependências ainda por expandir.
@@ -210,15 +242,21 @@ pub(crate) async fn plan_with_dependencies(
     root_line: impl Fn(&str, &InstallJob) -> String,
     failures: &mut Vec<(String, String, Option<String>)>,
 ) -> Result<Vec<Planned>> {
-    let winget = sys.winget_available();
+    let winget = if sys.winget_available() {
+        WingetAccess::Available
+    } else if Catalog::open(index)?.find_by_id(WINGET_PACKAGE_ID)?.is_some() {
+        WingetAccess::Bootstrap
+    } else {
+        WingetAccess::Missing
+    };
     let mut nodes: Vec<Node> = Vec::new();
     // IDs (minúsculos) que falharam ao planejar.
     let mut failed: HashSet<String> = HashSet::new();
     let mut own_apps: Option<Vec<ArpEntry>> = None;
     let mut frameworks: Option<Vec<ArpEntry>> = None;
-    // (nome digitado, pacote, dependente)
-    let mut level: Vec<(String, CatalogPackage, Option<String>)> =
-        roots.into_iter().map(|(input, pkg)| (input, pkg, None)).collect();
+    // (nome digitado, pacote, por que entrou no plano)
+    let mut level: Vec<(String, CatalogPackage, Requester)> =
+        roots.into_iter().map(|(input, pkg)| (input, pkg, Requester::Root)).collect();
     for depth in 0..=MAX_DEP_DEPTH {
         if level.is_empty() {
             break;
@@ -233,8 +271,15 @@ pub(crate) async fn plan_with_dependencies(
             match r {
                 Ok((job, deps)) => {
                     let line = match &parent {
-                        None => root_line(&input, &job),
-                        Some(p) => format!(
+                        Requester::Root => root_line(&input, &job),
+                        Requester::WingetFor(p) => format!(
+                            "  {} ({}){} [{}] (winget, para o fallback de {p})",
+                            job.package_id,
+                            job.version,
+                            via_winget(&job),
+                            if job.elevated { "admin" } else { "user" }
+                        ),
+                        Requester::Dependency(p) => format!(
                             "  {} ({}){} [{}] (dependência de {p})",
                             job.package_id,
                             job.version,
@@ -242,7 +287,7 @@ pub(crate) async fn plan_with_dependencies(
                             if job.elevated { "admin" } else { "user" }
                         ),
                     };
-                    let planned = Planned { input, name: pkg.name.clone(), job, line, is_dep: parent.is_some() };
+                    let planned = Planned { input, name: pkg.name.clone(), job, line, is_dep: !matches!(parent, Requester::Root) };
                     nodes.push(Node { planned, deps, failed: None });
                 }
                 Err(e) => {
@@ -283,6 +328,7 @@ pub(crate) async fn plan_with_dependencies(
         }
         for i in start..nodes.len() {
             let parent = nodes[i].planned.job.package_id.clone();
+            let parent_is_winget = matches!(nodes[i].planned.job.action, JobAction::Winget { .. });
             for d in std::mem::take(&mut nodes[i].deps) {
                 let key = d.id.to_lowercase();
                 let known = nodes
@@ -298,8 +344,14 @@ pub(crate) async fn plan_with_dependencies(
                 } else if !dependency_satisfied(&installed, &d) {
                     match cat.find_by_id(&d.id)? {
                         Some(pkg) => {
+                            let for_winget = parent_is_winget && pkg.id.eq_ignore_ascii_case(WINGET_PACKAGE_ID);
                             nodes[i].planned.job.after.push(pkg.id.clone());
-                            level.push((pkg.id.clone(), pkg, Some(parent.clone())));
+                            let why = if for_winget {
+                                Requester::WingetFor(parent.clone())
+                            } else {
+                                Requester::Dependency(parent.clone())
+                            };
+                            level.push((pkg.id.clone(), pkg, why));
                         }
                         None => {
                             nodes[i].failed.get_or_insert(format!("dependência {} não encontrada no catálogo", d.id));
@@ -429,7 +481,7 @@ pub async fn install(
         concurrency: Config::load(&paths.config_file())?.concurrency(),
         ignore_hash: ignore_set(args.ignore_hash.as_deref(), &planned),
         done_verb: "instalados",
-        hint_command: "install",
+        hint_command: Some("install"),
     };
     let problems = Problems { failures, skipped };
     let hook = SaveToDb {
@@ -458,7 +510,9 @@ pub(crate) struct SaveToDb {
 
 impl OnInstalled for SaveToDb {
     /// Pacote já gerenciado (uma dependência replanejada) mantém o registro: alias e pins
-    /// continuam, salvo os pins da lista do `restore`.
+    /// continuam, salvo os pins da lista do `restore`. Uma dependência que ainda não era
+    /// gerenciada não é registrada: frameworks e runtimes não têm entrada em Apps & Features e
+    /// apareceriam como "não encontrado" no `list` e no `update`.
     fn installed(&self, p: &Planned, _reboot: bool) -> Result<()> {
         let id = &p.job.package_id;
         let mut db = self.db.lock().unwrap();
@@ -471,6 +525,7 @@ impl OnInstalled for SaveToDb {
                 }
                 m
             }
+            None if p.is_dep => return Ok(()),
             None => {
                 let (pinned, auto_pinned) = pins.unwrap_or((p.job.auto_pin, p.job.auto_pin));
                 ManagedPackage {
