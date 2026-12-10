@@ -19,7 +19,7 @@ $wsb = @"
     <MappedFolder><HostFolder>$bin</HostFolder><SandboxFolder>C:\ulpio</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>
     <MappedFolder><HostFolder>$out</HostFolder><SandboxFolder>C:\out</SandboxFolder><ReadOnly>false</ReadOnly></MappedFolder>
   </MappedFolders>
-  <LogonCommand><Command>powershell -NoProfile -Command "Set-ExecutionPolicy Bypass -Scope LocalMachine -Force; Start-Process powershell -ArgumentList '-NoExit','-ExecutionPolicy','Bypass','-Command','Set-Location C:\ulpio; Write-Host ''Rode: .\run-ulpio.ps1  (ou .\run-winget.ps1 num Sandbox novo)'''"</Command></LogonCommand>
+  <LogonCommand><Command>powershell -NoProfile -Command "Set-ExecutionPolicy Bypass -Scope LocalMachine -Force; Start-Process powershell -ArgumentList '-NoExit','-ExecutionPolicy','Bypass','-Command','Set-Location C:\ulpio; Write-Host ''Rode: .\accept-all.ps1  (aceite completo; saida em C:\out)'''"</Command></LogonCommand>
 </Configuration>
 "@
 $wsbPath = Join-Path $work 'ulpio.wsb'

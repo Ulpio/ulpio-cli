@@ -13,7 +13,7 @@ use crate::autopin::KNOWN_SELF_UPDATING;
 use crate::catalog::CatalogSource;
 use crate::catalog::index::{Catalog, CatalogPackage, DEFAULT_INDEX_MAX_AGE, ensure_index};
 use crate::catalog::manifest::{Manifest, fetch_manifest, fetch_version_entry};
-use crate::commands::install::{MANIFEST_FETCH_LIMIT, SystemOps, http_client, ignore_set};
+use crate::commands::install::{MANIFEST_FETCH_LIMIT, SystemOps, WingetAccess, http_client, ignore_set};
 use crate::commands::restore::list_client;
 use crate::commands::pipeline::{self, OnInstalled, Planned, Problems, RunOptions, via_winget};
 use crate::config::{Config, UpdateScope};
@@ -75,7 +75,7 @@ struct Outdated {
 }
 
 /// O update não mexe no `packages.toml`: não adota pacotes nem altera pins.
-struct NoStateChange;
+pub(crate) struct NoStateChange;
 
 impl OnInstalled for NoStateChange {
     fn installed(&self, _: &Planned, _: bool) -> Result<()> {
@@ -124,7 +124,7 @@ pub async fn update(
         .buffered(MANIFEST_FETCH_LIMIT)
         .collect::<Vec<_>>()
         .await;
-    let winget = sys.winget_available();
+    let winget = if sys.winget_available() { WingetAccess::Available } else { WingetAccess::Missing };
     let mut running: Option<Vec<PathBuf>> = None;
     let mut planned: Vec<Planned> = Vec::new();
     for (o, m) in outdated.into_iter().zip(manifests) {
@@ -146,8 +146,8 @@ pub async fn update(
         let tech = Tech::of_entry(&o.entry);
         // Instalador que o Ulpio não sabe rodar: `winget upgrade` no escopo da instalação.
         let fallback = |e: SelectError| match fallback_job(&m, &e, WingetMode::Upgrade, Some(scope)) {
-            Some(job) if winget && crate::exec::winget::args(&job).is_none() => Err(INVALID_ARGS.to_string()),
-            Some(job) if winget => Ok(job),
+            Some(job) if winget == WingetAccess::Available && crate::exec::winget::args(&job).is_none() => Err(INVALID_ARGS.to_string()),
+            Some(job) if winget == WingetAccess::Available => Ok(job),
             Some(_) => Err(not_found_reason(&e.to_string())),
             None => Err(e.to_string()),
         };
@@ -215,7 +215,7 @@ pub async fn update(
         concurrency: cfg.concurrency(),
         ignore_hash: ignore_set(args.ignore_hash.as_deref(), &planned),
         done_verb: "atualizados",
-        hint_command: "update",
+        hint_command: Some("update"),
     };
     let problems = Problems { failures, skipped };
     let mass = args.pkgs.is_empty();

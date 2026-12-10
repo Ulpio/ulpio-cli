@@ -78,7 +78,7 @@ fn synth(items: &[(&str, &str, &str, &str)]) -> ulpio::catalog::manifest::Manife
 #[test] fn msix_installer_builds_unelevated_job() {
     let m = synth(&[("x64", "msix", "machine", "")]);
     let j = build_job(&m, &select_installer(&m, Arch::X64, None).unwrap()).unwrap();
-    assert_eq!(j.action, JobAction::Msix);
+    assert_eq!(j.action, JobAction::Msix { nested: None });
     assert!(!j.elevated && !j.msi_lane);
     assert_eq!(j.file_ext, "msix");
     assert_eq!(j.success_codes, vec![0]);
@@ -87,7 +87,7 @@ fn synth(items: &[(&str, &str, &str, &str)]) -> ulpio::catalog::manifest::Manife
     let m = synth(&[("x64", "appx", "", "")]);
     let j = build_job(&m, &select_installer(&m, Arch::X64, None).unwrap()).unwrap();
     // `synth` serve o instalador em `https://x/a.appx`: a extensão vem da URL.
-    assert_eq!((j.action, j.file_ext.as_str()), (JobAction::Msix, "appx"));
+    assert_eq!((j.action, j.file_ext.as_str()), (JobAction::Msix { nested: None }, "appx"));
 }
 #[test] fn msix_install_only_accepts_msix_on_update() {
     let m = synth(&[("x64", "msix", "machine", ""), ("x64", "exe", "machine", "  InstallerSwitches:\n    Silent: /s\n")]);
@@ -272,7 +272,7 @@ fn msi_and_nullsoft() -> ulpio::catalog::manifest::Manifest {
     let m = synth(&[("x64", "exe", "machine", ""), ("x64", "msix", "user", "")]);
     let i = select_installer(&m, Arch::X64, None).unwrap();
     assert_eq!(i.installer_type, InstallerType::Msix);
-    assert_eq!(build_job(&m, &i).unwrap().action, JobAction::Msix);
+    assert_eq!(build_job(&m, &i).unwrap().action, JobAction::Msix { nested: None });
     // Exe com `InstallModes: [silent]` monta job: continua preferido.
     let m = synth(&[("x64", "msix", "user", ""), ("x64", "exe", "machine", "  InstallModes:\n  - silent\n")]);
     assert_eq!(select_installer(&m, Arch::X64, None).unwrap().installer_type, InstallerType::Exe);
@@ -294,4 +294,36 @@ fn msi_and_nullsoft() -> ulpio::catalog::manifest::Manifest {
     assert_eq!(with_url("msix", "https://x/App.MSIX"), "msix");
     assert_eq!(with_url("msix", "https://x/download?id=42"), "msix");
     assert_eq!(with_url("msix", "https://x/app.zip"), "msix");
+}
+
+fn zip_nested(files: &[&str], ty: &str) -> ulpio::catalog::manifest::Manifest {
+    let mut y = String::from("PackageIdentifier: Microsoft.VCLibs.Desktop.14\nPackageVersion: '14.0'\nInstallers:\n- Architecture: x64\n  InstallerType: zip\n  NestedInstallerType: ");
+    y += ty;
+    y += "\n  NestedInstallerFiles:\n";
+    for f in files {
+        y += &format!("  - RelativeFilePath: {f}\n");
+    }
+    y += "  InstallerUrl: https://x/VCLibs.zip\n  InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000\n";
+    parse_manifest(&y).unwrap()
+}
+#[test] fn zip_with_nested_appx_is_msix_job() {
+    let m = zip_nested(&["x64/Foo_1.0_x64.appx"], "appx");
+    let i = select_installer(&m, Arch::X64, None).unwrap();
+    let j = build_job(&m, &i).unwrap();
+    assert_eq!(j.action, JobAction::Msix { nested: Some("x64/Foo_1.0_x64.appx".into()) });
+    assert_eq!(j.file_ext, "zip");
+    assert!(!j.elevated && !j.msi_lane);
+    assert_eq!(j.success_codes, vec![0]);
+    // No update conta como MSIX.
+    assert!(select_installer_for(&m, Arch::X64, Some(Scope::User), Some(Tech::Msix)).is_ok());
+    assert!(select_installer_for(&m, Arch::X64, Some(Scope::User), Some(Tech::NonMsi)).is_err());
+}
+#[test] fn zip_with_nested_msix_is_msix_job() {
+    let m = zip_nested(&["a.msix"], "msix");
+    let j = build_job(&m, &select_installer(&m, Arch::X64, None).unwrap()).unwrap();
+    assert_eq!((j.action, j.file_ext.as_str()), (JobAction::Msix { nested: Some("a.msix".into()) }, "zip"));
+}
+#[test] fn zip_with_two_nested_appx_stays_unsupported() {
+    let m = zip_nested(&["x64/A.appx", "x64/B.appx"], "appx");
+    assert!(matches!(select_installer(&m, Arch::X64, None), Err(SelectError::Unsupported(_))));
 }

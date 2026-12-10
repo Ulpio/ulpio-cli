@@ -69,7 +69,7 @@ pub const INVALID_INSTALL: &str = "requisição de instalação inválida para o
 /// (a linha de comando é montada pelo `exec::winget`, nunca vem do pipe).
 fn install_allowed(job: &InstallJob) -> bool {
     match &job.action {
-        JobAction::Msix => false,
+        JobAction::Msix { .. } => false,
         JobAction::Winget { .. } => crate::exec::winget::args(job).is_some(),
         JobAction::Run { .. } | JobAction::Portable { .. } => true,
     }

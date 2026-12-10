@@ -35,7 +35,9 @@ pub enum JobAction {
     Run { via_msiexec: bool, raw_args: String },
     Portable { from_zip: bool, files: Vec<PortableFile> },
     /// Pacote MSIX/AppX: instalado por usuário pelo `PackageManager`, nunca no helper elevado.
-    Msix,
+    /// `nested`: caminho (`RelativeFilePath`) do pacote dentro de um zip; `None` é o arquivo
+    /// `.msix`/`.msixbundle` baixado direto.
+    Msix { nested: Option<String> },
     /// Fallback pelo `winget.exe`, para instaladores que o Ulpio não sabe rodar. Sem download:
     /// o winget baixa e confere o hash por conta própria.
     Winget { mode: WingetMode, scope: Option<Scope> },
@@ -103,13 +105,22 @@ fn is_supported(i: &EffectiveInstaller) -> bool {
         | InstallerType::Msix
         | InstallerType::Appx
         | InstallerType::Portable => true,
-        InstallerType::Zip => i.nested_type == Some(InstallerType::Portable),
+        InstallerType::Zip => i.nested_type == Some(InstallerType::Portable) || zip_nested_msix(i).is_some(),
         _ => false,
     }
 }
 
+/// Zip com exatamente um MSIX/AppX aninhado: o caminho dele dentro do zip.
+fn zip_nested_msix(i: &EffectiveInstaller) -> Option<&str> {
+    let nested = matches!(i.nested_type, Some(InstallerType::Msix | InstallerType::Appx));
+    match (&i.installer_type, nested, i.nested_files.as_slice()) {
+        (InstallerType::Zip, true, [f]) => Some(f.relative_file_path.as_str()),
+        _ => None,
+    }
+}
+
 fn is_msix(i: &EffectiveInstaller) -> bool {
-    matches!(i.installer_type, InstallerType::Msix | InstallerType::Appx)
+    matches!(i.installer_type, InstallerType::Msix | InstallerType::Appx) || zip_nested_msix(i).is_some()
 }
 
 /// Switch silencioso do instalador que roda por linha de comando: o `Silent` do manifest, o
@@ -302,6 +313,8 @@ pub fn build_job_for_scope(
     let is_msix = is_msix(inst);
     let file_ext = if via_msiexec {
         "msi".to_string()
+    } else if is_msix && is_zip {
+        "zip".to_string()
     } else if is_msix {
         msix_ext(&inst.url)
     } else if is_zip {
@@ -311,7 +324,7 @@ pub fn build_job_for_scope(
     };
 
     let action = if is_msix {
-        JobAction::Msix
+        JobAction::Msix { nested: zip_nested_msix(inst).map(str::to_string) }
     } else if is_zip {
         let files = inst
             .nested_files

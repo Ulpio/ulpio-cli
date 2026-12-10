@@ -73,3 +73,45 @@ fn removing_unknown_package_fails_with_hresult() {
     let e = ulpio::msix::remove_package("Ulpio.NoSuchPackage_1.0.0.0_x64__0000000000000").unwrap_err();
     assert!(e.contains("(0x"), "{e}");
 }
+
+fn make_zip(dir: &std::path::Path, entries: &[(&str, &[u8])]) -> std::path::PathBuf {
+    use std::io::Write;
+    let path = dir.join("pkg.zip");
+    let mut w = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    for (n, d) in entries {
+        w.start_file(*n, zip::write::SimpleFileOptions::default()).unwrap();
+        w.write_all(d).unwrap();
+    }
+    w.finish().unwrap();
+    path
+}
+
+#[test]
+fn extract_nested_matches_backslash_and_case() {
+    let d = tempfile::tempdir().unwrap();
+    let z = make_zip(d.path(), &[("x64/Foo.appx", b"abc"), ("arm64/Foo.appx", b"zzz")]);
+    let dest = d.path().join("out");
+    let p = ulpio::msix::extract_nested(&z, r"X64\foo.APPX", &dest).unwrap();
+    assert_eq!(p, dest.join("Foo.appx"));
+    assert_eq!(std::fs::read(&p).unwrap(), b"abc");
+}
+
+#[test]
+fn extract_nested_missing_entry_fails() {
+    let d = tempfile::tempdir().unwrap();
+    let z = make_zip(d.path(), &[("x64/Foo.appx", b"abc")]);
+    let dest = d.path().join("out");
+    let e = ulpio::msix::extract_nested(&z, "arm64/Foo.appx", &dest).unwrap_err();
+    assert!(e.contains("não encontrado no zip"), "{e}");
+    assert!(!dest.exists() || std::fs::read_dir(&dest).unwrap().next().is_none());
+}
+
+#[test]
+fn extract_nested_refuses_parent_dir() {
+    let d = tempfile::tempdir().unwrap();
+    let z = make_zip(d.path(), &[("../evil.appx", b"x")]);
+    let dest = d.path().join("out");
+    let e = ulpio::msix::extract_nested(&z, "../evil.appx", &dest).unwrap_err();
+    assert!(e.contains("caminho inválido no zip"), "{e}");
+    assert!(!d.path().join("evil.appx").exists());
+}
