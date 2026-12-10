@@ -4,7 +4,8 @@
 
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::catalog::manifest::Scope;
 use crate::exec::{CREATE_NO_WINDOW, InstallOutcome};
@@ -41,9 +42,14 @@ const KNOWN_CODES: &[(u32, &str)] = &[
 /// Motivo de falha de um job do fallback cujo ID ou versão o winget não aceitaria.
 pub const INVALID_ARGS: &str = "ID ou versão inválidos para o winget";
 
+/// ID do pacote do winget no catálogo (o App Installer, que provê o `winget.exe`).
+pub const WINGET_PACKAGE_ID: &str = "Microsoft.AppInstaller";
+
 /// Motivo de falha de um job do fallback quando o winget não existe.
 pub fn not_found_reason(reason: &str) -> String {
-    format!("instalador não suportado ({reason}) e o winget não foi encontrado para o fallback")
+    format!(
+        "instalador não suportado ({reason}) e o winget não foi encontrado para o fallback; rode ulpio repair winget"
+    )
 }
 
 /// `%LOCALAPPDATA%\Microsoft\WindowsApps\winget.exe` (o alias do App Installer) ou, sem ele,
@@ -57,6 +63,47 @@ pub fn winget_path() -> Option<PathBuf> {
     alias.filter(exists).or_else(|| {
         std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join("winget.exe")).find(exists)
     })
+}
+
+/// Prazo do `winget --version`: um alias quebrado ou o primeiro uso pedindo aceite de termos
+/// não pode travar o `install`/`repair`.
+pub const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Roda `cmd` (stdin nulo, stdout capturado, stderr descartado, sem janela) e devolve a saída se
+/// ele terminar dentro de `limit`; senão mata o processo e devolve `None`. Erro ao iniciar: `None`.
+/// Só para saídas curtas: o stdout não é lido durante a espera, então um filho que encha o pipe
+/// trava e acaba morto como se tivesse estourado o prazo.
+pub fn output_with_timeout(cmd: &mut Command, limit: Duration) -> Option<Output> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .ok()?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return child.wait_with_output().ok(),
+            Ok(None) if start.elapsed() < limit => std::thread::sleep(Duration::from_millis(50)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+/// Saída aparada de `winget --version` (exit 0), ou `None` se não há `winget.exe`, ele falha ou
+/// passa de [`VERSION_TIMEOUT`].
+pub fn version() -> Option<String> {
+    let out = output_with_timeout(Command::new(winget_path()?).arg("--version"), VERSION_TIMEOUT)?;
+    if !out.status.success() {
+        return None;
+    }
+    let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!v.is_empty()).then_some(v)
 }
 
 /// ID e versão aceitos na linha de comando: `^[A-Za-z0-9][A-Za-z0-9._+-]*$`.
@@ -137,6 +184,6 @@ pub fn run(job: &InstallJob) -> InstallOutcome {
             Some(c) => outcome(i64::from(c)),
             None => InstallOutcome::Failed { code: None, reason: "winget encerrado sem código de saída".into() },
         },
-        Err(e) => InstallOutcome::Failed { code: None, reason: format!("não foi possível executar o winget: {e}") },
+        Err(e) => InstallOutcome::Failed { code: None, reason: format!("não foi possível executar o winget: {e}; rode ulpio repair winget") },
     }
 }

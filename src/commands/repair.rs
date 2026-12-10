@@ -1,0 +1,140 @@
+//! `ulpio repair winget`: instala ou reinstala o winget (o MSIX `Microsoft.AppInstaller`) pelo
+//! motor do próprio Ulpio. Não grava no `packages.toml`.
+
+use std::cmp::Ordering;
+use std::time::Instant;
+
+use anyhow::Result;
+
+use crate::catalog::CatalogSource;
+use crate::catalog::index::{Catalog, DEFAULT_INDEX_MAX_AGE, ensure_index};
+use crate::commands::install::{SystemOps, http_client, ignore_set, plan_with_dependencies};
+use crate::commands::pipeline::{self, Problems, RunOptions, via_winget};
+use crate::commands::update::NoStateChange;
+use crate::config::Config;
+use crate::exec::winget::WINGET_PACKAGE_ID;
+use crate::paths::Paths;
+use crate::ui::Ui;
+use crate::version;
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+pub enum RepairTarget {
+    Winget,
+}
+
+#[derive(Debug, Clone, clap::Args)]
+pub struct RepairArgs {
+    /// Ferramenta a instalar ou reinstalar
+    #[arg(value_enum)]
+    pub target: RepairTarget,
+    /// Reinstala mesmo que o winget já funcione
+    #[arg(long)]
+    pub force: bool,
+    /// Não pede confirmação
+    #[arg(short = 'y', long)]
+    pub yes: bool,
+    /// Mostra o plano e sai sem baixar nada
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+pub async fn repair(
+    paths: &Paths,
+    src: &CatalogSource,
+    args: RepairArgs,
+    ui: &dyn Ui,
+    sys: &dyn SystemOps,
+) -> Result<i32> {
+    let RepairTarget::Winget = args.target;
+    if !args.force
+        && let Some(v) = sys.winget_version()
+    {
+        ui.line(&format!(":: winget {v} já funciona (use --force para reinstalar)"));
+        return Ok(0);
+    }
+
+    let started = Instant::now();
+    paths.ensure_dirs()?;
+    let client = http_client()?;
+    let index = ensure_index(&client, paths, src, DEFAULT_INDEX_MAX_AGE).await?;
+    let pkg = Catalog::open(&index)?.find_by_id(WINGET_PACKAGE_ID)?;
+    let Some(pkg) = pkg else {
+        ui.line(&format!("! {WINGET_PACKAGE_ID} não está no catálogo"));
+        return Ok(1);
+    };
+
+    // Sem --force: se o App Installer já está na versão do catálogo, reinstalar não resolve
+    // (o problema é o alias de execução), então só orienta.
+    if !args.force && app_installer_current(&pkg.latest_version, sys) {
+        ui.line(ALIAS_HINT);
+        return Ok(1);
+    }
+
+    let mut failures: Vec<(String, String, Option<String>)> = Vec::new();
+    let root_line = |_: &str, job: &crate::select::InstallJob| {
+        format!(
+            "  {} ({}){} [{}]",
+            job.package_id,
+            job.version,
+            via_winget(job),
+            if job.elevated { "admin" } else { "user" }
+        )
+    };
+    let roots = vec![(WINGET_PACKAGE_ID.to_string(), pkg)];
+    let planned =
+        plan_with_dependencies(&client, paths, src, &index, sys, ui, None, roots, root_line, &mut failures).await?;
+
+    let opts = RunOptions {
+        yes: args.yes,
+        dry_run: args.dry_run,
+        concurrency: Config::load(&paths.config_file())?.concurrency(),
+        ignore_hash: ignore_set(None, &planned),
+        done_verb: "instalados",
+        hint_command: None,
+    };
+    let run = pipeline::execute(
+        paths,
+        &client,
+        planned,
+        Problems { failures, skipped: Vec::new() },
+        opts,
+        ui,
+        sys,
+        &NoStateChange,
+        started,
+    )
+    .await?;
+    if args.dry_run || run.cancelled {
+        return Ok(run.code);
+    }
+    let version = sys.winget_version();
+    if run.code != 0 {
+        if version.is_none() {
+            ui.line(ALIAS_HINT);
+        }
+        return Ok(run.code);
+    }
+    match version {
+        Some(v) => {
+            ui.line(&format!(":: winget {v} pronto"));
+            Ok(0)
+        }
+        None => {
+            ui.line(ALIAS_HINT);
+            Ok(1)
+        }
+    }
+}
+
+const ALIAS_HINT: &str = "! winget.exe ainda não encontrado; ative o alias em Configurações > Aplicativos > Configurações avançadas de aplicativos > Aliases de execução de aplicativo";
+
+/// O App Installer (pelo PFN) já está instalado em versão >= a do catálogo.
+fn app_installer_current(latest: &str, sys: &dyn SystemOps) -> bool {
+    sys.installed_apps().iter().any(|e| {
+        e.msix.as_deref().is_some_and(|f| f.eq_ignore_ascii_case(APP_INSTALLER_PFN))
+            && e.display_version.as_deref().is_some_and(|v| version::compare(v, latest) != Ordering::Less)
+    })
+}
+
+/// Package family name do App Installer (o pacote MSIX que provê o winget).
+const APP_INSTALLER_PFN: &str = "Microsoft.DesktopAppInstaller_8wekyb3d8bbwe";

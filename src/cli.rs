@@ -6,6 +6,7 @@ use clap::{Parser, Subcommand};
 
 use crate::commands::install::InstallArgs;
 use crate::commands::remove::RemoveArgs;
+use crate::commands::repair::RepairArgs;
 use crate::commands::restore::RestoreArgs;
 use crate::commands::update::UpdateArgs;
 
@@ -26,6 +27,8 @@ pub enum Command {
     Remove(RemoveArgs),
     /// Instala os pacotes de uma lista exportada (arquivo, URL ou o sync-path)
     Restore(RestoreArgs),
+    /// Instala ou reinstala uma ferramenta externa (hoje: winget)
+    Repair(RepairArgs),
     /// Fixa pacotes: `ulpio update` não os atualiza
     Pin {
         #[arg(required = true)]

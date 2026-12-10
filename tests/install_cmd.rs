@@ -269,6 +269,25 @@ async fn outdated_dependency_is_installed_first() {
 }
 
 #[tokio::test]
+async fn new_dependency_is_not_recorded_as_managed() {
+    // Frameworks/runtimes entram só como dependência: não viram pacote gerenciado (sem entrada
+    // em Apps & Features, o `list`/`update` os mostrariam como "não encontrado").
+    let e = env().await;
+    add_vcredist(&e);
+    mount(&e, &vcredist()).await;
+    mount(&e, &with_deps(go())).await;
+    let ui = MemUi::yes();
+    let mut sys = FakeSys::new(false);
+    sys.installed = vec![vcredist_entry("12.0")];
+    let code = install(&e.paths, &e.src, args(&["GoLang.Go"]), &NeverChooser, &ui, &sys).await.unwrap();
+    assert_eq!(code, 0, "{}", ui.text());
+    assert_eq!(*sys.exec.calls.lock().unwrap(), vec![VCREDIST.to_string(), "GoLang.Go".to_string()]);
+    let db = PackageDb::load(&e.paths.packages_file()).unwrap();
+    assert!(db.get(VCREDIST).is_none());
+    assert!(db.get("GoLang.Go").is_some());
+}
+
+#[tokio::test]
 async fn shared_dependency_is_planned_once() {
     let e = env().await;
     add_vcredist(&e);
@@ -292,7 +311,7 @@ async fn shared_dependency_is_planned_once() {
         assert_eq!(j.after, vec![VCREDIST.to_string()]);
     }
     let toml = std::fs::read_to_string(e.paths.packages_file()).unwrap();
-    assert!(toml.contains(VCREDIST), "{toml}");
+    assert!(!toml.contains(VCREDIST) && toml.contains("GoLang.Go"), "{toml}");
 }
 
 #[tokio::test]
@@ -688,7 +707,7 @@ fn run_opts(yes: bool, dry_run: bool) -> RunOptions {
         concurrency: 1,
         ignore_hash: Default::default(),
         done_verb: "instalados",
-        hint_command: "install",
+        hint_command: Some("install"),
     }
 }
 
@@ -716,4 +735,102 @@ async fn execute_reports_cancel_distinctly() {
     assert_eq!(run.code, 0);
     assert_eq!(ui.prompts.load(Ordering::SeqCst), 0);
     assert!(sys.local_runs.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn missing_winget_is_installed_before_fallback() {
+    let e = env().await;
+    fake::add_appinstaller(&e);
+    mount(&e, &fake::appinstaller()).await;
+    mount(&e, &vscode_pwa()).await;
+    let ui = MemUi::yes();
+    let mut sys = FakeSys::new(false);
+    sys.winget = false;
+    let code = install(&e.paths, &e.src, args(&["Microsoft.VisualStudioCode"]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(
+        t.contains("  Microsoft.AppInstaller (1.29.380) [user] (winget, para o fallback de Microsoft.VisualStudioCode)"),
+        "{t}"
+    );
+    assert!(t.contains("Microsoft.VisualStudioCode (1.90.0) (via winget) [admin]"), "{t}");
+    // O MSIX roda no processo normal (nunca no helper elevado); o winget, no executor elevado.
+    assert_eq!(*sys.local_runs.lock().unwrap(), vec![fake::APP_INSTALLER.to_string()]);
+    assert_eq!(*sys.local_args.lock().unwrap(), vec!["<msix>".to_string()]);
+    assert_eq!(*sys.exec.actions.lock().unwrap(), vec![JobAction::Winget { mode: WingetMode::Install, scope: None }]);
+    // O job do winget espera o App Installer terminar.
+    let jobs = sys.exec.jobs.lock().unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert!(jobs[0].after.iter().any(|a| a == "Microsoft.AppInstaller"), "{:?}", jobs[0].after);
+}
+
+#[tokio::test]
+async fn two_fallbacks_share_one_winget_bootstrap() {
+    let e = env().await;
+    fake::add_appinstaller(&e);
+    mount(&e, &fake::appinstaller()).await;
+    mount(&e, &vscode_pwa()).await;
+    mount(&e, &go_pwa()).await;
+    let ui = MemUi::yes();
+    let mut sys = FakeSys::new(false);
+    sys.winget = false;
+    let mut a = args(&["Microsoft.VisualStudioCode", "GoLang.Go"]);
+    a.dry_run = true;
+    install(&e.paths, &e.src, a, &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(t.matches("  Microsoft.AppInstaller (").count(), 1, "{t}");
+
+    let ui = MemUi::yes();
+    let mut sys2 = FakeSys::new(false);
+    sys2.winget = false;
+    let code = install(&e.paths, &e.src, args(&["Microsoft.VisualStudioCode", "GoLang.Go"]), &NeverChooser, &ui, &sys2)
+        .await
+        .unwrap();
+    assert_eq!(code, 0, "{}", ui.text());
+    // Um MSIX local e dois winget elevados.
+    assert_eq!(sys2.local_runs.lock().unwrap().len(), 1);
+    assert_eq!(sys2.exec.actions.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn failed_winget_bootstrap_fails_only_fallback_packages() {
+    let e = env().await;
+    fake::add_appinstaller(&e);
+    let mut ai = fake::appinstaller();
+    ai.declared = Some([7u8; 32]);
+    mount(&e, &ai).await;
+    mount(&e, &vscode_pwa()).await;
+    mount(&e, &sqlite(portable_zip())).await;
+    let ui = MemUi::yes();
+    let mut sys = FakeSys::new(false);
+    sys.winget = false;
+    let pkgs = ["Microsoft.VisualStudioCode", "SQLite.SQLite"];
+    let code = install(&e.paths, &e.src, args(&pkgs), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 1, "{t}");
+    assert!(t.contains("! Microsoft.VisualStudioCode: [instalação] dependência Microsoft.AppInstaller falhou"), "{t}");
+    assert!(std::fs::read_to_string(e.paths.packages_file()).unwrap().contains("SQLite.SQLite"));
+    assert!(!sys.exec.actions.lock().unwrap().iter().any(|a| matches!(a, JobAction::Winget { .. })));
+}
+
+#[tokio::test]
+async fn installed_app_installer_without_winget_is_not_reinstalled() {
+    let e = env().await;
+    fake::add_appinstaller(&e);
+    mount(&e, &fake::appinstaller()).await;
+    mount(&e, &vscode_pwa()).await;
+    let ui = MemUi::yes();
+    let mut sys = FakeSys::new(false);
+    sys.winget = false;
+    sys.installed = vec![fake::appinstaller_entry()];
+    let mut a = args(&["Microsoft.VisualStudioCode"]);
+    a.dry_run = true;
+    install(&e.paths, &e.src, a, &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert!(!t.contains("Microsoft.AppInstaller"), "{t}");
+    assert!(t.contains("Microsoft.VisualStudioCode (1.90.0) (via winget) [admin]"), "{t}");
+}
+
+fn go_pwa() -> Pkg {
+    Pkg { id: "GoLang.Go", version: "1.22.0", kind: Kind::Pwa, body: b"pwa".to_vec(), declared: None, expect_downloads: Some(0), deps: false, extra: "" }
 }
