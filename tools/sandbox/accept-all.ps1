@@ -23,8 +23,9 @@ Step '1. config update-scope ulpio (marca a 1a execucao como respondida)'
 & $u config update-scope ulpio | Out-Host
 
 # Fallback: zip com instalador Inno dentro (o Ulpio nao roda; o winget sim) e sem dependencias.
-# (drsaint.WixTool.Red exige o recurso NetFx3 do Windows, que o winget nao ativa no Sandbox.)
-$fb = 'Greatis.DesktopSecretLock.Premium'
+# (drsaint.WixTool.Red exige o recurso NetFx3 do Windows, que o winget nao ativa no Sandbox;
+#  Greatis.DesktopSecretLock.Premium falhou no hash. ESBUnitConv: 1,3 MB, passou no accept-fallback.)
+$fb = 'ESBConsultancy.ESBUnitConv'
 
 Step 'P4.1-a. dry-run: deve mostrar "(winget, para o fallback de ...)"'
 Timed 'install --dry-run' { & $u install $fb jqlang.jq --dry-run }
