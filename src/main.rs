@@ -14,6 +14,10 @@ use ulpio::resolve::{Chooser, NeverChooser, TerminalChooser};
 use ulpio::ui::RealUi;
 
 fn main() {
+    // `bin\<alias>.exe` de um app portátil com DLLs: só repassa para o exe real.
+    if let Some(code) = ulpio::shim::run_if_shim() {
+        std::process::exit(code);
+    }
     let cli = Cli::parse();
     let code = match run(cli) {
         Ok(c) => c,
@@ -128,6 +132,8 @@ fn changes_state(c: &Command) -> bool {
         Command::Repair(a) => !a.dry_run,
         Command::Pin { .. } | Command::Unpin { .. } => true,
         Command::Config { value, .. } => value.is_some(),
-        Command::Export { .. } | Command::List | Command::Search { .. } | Command::Info { .. } | Command::Elevated { .. } => false,
+        // Sem arquivo, grava a lista sincronizada (merge com a base).
+        Command::Export { file } => file.is_none(),
+        Command::List | Command::Search { .. } | Command::Info { .. } | Command::Elevated { .. } => false,
     }
 }

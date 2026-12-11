@@ -17,7 +17,19 @@ pub fn export(paths: &Paths, target: Option<PathBuf>, ui: &dyn Ui) -> Result<i32
     let target = match target {
         Some(t) if t.as_os_str() == "-" => None,
         Some(t) => Some(t),
-        None => Config::load(&paths.config_file())?.sync_path,
+        // A lista sincronizada passa pelo merge: pacotes de outros PCs não somem dela.
+        None => match Config::load(&paths.config_file())?.sync_path {
+            Some(path) => {
+                return Ok(match crate::sync::write_sync(paths, ui) {
+                    Some(n) => {
+                        ui.line(&format!("Exportados {n} pacotes para {}", path.display()));
+                        0
+                    }
+                    None => 1,
+                });
+            }
+            None => None,
+        },
     };
     match target {
         None => ui.line(text.trim_end()),

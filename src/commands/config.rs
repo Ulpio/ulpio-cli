@@ -85,7 +85,9 @@ pub fn run_config(
                 "a lista em {} já existe; rode ulpio restore para instalar os pacotes dela",
                 p.display()
             )),
-            None => crate::sync::write_sync(paths, ui),
+            None => {
+                crate::sync::write_sync(paths, ui);
+            }
         }
         return Ok(0);
     }

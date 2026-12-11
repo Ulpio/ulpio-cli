@@ -86,24 +86,78 @@ pub fn read_list_file(path: &std::path::Path) -> Result<String> {
     decode_text(bytes)
 }
 
-/// Reescreve a lista em `sync_path`, se configurado. Falhas viram aviso.
-pub fn write_sync(paths: &Paths, ui: &dyn Ui) {
-    let Ok(cfg) = Config::load(&paths.config_file()) else { return };
-    let Some(target) = cfg.sync_path else { return };
-    if target.exists() && !read_list_file(&target).ok().is_some_and(|t| parse(&t).is_ok()) {
-        ui.line(&format!(
-            "aviso: {} existe e não é uma lista do Ulpio; a lista sincronizada não foi atualizada",
-            target.display()
-        ));
-        return;
+/// O que esta máquina gravou na lista sincronizada da última vez.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct SyncBase {
+    target: std::path::PathBuf,
+    #[serde(default)]
+    ids: Vec<String>,
+}
+
+/// IDs da base, se ela for deste `target` (trocar o sync-path zera a base).
+fn load_base(paths: &Paths, target: &std::path::Path) -> std::collections::HashSet<String> {
+    std::fs::read_to_string(paths.sync_base_file())
+        .ok()
+        .and_then(|t| toml::from_str::<SyncBase>(&t).ok())
+        .filter(|b| b.target.as_os_str().eq_ignore_ascii_case(target.as_os_str()))
+        .map(|b| b.ids.iter().map(|i| i.to_lowercase()).collect())
+        .unwrap_or_default()
+}
+
+/// Lista a gravar: a desta máquina mais os pacotes da lista atual que esta máquina nunca viu
+/// (adicionados em outro PC, ou ainda não restaurados aqui). Um pacote só sai da lista se esta
+/// máquina já o tinha gravado lá e depois o removeu.
+fn merge(local: ExportFile, remote: Option<ExportFile>, base: &std::collections::HashSet<String>) -> ExportFile {
+    let mut out = local;
+    let have: std::collections::HashSet<String> = out.packages.iter().map(|p| p.id.to_lowercase()).collect();
+    if let Some(remote) = remote {
+        out.packages.extend(remote.packages.into_iter().filter(|p| {
+            let id = p.id.to_lowercase();
+            !have.contains(&id) && !base.contains(&id)
+        }));
     }
-    let result = PackageDb::load(&paths.packages_file())
-        .and_then(|db| render(&export_of(&db)))
-        .and_then(|text| atomic_write(&target, &text));
-    if let Err(e) = result {
-        ui.line(&format!(
-            "aviso: não foi possível atualizar a lista sincronizada {}: {e:#}",
-            target.display()
-        ));
+    out.packages.sort_by_key(|p| p.id.to_lowercase());
+    out.packages.dedup_by(|a, b| a.id.eq_ignore_ascii_case(&b.id));
+    out
+}
+
+/// Atualiza a lista em `sync_path`, se configurado, com merge (ver [`merge`]). Falhas viram aviso.
+/// Devolve quantos pacotes a lista gravada tem (`None`: nada gravado).
+pub fn write_sync(paths: &Paths, ui: &dyn Ui) -> Option<usize> {
+    let cfg = Config::load(&paths.config_file()).ok()?;
+    let target = cfg.sync_path?;
+    let remote = if target.exists() {
+        match read_list_file(&target).and_then(|t| parse(&t)) {
+            Ok(f) => Some(f),
+            Err(_) => {
+                ui.line(&format!(
+                    "aviso: {} existe e não é uma lista do Ulpio; a lista sincronizada não foi atualizada",
+                    target.display()
+                ));
+                return None;
+            }
+        }
+    } else {
+        None
+    };
+    let base = load_base(paths, &target);
+    let result = PackageDb::load(&paths.packages_file()).and_then(|db| {
+        let list = merge(export_of(&db), remote, &base);
+        atomic_write(&target, &render(&list)?)?;
+        let ids: Vec<String> = list.packages.into_iter().map(|p| p.id).collect();
+        let n = ids.len();
+        let base = toml::to_string(&SyncBase { target: target.clone(), ids })?;
+        atomic_write(&paths.sync_base_file(), &base)?;
+        Ok(n)
+    });
+    match result {
+        Ok(n) => Some(n),
+        Err(e) => {
+            ui.line(&format!(
+                "aviso: não foi possível atualizar a lista sincronizada {}: {e:#}",
+                target.display()
+            ));
+            None
+        }
     }
 }

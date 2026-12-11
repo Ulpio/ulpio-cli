@@ -94,3 +94,29 @@ fn settle_reports_not_found_and_dedups_after_choice() {
     assert_eq!(ok.len(), 1);
     assert_eq!(failed, vec![("naoexiste".to_string(), "não encontrado no catálogo".to_string())]);
 }
+
+/// Um único resultado aproximado não é instalado/removido sem confirmação.
+#[test]
+fn single_fuzzy_match_needs_confirmation() {
+    let d = tempdir().unwrap();
+    let cat = common::fixture_catalog(d.path());
+    let r = resolve_one(&cat, &AliasDb::default(), "terminal").unwrap();
+    assert!(
+        matches!(r, Resolution::Ambiguous { ref candidates, .. } if candidates.len() == 1 && candidates[0].id == "Microsoft.WindowsTerminal"),
+        "{r:?}"
+    );
+
+    // -y / sem terminal: falha sugerindo o ID, sem gravar alias.
+    let mut al = AliasDb::default();
+    let (ok, failed) = settle(vec![r.clone()], &Pick(None), &mut al);
+    assert!(ok.is_empty());
+    assert_eq!(failed[0].0, "terminal");
+    assert!(failed[0].1.contains("Microsoft.WindowsTerminal"), "{}", failed[0].1);
+    assert!(al.get("terminal").is_none());
+
+    // Confirmado: vira alias para a próxima vez.
+    let (ok, failed) = settle(vec![r], &Pick(Some(0)), &mut al);
+    assert!(failed.is_empty());
+    assert_eq!(ok[0].1.id, "Microsoft.WindowsTerminal");
+    assert_eq!(al.get("terminal"), Some("Microsoft.WindowsTerminal"));
+}

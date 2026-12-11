@@ -23,3 +23,4 @@ pub mod commands;
 pub mod cli;
 pub mod cancel;
 pub mod lock;
+pub mod shim;
