@@ -358,3 +358,31 @@ async fn ambiguous_name_with_no_installed_candidate_says_not_installed() {
     assert!(t.contains("não está instalado nem é gerenciado pelo Ulpio"), "{t}");
     assert!(!t.contains("ambíguo"), "{t}");
 }
+
+/// Duas instalações do mesmo pacote (7-Zip x64 e x86): o remove espera só a entrada que
+/// desinstalou sumir, avisa que a outra continua e mantém o pacote na lista.
+#[tokio::test]
+async fn second_installation_does_not_stall_remove() {
+    const X86_KEY: &str = "{23170F69-40C1-2702-2606-000000000000}";
+    let e = setup().await;
+    rusqlite::Connection::open(e.paths.index_db())
+        .unwrap()
+        .execute("INSERT INTO productcodes2 VALUES('{23170f69-40c1-2702-2606-000000000000}',102)", [])
+        .unwrap();
+    manage(&e, &["7zip.7zip"]);
+    let x86 = ArpEntry {
+        wow32: true,
+        uninstall: UninstallInfo { quiet: None, command: Some(format!("MsiExec.exe /I{X86_KEY}")) },
+        ..entry(X86_KEY, "7-Zip 26.06", "26.06", Scope::Machine)
+    };
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![seven_zip_entry(), ArpEntry { msi: true, ..x86 }]));
+    let started = std::time::Instant::now();
+    let code = remove(&e.paths, &e.src, args(&["7zip.7zip"]), &NeverChooser, &ui, &sys, WAIT).await.unwrap();
+    let t = ui.text();
+    assert!(started.elapsed() < WAIT, "esperou a outra entrada sumir: {:?}", started.elapsed());
+    assert_eq!(code, 0, "{t}");
+    assert_eq!(sys.exec.uninstalls.lock().unwrap().len(), 1);
+    assert!(t.contains("7zip.7zip removido"), "{t}");
+    assert!(t.contains("outra instalação") && t.contains("7-Zip"), "{t}");
+    assert_eq!(managed_ids(&e), ["7zip.7zip"]);
+}
