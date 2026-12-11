@@ -105,7 +105,9 @@ pub struct TerminalChooser;
 
 impl Chooser for TerminalChooser {
     fn choose(&self, input: &str, candidates: &[CatalogPackage]) -> Option<usize> {
-        if !std::io::stdin().is_terminal() {
+        // O menu é desenhado no stderr: com ele redirecionado (`2> log`) ficaria invisível
+        // esperando uma tecla. Sem os dois terminais, não há escolha (como com `-y`).
+        if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
             return None;
         }
         if let [p] = candidates {
