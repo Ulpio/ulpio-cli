@@ -111,23 +111,50 @@ pub fn install(paths: &Paths, job_id: &str, files: &[PortableFile], src: &Path, 
         check_alias_free(&paths.bin_dir().join(format!("{alias}.exe")), alias, &owned, &dest)?;
     }
 
-    if dest.exists() {
-        std::fs::remove_dir_all(&dest).with_context(|| format!("removendo {}", dest.display()))?;
-    }
-    std::fs::create_dir_all(&dest)?;
-    if from_zip {
-        extract_zip(src, &dest)?;
-    } else {
-        for (_, target) in &targets {
-            std::fs::copy(src, target).with_context(|| format!("copiando para {}", target.display()))?;
+    // A versão nova vai para uma pasta à parte e só troca de lugar com a antiga depois de
+    // extraída e conferida: um zip ruim ou um disco cheio não deixam o usuário sem o app.
+    let apps = paths.apps_dir();
+    std::fs::create_dir_all(&apps)?;
+    remove_leftovers(&apps, id);
+    let staging = apps.join(format!(".new-{id}-{}", std::process::id()));
+    let staged = (|| -> Result<()> {
+        std::fs::create_dir_all(&staging)?;
+        if from_zip {
+            extract_zip(src, &staging)?;
+        } else {
+            for (alias, _) in &targets {
+                let t = staging.join(format!("{alias}.exe"));
+                std::fs::copy(src, &t).with_context(|| format!("copiando para {}", t.display()))?;
+            }
         }
+        for (_, target) in &targets {
+            let rel = target.strip_prefix(&dest).expect("alvo dentro do diretório do app");
+            if !staging.join(rel).is_file() {
+                bail!("arquivo não encontrado após a instalação: {}", target.display());
+            }
+        }
+        Ok(())
+    })();
+    if let Err(e) = staged {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e);
     }
+    let old = apps.join(format!(".old-{id}-{}", std::process::id()));
+    if dest.exists()
+        && let Err(e) = std::fs::rename(&dest, &old)
+    {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e).with_context(|| format!("substituindo {} (algum arquivo dele está em uso?)", dest.display()));
+    }
+    if let Err(e) = std::fs::rename(&staging, &dest) {
+        let _ = std::fs::rename(&old, &dest);
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e).with_context(|| format!("instalando em {}", dest.display()));
+    }
+    let _ = std::fs::remove_dir_all(&old);
 
     std::fs::create_dir_all(paths.bin_dir())?;
     for (alias, target) in &targets {
-        if !target.is_file() {
-            bail!("arquivo não encontrado após a instalação: {}", target.display());
-        }
         let link = paths.bin_dir().join(format!("{alias}.exe"));
         let shim = link.with_extension(SHIM_EXT);
         for old in [&link, &shim] {
@@ -142,6 +169,24 @@ pub fn install(paths: &Paths, job_id: &str, files: &[PortableFile], src: &Path, 
         }
     }
     Ok(())
+}
+
+/// Pastas `.new-<id>-*` e `.old-<id>-*` de uma instalação interrompida (queda, Ctrl-C duplo).
+fn remove_leftovers(apps: &Path, id: &str) {
+    let Ok(rd) = std::fs::read_dir(apps) else { return };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_lowercase();
+        let lid = id.to_lowercase();
+        let ours = [".new-", ".old-"].iter().any(|p| {
+            name.strip_prefix(p)
+                .and_then(|r| r.strip_prefix(&lid))
+                .and_then(|r| r.strip_prefix('-'))
+                .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+        });
+        if ours {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
 }
 
 fn extract_zip(src: &Path, dest: &Path) -> Result<()> {
