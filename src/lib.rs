@@ -22,3 +22,4 @@ pub mod ui;
 pub mod commands;
 pub mod cli;
 pub mod lock;
+pub mod shim;

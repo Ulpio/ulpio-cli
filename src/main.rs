@@ -14,6 +14,10 @@ use ulpio::resolve::{Chooser, NeverChooser, TerminalChooser};
 use ulpio::ui::RealUi;
 
 fn main() {
+    // `bin\<alias>.exe` de um app portátil com DLLs: só repassa para o exe real.
+    if let Some(code) = ulpio::shim::run_if_shim() {
+        std::process::exit(code);
+    }
     let cli = Cli::parse();
     let code = match run(cli) {
         Ok(c) => c,
