@@ -31,6 +31,7 @@ fn inst(require_explicit_upgrade: bool) -> EffectiveInstaller {
         require_explicit_upgrade,
         default_install_location: None,
         package_dependencies: vec![],
+        locale: None,
     }
 }
 

@@ -162,6 +162,29 @@ fn lacks_silent(i: &EffectiveInstaller) -> bool {
     is_supported(i) && runs && silent_switch(i).is_none()
 }
 
+/// Idioma da interface do Windows do usuário (`HKCU\\Control Panel\\International\\LocaleName`,
+/// ex.: `pt-BR`); vazio se não der para ler.
+pub fn user_locale() -> String {
+    winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+        .open_subkey("Control Panel\\International")
+        .and_then(|k| k.get_value::<String, _>("LocaleName"))
+        .unwrap_or_default()
+}
+
+/// Preferência pelo `InstallerLocale` (menor é melhor), como no winget: o idioma exato do
+/// usuário, depois o mesmo idioma de outro país (`pt-PT` para `pt-BR`), depois instaladores sem
+/// idioma declarado (em geral multilíngues), depois inglês, depois qualquer outro.
+pub fn locale_rank(installer: Option<&str>, user: &str) -> u8 {
+    let lang = |l: &str| l.split(['-', '_']).next().unwrap_or_default().to_ascii_lowercase();
+    match installer {
+        None => 2,
+        Some(l) if !user.is_empty() && l.eq_ignore_ascii_case(user) => 0,
+        Some(l) if !user.is_empty() && lang(l) == lang(user) => 1,
+        Some(l) if lang(l) == "en" => 3,
+        Some(_) => 4,
+    }
+}
+
 fn scope_rank(s: Option<Scope>) -> u8 {
     match s {
         Some(Scope::User) => 0,
@@ -221,6 +244,17 @@ pub fn select_installer_for(
     want: Option<Scope>,
     tech: Option<Tech>,
 ) -> Result<EffectiveInstaller, SelectError> {
+    select_installer_in(m, host, want, tech, &user_locale())
+}
+
+/// Como [`select_installer_for`], com o idioma do usuário explícito (`locale`, ex.: `pt-BR`).
+pub fn select_installer_in(
+    m: &Manifest,
+    host: Arch,
+    want: Option<Scope>,
+    tech: Option<Tech>,
+    locale: &str,
+) -> Result<EffectiveInstaller, SelectError> {
     let all = m.effective_installers();
     let rank = |s: Option<Scope>| match want {
         Some(w) => u8::from(s != Some(w)),
@@ -238,7 +272,9 @@ pub fn select_installer_for(
         .filter_map(|i| order.iter().position(|a| *a == i.arch).map(|r| (i, r)))
         // Exe sem switch silencioso não monta job: perde para qualquer outro suportado. MSIX
         // vem depois dos demais: só entra quando o manifest não tem outro instalador utilizável.
-        .min_by_key(|(i, r)| (!is_supported(i), lacks_silent(i), is_msix(i), *r, rank(i.scope)));
+        .min_by_key(|(i, r)| {
+            (!is_supported(i), lacks_silent(i), is_msix(i), *r, rank(i.scope), locale_rank(i.locale.as_deref(), locale))
+        });
     match best {
         Some((i, _)) if is_supported(i) => Ok(i.clone()),
         Some((i, _)) => Err(SelectError::Unsupported(type_name(&i.installer_type))),

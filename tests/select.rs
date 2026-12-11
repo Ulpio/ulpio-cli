@@ -356,3 +356,48 @@ fn synth_job(ty: &str, silent: &str) -> InstallJob {
     assert_eq!(args(&synth_job("nullsoft", "/S")), "/S");
     assert_eq!(args(&synth_job("exe", "/s")), "/s");
 }
+
+/// Firefox/Thunderbird: um instalador por idioma, mesma arquitetura e escopo.
+fn localized(locales: &[Option<&str>], x86_ptbr: bool) -> ulpio::catalog::manifest::Manifest {
+    let mut y = "PackageIdentifier: A.B\nPackageVersion: 1.0\nInstallerType: nullsoft\nInstallers:\n".to_string();
+    for (n, l) in locales.iter().enumerate() {
+        y += &format!("- Architecture: x64\n  InstallerUrl: https://x/{n}.exe\n  InstallerSha256: {}\n", "00".repeat(32));
+        if let Some(l) = l {
+            y += &format!("  InstallerLocale: {l}\n");
+        }
+    }
+    if x86_ptbr {
+        y += &format!("- Architecture: x86\n  InstallerLocale: pt-BR\n  InstallerUrl: https://x/x86.exe\n  InstallerSha256: {}\n", "00".repeat(32));
+    }
+    parse_manifest(&y).unwrap()
+}
+
+fn picked(m: &ulpio::catalog::manifest::Manifest, user: &str) -> Option<String> {
+    select_installer_in(m, Arch::X64, None, None, user).unwrap().locale
+}
+
+#[test]
+fn installer_locale_follows_the_user_language() {
+    let m = localized(&[Some("de"), Some("en-US"), Some("pt-PT"), Some("pt-BR")], false);
+    assert_eq!(picked(&m, "pt-BR").as_deref(), Some("pt-BR"));
+    // Mesmo idioma de outro país vem antes do inglês.
+    assert_eq!(picked(&localized(&[Some("en-US"), Some("pt-PT")], false), "pt-BR").as_deref(), Some("pt-PT"));
+    // Idioma sem instalador próprio: inglês, não o primeiro da lista.
+    assert_eq!(picked(&m, "ja-JP").as_deref(), Some("en-US"));
+    // Sem idioma declarado (multilíngue) vence um inglês quando o do usuário não existe.
+    assert_eq!(picked(&localized(&[Some("en-US"), None], false), "ja-JP"), None);
+    // A arquitetura continua mandando: x64 em inglês antes de x86 no idioma do usuário.
+    assert_eq!(picked(&localized(&[Some("en-US")], true), "pt-BR").as_deref(), Some("en-US"));
+}
+
+#[test]
+fn locale_rank_orders_like_winget() {
+    assert_eq!(locale_rank(Some("PT-br"), "pt-BR"), 0);
+    assert_eq!(locale_rank(Some("pt"), "pt-BR"), 1);
+    assert_eq!(locale_rank(None, "pt-BR"), 2);
+    assert_eq!(locale_rank(Some("en-GB"), "pt-BR"), 3);
+    assert_eq!(locale_rank(Some("fr-FR"), "pt-BR"), 4);
+    // Sem idioma do usuário: sem declarado, depois inglês.
+    assert_eq!(locale_rank(Some("pt-BR"), ""), 4);
+    assert_eq!(locale_rank(Some("en-US"), ""), 3);
+}

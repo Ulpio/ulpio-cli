@@ -275,6 +275,7 @@ pub struct Installer {
     pub installer_sha256: Option<String>,
     #[serde(default, deserialize_with = "lenient")]
     pub dependencies: Option<Dependencies>,
+    pub installer_locale: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -297,6 +298,7 @@ pub struct Manifest {
     pub product_code: Option<String>,
     pub commands: Option<Vec<String>>,
     pub install_modes: Option<Vec<String>>,
+    pub installer_locale: Option<String>,
     #[serde(default)]
     pub installers: Vec<Installer>,
     #[serde(default, deserialize_with = "lenient")]
@@ -399,6 +401,8 @@ pub struct EffectiveInstaller {
     pub default_install_location: Option<String>,
     /// `PackageDependencies` da raiz e deste instalador, sem duplicatas.
     pub package_dependencies: Vec<PackageDependency>,
+    /// `InstallerLocale` (ex.: `pt-BR`): idioma da interface do app instalado.
+    pub locale: Option<String>,
 }
 
 impl Manifest {
@@ -473,6 +477,7 @@ impl Manifest {
                 .and_then(|m| m.default_install_location.clone())
                 .or_else(|| self.installation_metadata.as_ref().and_then(|m| m.default_install_location.clone())),
             package_dependencies: merge_dependencies([&self.dependencies, &i.dependencies]),
+            locale: i.installer_locale.clone().or_else(|| self.installer_locale.clone()),
         })
     }
 }
