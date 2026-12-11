@@ -96,3 +96,43 @@ fn run_shim_passes_arguments_and_exit_code() {
     assert_eq!(run_shim(cmd, "/c exit 0"), 0);
     assert_eq!(run_shim(Path::new(r"C:\nao\existe.exe"), ""), 1);
 }
+
+/// Reinstalar com um zip ruim (download corrompido, exe faltando) não pode apagar a versão boa.
+#[test]
+fn failed_reinstall_keeps_the_previous_version() {
+    let (d, paths) = setup();
+    let good = d.path().join("good.zip");
+    make_zip(&good, &[("tool.exe", b"v1")]);
+    portable::install(&paths, "Pub.Tool", &[pf("tool.exe", "tool")], &good, true).unwrap();
+
+    let garbage = d.path().join("bad.zip");
+    std::fs::write(&garbage, b"isto nao e um zip").unwrap();
+    assert!(portable::install(&paths, "Pub.Tool", &[pf("tool.exe", "tool")], &garbage, true).is_err());
+    let missing = d.path().join("missing.zip");
+    make_zip(&missing, &[("outro.exe", b"v2")]);
+    assert!(portable::install(&paths, "Pub.Tool", &[pf("tool.exe", "tool")], &missing, true).is_err());
+
+    assert_eq!(std::fs::read(paths.apps_dir().join("Pub.Tool").join("tool.exe")).unwrap(), b"v1");
+    assert_eq!(std::fs::read(paths.bin_dir().join("tool.exe")).unwrap(), b"v1");
+    let names: Vec<String> =
+        std::fs::read_dir(paths.apps_dir()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(names, ["Pub.Tool"], "sobras de staging");
+}
+
+#[test]
+fn reinstall_swaps_in_the_new_version_without_leftovers() {
+    let (d, paths) = setup();
+    let v1 = d.path().join("v1.zip");
+    make_zip(&v1, &[("tool.exe", b"v1"), ("old-only.txt", b"x")]);
+    portable::install(&paths, "Pub.Tool", &[pf("tool.exe", "tool")], &v1, true).unwrap();
+    let v2 = d.path().join("v2.zip");
+    make_zip(&v2, &[("tool.exe", b"v2"), ("tool.dll", b"d")]);
+    portable::install(&paths, "Pub.Tool", &[pf("tool.exe", "tool")], &v2, true).unwrap();
+    let app = paths.apps_dir().join("Pub.Tool");
+    assert_eq!(std::fs::read(app.join("tool.exe")).unwrap(), b"v2");
+    assert!(!app.join("old-only.txt").exists());
+    assert!(paths.bin_dir().join("tool.shim").exists());
+    let names: Vec<String> =
+        std::fs::read_dir(paths.apps_dir()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(names, ["Pub.Tool"]);
+}
