@@ -27,8 +27,8 @@ pub struct Detected {
     pub entry: ArpEntry,
 }
 
-/// Ids candidatos para a entrada: marcador do Ulpio, PFN (pacotes MSIX, só por ele), depois ProductCode, depois nome + publisher.
-/// Para no primeiro passo que devolver algo.
+/// Ids candidatos para a entrada: marcador do Ulpio, PFN (pacotes MSIX, só por ele), depois ProductCode, depois nome + publisher
+/// (desempatado pela versão, ver [`closest_by_version`]). Para no primeiro passo que devolver algo.
 pub fn candidates(cat: &Catalog, e: &ArpEntry) -> Result<Vec<String>> {
     if let Some(id) = e.ulpio_id.as_deref().filter(|s| !s.is_empty()) {
         return Ok(vec![id.to_string()]);
@@ -45,7 +45,48 @@ pub fn candidates(cat: &Catalog, e: &ArpEntry) -> Result<Vec<String>> {
     if name.is_empty() || publisher.is_empty() {
         return Ok(vec![]);
     }
-    cat.ids_by_name_publisher(&name, &publisher)
+    let ids = cat.ids_by_name_publisher(&name, &publisher)?;
+    if ids.len() < 2 {
+        return Ok(ids);
+    }
+    closest_by_version(cat, ids, e.display_version.as_deref())
+}
+
+/// Nome+publisher pode casar com um pacote por versão do produto (Windows SDK 17134, 22621,
+/// 26100...). Sem isso, `remove` de um desinstalaria outro e `install` diria "já instalado".
+/// Fica o pacote cuja versão (as do Apps & Features no catálogo, ou a última) tem mais
+/// componentes iniciais iguais aos da versão instalada; empate ou sem versão: nenhum.
+fn closest_by_version(cat: &Catalog, ids: Vec<String>, installed: Option<&str>) -> Result<Vec<String>> {
+    let Some(installed) = installed else { return Ok(vec![]) };
+    let mut scored = Vec::with_capacity(ids.len());
+    for id in ids {
+        let score = match cat.find_by_id(&id)? {
+            Some(p) => p
+                .arp_versions
+                .iter()
+                .chain(std::iter::once(&p.latest_version))
+                .map(|v| common_prefix(installed, v))
+                .max()
+                .unwrap_or(0),
+            None => 0,
+        };
+        scored.push((score, id));
+    }
+    scored.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
+    Ok(match scored.as_slice() {
+        [(best, id), rest @ ..] if *best > 0 && rest.iter().all(|(s, _)| s < best) => vec![id.clone()],
+        _ => vec![],
+    })
+}
+
+/// Quantos componentes iniciais (separados por `.`) as duas versões têm iguais (`10.1.26100.9457`
+/// e `10.1.26100.7705`: 3). Componentes numéricos comparam pelo valor (`01` = `1`).
+fn common_prefix(a: &str, b: &str) -> usize {
+    let same = |x: &str, y: &str| match (x.parse::<u64>(), y.parse::<u64>()) {
+        (Ok(i), Ok(j)) => i == j,
+        _ => x.eq_ignore_ascii_case(y),
+    };
+    a.trim().split('.').zip(b.trim().split('.')).take_while(|(x, y)| same(x, y)).count()
 }
 
 fn newer(new: &Option<String>, old: &Option<String>) -> bool {
