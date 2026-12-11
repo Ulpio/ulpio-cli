@@ -54,6 +54,27 @@ async fn list_shows_real_versions_and_pins() {
     assert!(t.contains("Discord.Discord  não encontrado  fixado"), "{t}");
 }
 
+/// A seta de atualização segue as versões de Apps e Recursos do catálogo, não só a do pacote.
+#[tokio::test]
+async fn list_compares_with_catalog_arp_versions() {
+    let e = env().await;
+    let mut p = sqlite(portable_zip());
+    p.version = "2025.1";
+    mount(&e, &p).await;
+    rusqlite::Connection::open(e.paths.index_db())
+        .unwrap()
+        .execute("UPDATE packages SET arp_min_version='251.100', arp_max_version='251.100' WHERE id='SQLite.SQLite'", [])
+        .unwrap();
+    manage(&e, &[("SQLite.SQLite", false)]);
+    let mut sys = FakeSys::new(false);
+    sys.installed = vec![ArpEntry { ulpio_id: Some("SQLite.SQLite".into()), ..entry("Ulpio.SQLite.SQLite", "SQLite", Some("251.200"), None, Scope::User) }];
+    let ui = MemUi::default();
+    list(&e.paths, &e.src, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert!(t.contains("SQLite.SQLite  251.200"), "{t}");
+    assert!(!t.contains("→"), "{t}");
+}
+
 #[tokio::test]
 async fn list_empty() {
     let e = env().await;

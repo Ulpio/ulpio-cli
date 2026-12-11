@@ -474,7 +474,7 @@ mod tests {
     use super::*;
 
     fn pkg(latest: &str) -> CatalogPackage {
-        CatalogPackage { id: "A.B".into(), name: "AB".into(), moniker: None, latest_version: latest.into(), hash: [0; 32] }
+        CatalogPackage { id: "A.B".into(), name: "AB".into(), moniker: None, latest_version: latest.into(), hash: [0; 32], arp_versions: Vec::new() }
     }
 
     #[test]

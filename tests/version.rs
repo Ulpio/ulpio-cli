@@ -1,5 +1,5 @@
 use std::cmp::Ordering::*;
-use ulpio::version::{compare, is_comparable};
+use ulpio::version::{compare, is_comparable, is_outdated};
 
 #[test]
 fn numeric_not_lexicographic() {
@@ -33,4 +33,25 @@ fn comparable() {
     assert!(!is_comparable("latest"));
     assert!(!is_comparable("Unknown"));
     assert!(!is_comparable(""));
+}
+
+#[test]
+fn outdated_without_arp_versions_compares_with_latest() {
+    assert_eq!(is_outdated("1.0", "1.1", &[]), Some(true));
+    assert_eq!(is_outdated("1.1", "1.1", &[]), Some(false));
+    assert_eq!(is_outdated("latest", "1.1", &[]), None);
+    assert_eq!(is_outdated("1.0", "latest", &[]), None);
+}
+
+#[test]
+fn outdated_uses_arp_versions_when_declared() {
+    // Python: pacote 3.12.10, Apps e Recursos 3.12.10150.0.
+    assert_eq!(is_outdated("3.12.7150.0", "3.12.10", &["3.12.10150.0"]), Some(true));
+    assert_eq!(is_outdated("3.12.10150.0", "3.12.10", &["3.12.10150.0"]), Some(false));
+    // JetBrains: pacote 2025.1, Apps e Recursos 251.100; o app já se atualizou para 251.200.
+    assert_eq!(is_outdated("251.200", "2025.1", &["251.100"]), Some(false));
+    // Variantes por arquitetura: só é antigo se for menor que todas.
+    assert_eq!(is_outdated("26.6.0.357", "26.06", &["26.6.0.357", "26.6.0.1778"]), Some(false));
+    // Versões de Apps e Recursos não comparáveis caem para a versão do pacote.
+    assert_eq!(is_outdated("2026.1", "2026.2", &["2026.2 x64 (RELEASE)"]), Some(true));
 }

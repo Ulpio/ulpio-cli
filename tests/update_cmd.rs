@@ -166,6 +166,64 @@ async fn manifest_arp_version_counts_as_current() {
     assert!(ui.text().contains(":: Nada para atualizar"), "{}", ui.text());
 }
 
+fn set_index_arp(e: &Env, id: &str, min: &str, max: &str) {
+    rusqlite::Connection::open(e.paths.index_db())
+        .unwrap()
+        .execute("UPDATE packages SET arp_min_version=?1, arp_max_version=?2 WHERE id=?3", rusqlite::params![min, max, id])
+        .unwrap();
+}
+
+/// Python: pacote 3.12.10 registra 3.12.10150.0. Um 3.12.7150.0 instalado é "maior" que
+/// 3.12.10 na comparação crua, mas é mais antigo que a versão de Apps e Recursos do catálogo.
+#[tokio::test]
+async fn older_arp_version_is_updated_even_if_raw_number_is_higher() {
+    let e = env().await;
+    let mut p = sqlite(portable_zip());
+    p.version = "3.45.10";
+    p.extra = "AppsAndFeaturesEntries:\n- DisplayVersion: \"3.45.10150.0\"\n";
+    mount(&e, &p).await;
+    set_index_arp(&e, "SQLite.SQLite", "3.45.10150.0", "3.45.10150.0");
+    manage(&e, &[("SQLite.SQLite", false)]);
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![sqlite_entry(Some("3.45.7150.0"))]));
+    let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("SQLite.SQLite  3.45.7150.0 → 3.45.10"), "{t}");
+    assert!(t.contains("Pronto: 1 atualizados"), "{t}");
+}
+
+/// JetBrains: pacote 2025.1 registra 251.100.0. Um app que se atualizou sozinho para 251.200.0
+/// parece "menor" que 2025.1, mas é mais novo: não pode ser rebaixado.
+#[tokio::test]
+async fn newer_arp_version_is_not_downgraded() {
+    let e = env().await;
+    let mut p = no_download(sqlite(portable_zip()));
+    p.version = "2025.1";
+    p.extra = "AppsAndFeaturesEntries:\n- DisplayVersion: \"251.100.0\"\n";
+    mount(&e, &p).await;
+    set_index_arp(&e, "SQLite.SQLite", "251.100.0", "251.100.0");
+    manage(&e, &[("SQLite.SQLite", false)]);
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![sqlite_entry(Some("251.200.0"))]));
+    let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    assert_eq!(code, 0, "{}", ui.text());
+    assert!(ui.text().contains(":: Nada para atualizar"), "{}", ui.text());
+}
+
+/// Mesmo sem as colunas ARP no índice, a versão de Apps e Recursos do manifest evita o rebaixamento.
+#[tokio::test]
+async fn manifest_arp_version_newer_than_catalog_is_not_downgraded() {
+    let e = env().await;
+    let mut p = no_download(sqlite(portable_zip()));
+    p.version = "2025.1";
+    p.extra = "AppsAndFeaturesEntries:\n- DisplayVersion: \"251.100.0\"\n";
+    mount(&e, &p).await;
+    manage(&e, &[("SQLite.SQLite", false)]);
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![sqlite_entry(Some("251.200.0"))]));
+    let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    assert_eq!(code, 0, "{}", ui.text());
+    assert!(ui.text().contains(":: Nada para atualizar"), "{}", ui.text());
+}
+
 #[tokio::test]
 async fn non_comparable_version_is_skipped() {
     let e = env().await;
