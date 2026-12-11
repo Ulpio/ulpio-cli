@@ -644,3 +644,24 @@ async fn update_without_winget_never_bootstraps() {
     assert!(!t.contains("Microsoft.AppInstaller"), "{t}");
     assert!(sys.exec.actions.lock().unwrap().is_empty());
 }
+
+
+/// `ulpio pin` de um não gerenciado (hold): o update com escopo all não mexe nele, nem nomeado.
+#[tokio::test]
+async fn held_unmanaged_package_is_not_updated() {
+    let e = env().await;
+    mount(&e, &go()).await;
+    let mut cfg = ulpio::config::Config::load(&e.paths.config_file()).unwrap();
+    cfg.update_scope = UpdateScope::All;
+    cfg.first_run_asked = true;
+    cfg.hold = vec!["GoLang.Go".into()];
+    cfg.save(&e.paths.config_file()).unwrap();
+    for pkgs in [&[][..], &["GoLang.Go"][..]] {
+        let (ui, sys) = (MemUi::yes(), sys_with(vec![go_entry("1.21.0", Scope::Machine)]));
+        let code = update(&e.paths, &e.src, args(pkgs), &NeverChooser, &ui, &sys).await.unwrap();
+        let t = ui.text();
+        assert_eq!(code, 0, "{t}");
+        assert!(t.contains("= GoLang.Go: fixado (ulpio unpin GoLang.Go para liberar)"), "{t}");
+        assert!(sys.exec.calls.lock().unwrap().is_empty(), "{t}");
+    }
+}

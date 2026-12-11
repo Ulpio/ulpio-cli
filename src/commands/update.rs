@@ -114,9 +114,12 @@ pub async fn update(
     let mut skipped: Vec<String> = Vec::new();
     let outdated = {
         let cat = Catalog::open(&index)?;
-        let targets = collect_targets(&cat, &db, paths, &args.pkgs, chooser, &mut failures)?;
+        let mut targets = collect_targets(&cat, &db, paths, &args.pkgs, chooser, &mut failures)?;
+        for t in targets.iter_mut().filter(|t| !t.managed && cfg.is_held(&t.id)) {
+            t.pinned = true;
+        }
         let mass = args.pkgs.is_empty();
-        cheap_checks(&cat, &db, paths, &entries, targets, cfg.update_scope, mass, &mut failures, &mut skipped)?
+        cheap_checks(&cat, &db, paths, &entries, targets, &cfg, mass, &mut failures, &mut skipped)?
     };
 
     let manifests = futures_util::stream::iter(outdated.iter())
@@ -313,21 +316,22 @@ fn cheap_checks(
     paths: &Paths,
     entries: &[ArpEntry],
     mut targets: Vec<Target>,
-    scope: UpdateScope,
+    cfg: &Config,
     mass: bool,
     failures: &mut Vec<(String, String, Option<String>)>,
     skipped: &mut Vec<String>,
 ) -> Result<Vec<Outdated>> {
     let ids: Vec<String> = targets.iter().map(|t| t.id.clone()).collect();
     let mut detected = detect_ids(cat, entries, &ids)?;
-    if mass && scope == UpdateScope::All {
+    if mass && cfg.update_scope == UpdateScope::All {
         let mut extra: Vec<_> = detect_all(cat, entries)?
             .into_iter()
             .filter(|(k, d)| !detected.contains_key(k) && db.get(&d.id).is_none())
             .collect();
         extra.sort_by(|a, b| a.0.cmp(&b.0));
         for (k, d) in extra {
-            targets.push(Target { input: d.id.clone(), id: d.id.clone(), named: false, managed: false, pinned: false });
+            let pinned = cfg.is_held(&d.id);
+            targets.push(Target { input: d.id.clone(), id: d.id.clone(), named: false, managed: false, pinned });
             detected.insert(k, d);
         }
     }

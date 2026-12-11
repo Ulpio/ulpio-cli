@@ -1,3 +1,5 @@
+mod common;
+
 use std::sync::Mutex;
 use ulpio::state::{ManagedPackage, PackageDb};
 
@@ -82,7 +84,7 @@ fn unknown_name_fails_but_others_apply() {
     let ui = MemUi::default();
     assert_eq!(pin(&paths, &names(&["naoexiste", "sqlite"]), true, &ui).unwrap(), 1);
     assert!(PackageDb::load(&paths.packages_file()).unwrap().get("SQLite.SQLite").unwrap().pinned);
-    assert_eq!(ui.lines.lock().unwrap()[0], "  ! naoexiste: não é gerenciado pelo Ulpio");
+    assert_eq!(ui.lines.lock().unwrap()[0], "  ! naoexiste: não é gerenciado pelo Ulpio nem um ID do catálogo");
 }
 
 #[test]
@@ -104,4 +106,31 @@ fn pin_rewrites_sync_file() {
     assert_eq!(pin(&paths, &names(&["jq"]), true, &ui).unwrap(), 0);
     let text = std::fs::read_to_string(&target).unwrap();
     assert!(text.contains("pinned = true"), "{text}");
+}
+
+
+/// Escopo "all": um pacote instalado que o Ulpio não gerencia pode ser fixado pelo ID do
+/// catálogo. Vai para `hold` no config.toml, não para a lista (não entra em export/restore).
+#[test]
+fn pin_unmanaged_catalog_id_goes_to_hold() {
+    let (_d, paths) = setup(vec![]);
+    common::build_index_db(&paths.catalog_dir());
+    let ui = MemUi::default();
+    assert_eq!(pin(&paths, &names(&["golang.go"]), true, &ui).unwrap(), 0);
+    let cfg = ulpio::config::Config::load(&paths.config_file()).unwrap();
+    assert_eq!(cfg.hold, ["GoLang.Go"]);
+    assert!(PackageDb::load(&paths.packages_file()).unwrap().packages.is_empty());
+    let lines = ui.lines.lock().unwrap().join("\n");
+    assert!(lines.contains("GoLang.Go: fixado (não gerenciado"), "{lines}");
+
+    // De novo: já estava. Unpin: sai do hold.
+    pin(&paths, &names(&["GoLang.Go"]), true, &ui).unwrap();
+    assert_eq!(ulpio::config::Config::load(&paths.config_file()).unwrap().hold.len(), 1);
+    assert_eq!(pin(&paths, &names(&["GoLang.Go"]), false, &ui).unwrap(), 0);
+    assert!(ulpio::config::Config::load(&paths.config_file()).unwrap().hold.is_empty());
+
+    // Nem gerenciado nem no catálogo: erro.
+    let ui = MemUi::default();
+    assert_eq!(pin(&paths, &names(&["Nao.Existe"]), true, &ui).unwrap(), 1);
+    assert!(ui.lines.lock().unwrap()[0].contains("nem um ID do catálogo"));
 }
