@@ -420,3 +420,54 @@ async fn dependency_cycle_fails_instead_of_hanging() {
     assert!(res.iter().all(|r| matches!(r, JobResult::Failed { stage: Stage::Install, .. })), "{res:?}");
     assert!(local.calls().is_empty());
 }
+
+fn cancelled(id: &str, stage: Stage) -> JobResult {
+    JobResult::Failed { id: id.into(), stage, reason: scheduler::CANCELLED.into() }
+}
+
+/// Ctrl-C: o que já está instalando termina; o resto (na fila, esperando dependência ou ainda
+/// baixando) vira "cancelado", e o canal de downloads é fechado para os downloads pararem.
+#[tokio::test]
+async fn cancel_lets_running_installs_finish_and_drops_the_rest() {
+    // m1 e m2 na fila MSI (1 vaga): m2 espera m1. d depende de m1. c nunca termina o download.
+    let mut d = job("d", false, false);
+    d.after = vec!["m1".into()];
+    let jobs = vec![job("m1", false, true), job("m2", false, true), d, job("c", false, false)];
+    let (tx, rx) = mpsc::channel(8);
+    let (started_tx, mut started_rx) = mpsc::unbounded_channel();
+    let mut fake = FakeExec::new(300);
+    fake.started = Some(started_tx);
+    let local = Arc::new(fake);
+    let sink = Arc::new(RecSink::default());
+    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+
+    let (l, s) = (local.clone(), sink.clone());
+    let handle = tokio::spawn(async move {
+        scheduler::run_cancellable(jobs, rx, l, Err(ElevationError::Denied), cfg(), &*s, cancel_rx).await
+    });
+    for id in ["m1", "m2", "d"] {
+        tx.send(done(id)).await.unwrap();
+    }
+    let first = tokio::time::timeout(Duration::from_secs(5), started_rx.recv()).await.unwrap().unwrap();
+    assert_eq!(first, "m1");
+    cancel_tx.send(true).unwrap();
+
+    let res = tokio::time::timeout(Duration::from_secs(5), handle).await.expect("não pode travar").unwrap();
+    assert_eq!(res, vec![installed("m1"), cancelled("m2", Stage::Install), cancelled("d", Stage::Install), cancelled("c", Stage::Download)]);
+    assert_eq!(local.calls(), vec!["m1"]);
+    assert!(tx.is_closed(), "downloads precisam ver o canal fechado");
+    assert!(!sink.events.lock().unwrap().iter().any(|e| e == "start:m2"));
+}
+
+/// Sem o remetente do cancelamento (`run` normal), nada é cancelado.
+#[tokio::test]
+async fn dropped_cancel_sender_never_cancels() {
+    let jobs = vec![job("a", false, false)];
+    let rx = feed(vec![done("a")]).await;
+    let local = Arc::new(FakeExec::new(50));
+    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    drop(cancel_tx);
+    let sink = RecSink::default();
+    let res = scheduler::run_cancellable(jobs, rx, local, Err(ElevationError::Denied), cfg(), &sink, cancel_rx).await;
+    assert_eq!(res, vec![installed("a")]);
+}

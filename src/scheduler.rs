@@ -7,8 +7,9 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{Semaphore, mpsc, watch};
 
 use crate::download::{DownloadEvent, DownloadFailure};
 use crate::elevate::{ElevationError, Executor};
@@ -27,6 +28,9 @@ impl Default for SchedulerConfig {
         SchedulerConfig { general_slots: 3, msi_slots: 1, exe_slots: 1 }
     }
 }
+
+/// Motivo dos jobs que não chegaram a instalar porque o usuário apertou Ctrl-C.
+pub const CANCELLED: &str = "cancelado (Ctrl-C)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
@@ -96,6 +100,8 @@ struct State<'a> {
     tx: mpsc::UnboundedSender<Msg>,
     in_flight: usize,
     ui: &'a dyn ProgressSink,
+    /// Ctrl-C: nenhuma instalação nova começa (também vista pelas tarefas na fila das vagas).
+    cancelled: Arc<AtomicBool>,
 }
 
 impl State<'_> {
@@ -149,6 +155,22 @@ impl State<'_> {
         }
     }
 
+    /// Ctrl-C: quem ainda baixa ou espera dependência falha como cancelado; quem espera vaga
+    /// desiste ao pegar a vaga; quem já está instalando termina.
+    fn cancel(&mut self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        for (idx, ..) in std::mem::take(&mut self.parked) {
+            let id = self.jobs[idx].package_id.clone();
+            self.finish(idx, JobResult::Failed { id, stage: Stage::Install, reason: CANCELLED.into() });
+        }
+        let mut waiting: Vec<usize> = std::mem::take(&mut self.awaiting).into_values().flatten().collect();
+        waiting.sort_unstable();
+        for idx in waiting {
+            let id = self.jobs[idx].package_id.clone();
+            self.finish(idx, JobResult::Failed { id, stage: Stage::Download, reason: CANCELLED.into() });
+        }
+    }
+
     fn take(&mut self, id: &str) -> Option<usize> {
         self.awaiting.get_mut(id).and_then(|q| q.pop_front())
     }
@@ -173,6 +195,10 @@ impl State<'_> {
 
     fn start_install(&mut self, idx: usize, path: PathBuf, hash_ignored: bool) {
         let job = self.jobs[idx].clone();
+        if self.cancelled.load(Ordering::SeqCst) {
+            self.finish(idx, JobResult::Failed { id: job.package_id, stage: Stage::Install, reason: CANCELLED.into() });
+            return;
+        }
         let exec = if job.elevated {
             match &self.elevated {
                 Ok(e) => e.clone(),
@@ -192,6 +218,7 @@ impl State<'_> {
             Lane::General => (None, self.general.clone()),
         };
         let tx = self.tx.clone();
+        let cancelled = self.cancelled.clone();
         self.in_flight += 1;
         tokio::spawn(async move {
             let exclusive_permit = match exclusive {
@@ -199,8 +226,13 @@ impl State<'_> {
                 None => None,
             };
             let permit = lane.acquire_owned().await.ok();
-            let _ = tx.send(Msg::Started(idx));
             let id = job.package_id.clone();
+            if cancelled.load(Ordering::SeqCst) {
+                let r = JobResult::Failed { id, stage: Stage::Install, reason: CANCELLED.into() };
+                let _ = tx.send(Msg::Finished(idx, r));
+                return;
+            }
+            let _ = tx.send(Msg::Started(idx));
             // Supervisão: um pânico no executor ainda gera o resultado do job.
             let inner = tokio::spawn(async move { exec.execute(job, path, !hash_ignored).await });
             let outcome = inner.await.unwrap_or_else(|e| InstallOutcome::Failed {
@@ -228,11 +260,26 @@ impl State<'_> {
 /// original. O canal de downloads é drenado continuamente (nunca espera instalações).
 pub async fn run(
     jobs: Vec<InstallJob>,
+    downloads: mpsc::Receiver<DownloadEvent>,
+    local: Arc<dyn Executor>,
+    elevated: Result<Arc<dyn Executor>, ElevationError>,
+    cfg: SchedulerConfig,
+    ui: &dyn ProgressSink,
+) -> Vec<JobResult> {
+    let (_keep, cancel) = watch::channel(false);
+    run_cancellable(jobs, downloads, local, elevated, cfg, ui, cancel).await
+}
+
+/// [`run`] que para de iniciar instalações quando `cancel` vira `true` (Ctrl-C). O canal de
+/// downloads é fechado nesse momento, para os downloads em andamento pararem.
+pub async fn run_cancellable(
+    jobs: Vec<InstallJob>,
     mut downloads: mpsc::Receiver<DownloadEvent>,
     local: Arc<dyn Executor>,
     elevated: Result<Arc<dyn Executor>, ElevationError>,
     cfg: SchedulerConfig,
     ui: &dyn ProgressSink,
+    mut cancel: watch::Receiver<bool>,
 ) -> Vec<JobResult> {
     let mut awaiting: HashMap<String, VecDeque<usize>> = HashMap::new();
     let mut by_id: HashMap<String, Vec<usize>> = HashMap::new();
@@ -255,9 +302,12 @@ pub async fn run(
         tx,
         in_flight: 0,
         ui,
+        cancelled: Arc::new(AtomicBool::new(false)),
     };
 
     let mut downloads_open = true;
+    // Sem remetente (ou já cancelado) o ramo do cancelamento sai do select.
+    let mut cancel_open = true;
     while downloads_open || st.in_flight > 0 {
         tokio::select! {
             ev = downloads.recv(), if downloads_open => match ev {
@@ -265,6 +315,16 @@ pub async fn run(
                 None => downloads_open = false,
             },
             Some(msg) = rx.recv() => st.on_msg(msg),
+            changed = cancel.changed(), if cancel_open => {
+                if changed.is_err() {
+                    cancel_open = false;
+                } else if *cancel.borrow_and_update() {
+                    cancel_open = false;
+                    downloads.close();
+                    downloads_open = false;
+                    st.cancel();
+                }
+            }
         }
     }
 

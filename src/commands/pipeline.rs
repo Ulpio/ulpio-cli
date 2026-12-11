@@ -209,7 +209,11 @@ pub async fn execute(
             hook_errors: Mutex::new(Vec::new()),
             arp_warnings: Mutex::new(Vec::new()),
         };
-        let results = scheduler::run(jobs, rx, local, elevated, SchedulerConfig::default(), &tee).await;
+        let results = {
+            let _armed = crate::cancel::arm();
+            let cancel = crate::cancel::subscribe();
+            scheduler::run_cancellable(jobs, rx, local, elevated, SchedulerConfig::default(), &tee, cancel).await
+        };
         ui.finish();
         for w in tee.arp_warnings.lock().unwrap().iter() {
             ui.line(w);

@@ -26,6 +26,8 @@ fn main() {
             1
         }
     };
+    // Cancelado com Ctrl-C: o que terminou foi gravado, mas a execução foi interrompida.
+    let code = if ulpio::cancel::requested() { ulpio::cancel::EXIT_INTERRUPTED } else { code };
     std::process::exit(code);
 }
 
@@ -38,7 +40,9 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
         ulpio::selfupdate::cleanup_old(&exe);
     }
     // Um comando que altera o estado por vez: o segundo ulpio espera o primeiro terminar.
+    // Esses comandos também tratam o Ctrl-C (ver `ulpio::cancel`).
     let _lock = if changes_state(&command) {
+        rt.spawn(ulpio::cancel::handle_ctrl_c());
         let paths = Paths::from_env()?;
         Some(ulpio::lock::acquire(&paths, || eprintln!(":: aguardando outro ulpio terminar..."))?)
     } else {
