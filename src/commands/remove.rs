@@ -19,7 +19,7 @@ use crate::elevate::{ElevationError, Executor};
 use crate::exec::InstallOutcome;
 use crate::exec::portable::owned_links;
 use crate::exec::uninstall::{UninstallAction, UninstallJob, needs_installer_type, plan_uninstall};
-use crate::installed::ArpEntry;
+use crate::installed::{ArpEntry, ArpKey};
 use crate::inuse::app_in_use;
 use crate::paths::{Paths, safe_segment};
 use crate::resolve::{Chooser, Resolution, resolve_all, settle};
@@ -53,7 +53,8 @@ struct Target {
 
 /// Um passo do plano, na ordem do comando.
 enum Work {
-    Uninstall { job: UninstallJob, version: String, managed: bool },
+    /// `entry`: a entrada de Apps & Features que este desinstalador remove.
+    Uninstall { job: UninstallJob, version: String, managed: bool, entry: ArpKey },
     /// Gerenciado, mas sem nada instalado: só sai da lista.
     Drop { id: String },
 }
@@ -136,14 +137,14 @@ pub async fn remove(
         };
 
     for w in works {
-        let (job, managed) = match w {
+        let (job, managed, entry) = match w {
             Work::Drop { id } => {
                 drop_from_list(&id, &mut failures);
                 ui.line(&format!("  - {id} não estava instalado; removido da lista"));
                 removed += 1;
                 continue;
             }
-            Work::Uninstall { job, managed, .. } => (job, managed),
+            Work::Uninstall { job, managed, entry, .. } => (job, managed, entry),
         };
         let id = job.package_id.clone();
         let exec = match (&elevated, job.elevated) {
@@ -168,23 +169,26 @@ pub async fn remove(
             failures.push((id, format!("não foi possível apagar a entrada do Windows: {e:#}")));
             continue;
         }
-        match wait_until_gone(&cat, sys, &id, wait).await {
-            Ok(true) => {}
-            Ok(false) => {
-                failures.push((id, "o desinstalador terminou, mas o app continua instalado".into()));
-                continue;
-            }
-            Err(e) => {
-                failures.push((id, format!("não foi possível confirmar a desinstalação: {e:#}")));
-                continue;
-            }
-        }
-        if managed {
-            drop_from_list(&id, &mut failures);
+        if !wait_until_gone(sys, &entry, wait).await {
+            failures.push((id, "o desinstalador terminou, mas o app continua instalado".into()));
+            continue;
         }
         let suffix = if reboot { " (reinicialização necessária)" } else { "" };
         ui.line(&format!("  - {id} removido{suffix}"));
         removed += 1;
+        // Outra instalação do mesmo pacote (x86 e x64, por usuário e por máquina) continua: o
+        // pacote segue instalado e gerenciado; um novo `remove` tira a próxima.
+        match detect_ids(&cat, &sys.installed_apps(), std::slice::from_ref(&id)).map(|mut d| d.remove(&id.to_lowercase())) {
+            Ok(Some(other)) => {
+                let ver = other.version.map(|v| format!(" {v}")).unwrap_or_default();
+                ui.line(&format!(
+                    "    ainda há outra instalação: {}{ver}; rode ulpio remove {id} de novo para tirá-la",
+                    other.entry.display_name
+                ));
+            }
+            _ if managed => drop_from_list(&id, &mut failures),
+            _ => {}
+        }
     }
     if changed {
         crate::sync::write_sync(paths, ui);
@@ -348,7 +352,8 @@ async fn plan(
         let elevated = d.entry.scope == Scope::Machine
             && !matches!(action, UninstallAction::Portable | UninstallAction::Msix { .. });
         let version = d.version.unwrap_or_else(|| UNKNOWN_VERSION.to_string());
-        works.push(Work::Uninstall { job: UninstallJob { package_id: id, action, elevated }, version, managed: t.managed });
+        let entry = d.entry.key();
+        works.push(Work::Uninstall { job: UninstallJob { package_id: id, action, elevated }, version, managed: t.managed, entry });
     }
     Ok(works)
 }
@@ -393,17 +398,17 @@ fn in_use(
     app_in_use(entry, default_loc, dir.as_deref(), &links, running)
 }
 
-/// Consulta o registro a cada 500 ms até nenhuma entrada do pacote restar (ou `wait` passar).
-async fn wait_until_gone(cat: &Catalog, sys: &dyn SystemOps, id: &str, wait: Duration) -> Result<bool> {
+/// Consulta o registro a cada 500 ms até a entrada desinstalada sumir (ou `wait` passar). Só
+/// ela: outra instalação do mesmo pacote não segura o remove.
+async fn wait_until_gone(sys: &dyn SystemOps, entry: &ArpKey, wait: Duration) -> bool {
     let deadline = Instant::now() + wait;
-    let ids = [id.to_string()];
     loop {
-        if detect_ids(cat, &sys.installed_apps(), &ids)?.is_empty() {
-            return Ok(true);
+        if !sys.installed_apps().iter().any(|e| e.key() == *entry) {
+            return true;
         }
         let now = Instant::now();
         if now >= deadline {
-            return Ok(false);
+            return false;
         }
         tokio::time::sleep(POLL_INTERVAL.min(deadline - now)).await;
     }
