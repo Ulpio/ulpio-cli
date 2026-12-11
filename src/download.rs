@@ -75,6 +75,8 @@ pub fn spawn_downloads(
             // Supervisão: um pânico na tarefa interna ainda gera o evento terminal.
             let inner = tokio::spawn(async move {
                 match sem.acquire_owned().await {
+                    // Ninguém mais escuta (Ctrl-C): não começa o download.
+                    Ok(_) if tx2.is_closed() => Err(DownloadFailure::Network("cancelado".into())),
                     Ok(_permit) => run_job(&client, &cache, &job, ignored, &tx2).await,
                     Err(e) => Err(DownloadFailure::Network(format!("Falha interna: {e}"))),
                 }
@@ -131,6 +133,9 @@ async fn run_job(
     let mut last_err = DownloadFailure::Network("Falha desconhecida".into());
     for _attempt in 0..2 {
         let _ = tokio::fs::remove_file(&part_path).await;
+        if tx.is_closed() {
+            return Err(DownloadFailure::Network("cancelado".into()));
+        }
         match fetch_to_part(client, job, &part_path, tx).await {
             Ok(actual) => {
                 let mismatch = actual != job.sha256;
@@ -179,6 +184,9 @@ async fn fetch_to_part(
     let mut stream = resp.bytes_stream();
     let (mut bytes, mut reported, mut last) = (0u64, 0u64, Instant::now());
     while let Some(chunk) = stream.next().await {
+        if tx.is_closed() {
+            return Err(DownloadFailure::Network("cancelado".into()));
+        }
         let chunk = chunk.map_err(|e| DownloadFailure::Network(format!("Falha durante o download: {e}")))?;
         hasher.update(&chunk);
         file.write_all(&chunk)
