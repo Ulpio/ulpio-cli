@@ -102,3 +102,16 @@ fn cleanup_old_removes_leftover() {
     assert!(!old.exists());
     cleanup_old(&exe); // sem arquivo: sem erro
 }
+
+/// O install.ps1 usa `ulpio.exe.old.<guid>` quando o `.old` está travado.
+#[test]
+fn cleanup_old_removes_numbered_leftovers_only() {
+    let (_tmp, exe) = installed_exe();
+    let extra = exe.with_file_name("ulpio.exe.old.0123abcd");
+    let other = exe.with_file_name("outro.exe.old.1");
+    std::fs::write(&extra, "x").unwrap();
+    std::fs::write(&other, "x").unwrap();
+    cleanup_old(&exe);
+    assert!(!extra.exists());
+    assert!(other.exists(), "só os .old deste exe");
+}

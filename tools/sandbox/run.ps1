@@ -1,0 +1,67 @@
+# Roda um script de aceite num Windows Sandbox novo, sem interacao, e espera ele terminar.
+# Uso (host): powershell -File tools\sandbox\run.ps1 accept-fallback.ps1 [-ScriptArgs 'B'] [-TimeoutMin 60] [-Keep]
+#
+# O script roda pelo LogonCommand, que no Sandbox ja e elevado (sem UAC). O `wsb exec`
+# roda sem elevacao e o UAC falha, por isso nao serve para instalar pacotes de maquina.
+# Ao terminar, o Sandbox fecha (a menos que -Keep) e a saida fica em target\sandbox\out.
+param(
+  [Parameter(Mandatory)][string]$Script,
+  [string]$ScriptArgs = '',
+  [int]$TimeoutMin = 60,
+  [switch]$Keep
+)
+$ErrorActionPreference = 'Stop'
+if (-not (Get-Command wsb -ErrorAction SilentlyContinue)) { throw 'wsb.exe (CLI do Windows Sandbox) nao encontrado' }
+
+$repo = (Resolve-Path "$PSScriptRoot\..\..").Path
+$exe  = Join-Path $repo 'target\release\ulpio.exe'
+if (-not (Test-Path $exe)) { throw "rode 'cargo build --release' antes" }
+$work = Join-Path $repo 'target\sandbox'
+$bin  = Join-Path $work 'bin'
+$out  = Join-Path $work 'out'
+New-Item -ItemType Directory -Force $bin, $out | Out-Null
+Copy-Item $exe $bin -Force
+Copy-Item "$PSScriptRoot\*.ps1" $bin -Force
+Copy-Item "$PSScriptRoot\..\install.ps1" $bin -Force
+if (-not (Test-Path (Join-Path $bin $Script))) { throw "script $Script nao existe em tools\sandbox" }
+
+$done = Join-Path $out 'run.done'
+Remove-Item $done -ErrorAction SilentlyContinue
+
+# Wrapper que roda o script e grava o exit code no marcador.
+$wrapper = @"
+`$ErrorActionPreference = 'Continue'
+Set-Location C:\ulpio
+try { & C:\ulpio\$Script $ScriptArgs; `$code = `$LASTEXITCODE } catch { `$_ | Out-File C:\out\run.error.txt; `$code = -1 }
+"exit=`$code" | Out-File C:\out\run.done -Encoding ascii
+"@
+Set-Content (Join-Path $bin 'run-wrapper.ps1') -Value $wrapper -Encoding ascii
+
+$cfg = @"
+<Configuration>
+  <Networking>Enable</Networking>
+  <MappedFolders>
+    <MappedFolder><HostFolder>$bin</HostFolder><SandboxFolder>C:\ulpio</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>
+    <MappedFolder><HostFolder>$out</HostFolder><SandboxFolder>C:\out</SandboxFolder><ReadOnly>false</ReadOnly></MappedFolder>
+  </MappedFolders>
+  <LogonCommand><Command>powershell -NoProfile -ExecutionPolicy Bypass -File C:\ulpio\run-wrapper.ps1</Command></LogonCommand>
+</Configuration>
+"@
+
+$id = ((wsb start --config $cfg --raw) | ConvertFrom-Json).Id
+Write-Host ":: Sandbox $id iniciado; rodando $Script $ScriptArgs"
+# Sem uma sessao de usuario o LogonCommand nao roda: o connect faz o logon.
+Start-Process wsb -ArgumentList 'connect', '--id', $id
+
+$deadline = (Get-Date).AddMinutes($TimeoutMin)
+while (-not (Test-Path $done) -and (Get-Date) -lt $deadline) { Start-Sleep 10 }
+
+if (Test-Path $done) {
+  $result = (Get-Content $done -Raw).Trim()
+  Write-Host ":: terminou ($result)"
+} else {
+  $result = 'timeout'
+  Write-Host ":: TIMEOUT depois de $TimeoutMin min"
+}
+if (-not $Keep) { wsb stop --id $id | Out-Null; Write-Host ':: Sandbox encerrado' }
+if ($result -ne 'exit=0') { exit 1 }
