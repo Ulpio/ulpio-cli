@@ -162,6 +162,17 @@ fn run_installer_logged(
     }
     let status = match cmd.status() {
         Ok(s) => s,
+        // O exe exige administrador (manifest) e o catálogo o deu como `user`: um UAC só para ele.
+        Err(e) if e.raw_os_error() == Some(ERROR_ELEVATION_REQUIRED) => {
+            return match crate::elevate::run_runas_and_wait(program, raw_args) {
+                Ok(code) => outcome_of(code as i32, success_codes),
+                Err(crate::elevate::ElevationError::Denied) => InstallOutcome::Failed {
+                    code: None,
+                    reason: "o instalador exige administrador e a elevação foi negada".into(),
+                },
+                Err(e) => InstallOutcome::Failed { code: None, reason: format!("o instalador exige administrador: {e}") },
+            };
+        }
         Err(e) => {
             return InstallOutcome::Failed {
                 code: None,
@@ -172,6 +183,13 @@ fn run_installer_logged(
     let Some(raw) = status.code() else {
         return InstallOutcome::Failed { code: None, reason: "instalador encerrado sem código de saída".into() };
     };
+    outcome_of(raw, success_codes)
+}
+
+/// `CreateProcess` recusou: o exe pede elevação no manifest.
+const ERROR_ELEVATION_REQUIRED: i32 = 740;
+
+fn outcome_of(raw: i32, success_codes: &[i64]) -> InstallOutcome {
     let code = raw as u32 as i64;
     let reboot = matches!(code, 3010 | 1641);
     // O manifest pode trazer códigos negativos (i32); compara os dois lados como u32.
