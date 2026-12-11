@@ -1,4 +1,5 @@
-//! Instalação de apps portáteis: cópia/extração para `apps/{id}` e hardlinks em `bin/`.
+//! Instalação de apps portáteis: cópia/extração para `apps/{id}` e, em `bin/`, hardlinks (exe
+//! sozinho na pasta) ou atalhos [`crate::shim`] (exe com DLLs/arquivos ao lado).
 
 use std::path::{Path, PathBuf};
 
@@ -6,6 +7,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::paths::{Paths, safe_segment};
 use crate::select::PortableFile;
+use crate::shim::{SHIM_EXT, read_shim, write_shim};
 
 fn rel_to_path(base: &Path, rel: &str) -> Result<PathBuf> {
     let mut p = base.to_path_buf();
@@ -44,9 +46,19 @@ fn collect_identities(dir: &Path, out: &mut Vec<(u32, u64)>) {
     }
 }
 
-/// Um link em `bin/` só pode ser substituído se for hardlink de um arquivo em `apps/{id}`
-/// (a instalação anterior deste mesmo pacote); qualquer outro arquivo pertence a outro programa.
-fn check_alias_free(link: &Path, alias: &str, owned: &[(u32, u64)]) -> Result<()> {
+/// `.shim` de `bin/` que aponta para dentro de `dest` (um atalho deste pacote).
+fn shim_into(shim: &Path, dest: &Path) -> bool {
+    read_shim(shim).is_some_and(|t| t.starts_with(dest))
+}
+
+/// Um link em `bin/` só pode ser substituído se for hardlink de um arquivo em `apps/{id}` ou
+/// atalho com `.shim` para `apps/{id}` (a instalação anterior deste mesmo pacote); qualquer
+/// outro arquivo pertence a outro programa.
+fn check_alias_free(link: &Path, alias: &str, owned: &[(u32, u64)], dest: &Path) -> Result<()> {
+    let shim = link.with_extension(SHIM_EXT);
+    if shim.exists() {
+        return if shim_into(&shim, dest) { Ok(()) } else { bail!("o comando '{alias}' já pertence a outro programa") };
+    }
     if !link.exists() {
         return Ok(());
     }
@@ -54,6 +66,24 @@ fn check_alias_free(link: &Path, alias: &str, owned: &[(u32, u64)]) -> Result<()
         Some(id) if owned.contains(&id) => Ok(()),
         _ => bail!("o comando '{alias}' já pertence a outro programa"),
     }
+}
+
+/// O exe tem outros arquivos na mesma pasta (DLLs, dados): um hardlink em `bin/` não os acharia.
+fn needs_shim(target: &Path) -> bool {
+    let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else { return false };
+    std::fs::read_dir(dir)
+        .map(|rd| rd.flatten().any(|e| !e.file_name().eq_ignore_ascii_case(name)))
+        .unwrap_or(false)
+}
+
+/// `bin/<alias>.exe` como atalho: o próprio ulpio (hardlink; cópia se estiver em outro volume)
+/// mais `bin/<alias>.shim` com o caminho do exe real.
+fn make_shim(bin: &Path, alias: &str, link: &Path, target: &Path) -> Result<()> {
+    let me = std::env::current_exe().context("localizando o ulpio.exe para o atalho")?;
+    if std::fs::hard_link(&me, link).is_err() {
+        std::fs::copy(&me, link).with_context(|| format!("criando atalho {}", link.display()))?;
+    }
+    write_shim(bin, alias, target).with_context(|| format!("criando {}.{SHIM_EXT}", alias))
 }
 
 pub fn install(paths: &Paths, job_id: &str, files: &[PortableFile], src: &Path, from_zip: bool) -> Result<()> {
@@ -78,7 +108,7 @@ pub fn install(paths: &Paths, job_id: &str, files: &[PortableFile], src: &Path, 
     let mut owned = Vec::new();
     collect_identities(&dest, &mut owned);
     for (alias, _) in &targets {
-        check_alias_free(&paths.bin_dir().join(format!("{alias}.exe")), alias, &owned)?;
+        check_alias_free(&paths.bin_dir().join(format!("{alias}.exe")), alias, &owned, &dest)?;
     }
 
     if dest.exists() {
@@ -99,10 +129,17 @@ pub fn install(paths: &Paths, job_id: &str, files: &[PortableFile], src: &Path, 
             bail!("arquivo não encontrado após a instalação: {}", target.display());
         }
         let link = paths.bin_dir().join(format!("{alias}.exe"));
-        if link.exists() {
-            std::fs::remove_file(&link).with_context(|| format!("removendo {}", link.display()))?;
+        let shim = link.with_extension(SHIM_EXT);
+        for old in [&link, &shim] {
+            if old.exists() {
+                std::fs::remove_file(old).with_context(|| format!("removendo {}", old.display()))?;
+            }
         }
-        std::fs::hard_link(target, &link).with_context(|| format!("criando link {}", link.display()))?;
+        if from_zip && needs_shim(target) {
+            make_shim(&paths.bin_dir(), alias, &link, target)?;
+        } else {
+            std::fs::hard_link(target, &link).with_context(|| format!("criando link {}", link.display()))?;
+        }
     }
     Ok(())
 }
@@ -141,7 +178,18 @@ pub fn owned_links(paths: &Paths, id: &str) -> Vec<PathBuf> {
     let Ok(rd) = std::fs::read_dir(paths.bin_dir()) else { return Vec::new() };
     rd.flatten()
         .map(|e| e.path())
-        .filter(|p| p.is_file() && file_identity(p).is_some_and(|i| owned.contains(&i)))
+        .filter(|p| {
+            if !p.is_file() {
+                return false;
+            }
+            let is_shim = p.extension().is_some_and(|e| e.eq_ignore_ascii_case(SHIM_EXT));
+            let shim = if is_shim { p.clone() } else { p.with_extension(SHIM_EXT) };
+            if shim.exists() {
+                // Atalho: o .exe é o próprio ulpio; quem diz o dono é o .shim.
+                return shim_into(&shim, &dest);
+            }
+            file_identity(p).is_some_and(|i| owned.contains(&i))
+        })
         .collect()
 }
 
