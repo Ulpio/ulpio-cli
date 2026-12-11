@@ -334,3 +334,25 @@ fn zip_nested(files: &[&str], ty: &str) -> ulpio::catalog::manifest::Manifest {
     let m = zip_nested(&["x64/A.appx", "x64/B.appx"], "appx");
     assert!(matches!(select_installer(&m, Arch::X64, None), Err(SelectError::Unsupported(_))));
 }
+
+fn synth_job(ty: &str, silent: &str) -> InstallJob {
+    let m = synth(&[("x64", ty, "machine", &format!("  InstallerSwitches:\n    Silent: {silent}\n"))]);
+    build_job(&m, &select_installer(&m, Arch::X64, None).unwrap()).unwrap()
+}
+/// Um `Silent` do manifest sem `/NORESTART` não pode reiniciar o PC no meio do lote.
+#[test] fn manifest_silent_without_norestart_gets_it_added() {
+    assert_eq!(args(&synth_job("inno", "/VERYSILENT")), "/VERYSILENT /NORESTART /ALLUSERS");
+    assert_eq!(args(&synth_job("msi", "/qn")), "/qn /norestart");
+    assert_eq!(args(&synth_job("wix", "/quiet")), "/quiet /norestart");
+    assert_eq!(args(&synth_job("burn", "/quiet")), "/quiet /norestart");
+}
+#[test] fn norestart_already_present_is_not_duplicated() {
+    assert_eq!(args(&synth_job("inno", "/verysilent /norestart")), "/verysilent /norestart /ALLUSERS");
+    assert_eq!(args(&synth_job("msi", "/qn REBOOT=ReallySuppress")), "/qn REBOOT=ReallySuppress");
+    assert_eq!(args(&synth_job("msi", "/quiet /promptrestart")), "/quiet /promptrestart");
+    assert_eq!(args(&synth_job("msi", "/quiet /forcerestart")), "/quiet /forcerestart");
+}
+#[test] fn nullsoft_and_exe_switches_are_left_alone() {
+    assert_eq!(args(&synth_job("nullsoft", "/S")), "/S");
+    assert_eq!(args(&synth_job("exe", "/s")), "/s");
+}
