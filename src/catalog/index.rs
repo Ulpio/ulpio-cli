@@ -83,6 +83,15 @@ impl Catalog {
         Ok(Catalog { conn })
     }
 
+    /// `PRAGMA quick_check`: estrutura do banco íntegra (pega um arquivo truncado ou com buracos).
+    pub fn quick_check(self) -> Result<()> {
+        let r: String = self.conn.query_row("PRAGMA quick_check", [], |r| r.get(0)).context("verificando o índice")?;
+        if r != "ok" {
+            bail!("índice corrompido: {r}");
+        }
+        Ok(())
+    }
+
     pub fn find_by_id(&self, id: &str) -> Result<Option<CatalogPackage>> {
         let sql = format!("SELECT {COLS} FROM packages p WHERE {HASH_OK} AND p.id = ?1 COLLATE NOCASE LIMIT 1");
         let mut st = self.conn.prepare(&sql)?;
@@ -235,14 +244,35 @@ pub async fn ensure_index(
             return Ok(db);
         }
     }
+    // Sem rede: depois de uma falha, usa o índice antigo por um tempo sem tentar de novo, para
+    // cada comando não esperar o timeout do download.
+    let failed = paths.catalog_dir().join("index.failed");
+    if existing.is_some() && is_recent(&failed, REFRESH_BACKOFF) {
+        return Ok(db);
+    }
     match download_index(client, paths, src).await {
-        Ok(()) => Ok(db),
+        Ok(()) => {
+            let _ = std::fs::remove_file(&failed);
+            Ok(db)
+        }
         Err(e) if existing.is_some() => {
             eprintln!("aviso: não foi possível atualizar o catálogo ({e:#}); usando o índice local existente");
+            let _ = std::fs::write(&failed, b"");
             Ok(db)
         }
         Err(e) => Err(e),
     }
+}
+
+/// Depois de uma falha ao atualizar o índice, quanto tempo esperar antes de tentar de novo.
+pub const REFRESH_BACKOFF: Duration = Duration::from_secs(30 * 60);
+
+fn is_recent(p: &Path, within: Duration) -> bool {
+    std::fs::metadata(p)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|m| m.elapsed().ok())
+        .is_some_and(|age| age <= within)
 }
 
 async fn download_index(client: &reqwest::Client, paths: &Paths, src: &CatalogSource) -> Result<()> {
@@ -260,16 +290,25 @@ async fn download_index(client: &reqwest::Client, paths: &Paths, src: &CatalogSo
     let mut entry = zip.by_name("Public/index.db").context("Public/index.db ausente em source2.msix")?;
     let dir = paths.catalog_dir();
     std::fs::create_dir_all(&dir)?;
-    let tmp = dir.join("index.db.tmp");
-    {
+    // Temporário único: dois ulpio atualizando ao mesmo tempo não escrevem no mesmo arquivo.
+    let tmp = crate::state::unique_tmp(&paths.index_db());
+    let extracted = (|| -> std::io::Result<()> {
         let mut out = std::fs::File::create(&tmp)?;
         std::io::copy(&mut entry.by_ref(), &mut out)?;
+        out.sync_all()
+    })();
+    if let Err(e) = extracted {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e).context("extraindo index.db");
     }
-    // Valida o arquivo extraído antes de substituir o índice bom; o handle é fechado ao sair do bloco.
-    if let Err(e) = Catalog::open(&tmp).map(drop) {
+    // Valida o arquivo extraído (cabeçalho e estrutura) antes de substituir o índice bom.
+    if let Err(e) = Catalog::open(&tmp).and_then(|c| c.quick_check()) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e.context("índice baixado é inválido"));
     }
-    std::fs::rename(&tmp, paths.index_db()).context("substituindo index.db")?;
+    if let Err(e) = std::fs::rename(&tmp, paths.index_db()) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e).context("substituindo index.db");
+    }
     Ok(())
 }

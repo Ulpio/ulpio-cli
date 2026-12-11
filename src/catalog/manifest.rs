@@ -88,13 +88,21 @@ pub async fn fetch_manifest(
         bail!("SHA256 do manifest diverge: esperado {}, obtido {}", hex::encode(e.sha256), hex::encode(got));
     }
     let m = parse_bytes(&bytes)?;
+    // O cache é só atalho: falhar ao gravá-lo (antivírus, disco, outro processo) não derruba o pacote.
+    let _ = write_cache(&cached, &bytes);
+    Ok(m)
+}
+
+fn write_cache(cached: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = cached.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = cached.with_extension("tmp");
-    std::fs::write(&tmp, &bytes)?;
-    std::fs::rename(&tmp, &cached)?;
-    Ok(m)
+    let tmp = crate::state::unique_tmp(cached);
+    let r = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, cached));
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
 }
 
 async fn get_bytes(client: &reqwest::Client, url: &str) -> Result<Vec<u8>> {

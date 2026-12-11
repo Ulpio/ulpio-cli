@@ -434,3 +434,29 @@ Installers: []
 ";
     assert!(parse_manifest(y).unwrap().package_dependencies().is_empty());
 }
+
+/// Gravar o cache é opcional: um erro ali não derruba o pacote.
+#[tokio::test]
+async fn cache_write_failure_does_not_fail_the_manifest() {
+    use sha2::{Digest, Sha256};
+    let srv = MockServer::start().await;
+    let yaml = include_bytes!("fixtures/manifests/discord.yaml");
+    Mock::given(method("GET"))
+        .and(path("/manifests/d/Discord/Discord/1.0.9270/6469"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(&yaml[..]))
+        .mount(&srv)
+        .await;
+    let src = CatalogSource { base_url: srv.uri() };
+    let d = tempfile::tempdir().unwrap();
+    let paths = Paths::with_root(d.path().to_path_buf());
+    // Um arquivo no lugar da pasta do cache: create_dir_all falha.
+    std::fs::create_dir_all(paths.manifest_cache().parent().unwrap()).unwrap();
+    std::fs::write(paths.manifest_cache(), b"x").unwrap();
+    let e = VersionEntry {
+        version: "1.0.9270".into(),
+        rel_path: "manifests/d/Discord/Discord/1.0.9270/6469".into(),
+        sha256: Sha256::digest(&yaml[..]).into(),
+    };
+    let m = fetch_manifest(&client(), &paths, &src, &e).await.unwrap();
+    assert_eq!(m.package_identifier, "Discord.Discord");
+}
