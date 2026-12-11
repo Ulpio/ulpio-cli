@@ -94,3 +94,54 @@ fn auto_pin_known_and_flagged() {
     assert!(should_auto_pin("Some.Unknown", &inst(true)));
     assert!(!should_auto_pin("Some.Unknown", &inst(false)));
 }
+
+/// Dois processos gravando ao mesmo tempo não podem dividir o mesmo arquivo temporário.
+#[test]
+fn concurrent_saves_never_fail_or_mix() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("packages.toml");
+    let handles: Vec<_> = (0..8)
+        .map(|t| {
+            let file = file.clone();
+            std::thread::spawn(move || {
+                for i in 0..40 {
+                    let mut db = PackageDb::default();
+                    for k in 0..=t {
+                        db.upsert(pkg(&format!("T{t}.P{k}.N{i}"), None));
+                    }
+                    db.save(&file).unwrap();
+                }
+            })
+        })
+        .collect();
+    for h in handles {
+        h.join().unwrap();
+    }
+    let db = PackageDb::load(&file).unwrap();
+    assert!(!db.packages.is_empty());
+    let leftovers: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().filter(|e| e.file_name() != "packages.toml").collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+}
+
+#[test]
+fn state_lock_waits_for_the_other_holder() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::with_root(dir.path().to_path_buf());
+    let first = ulpio::lock::acquire(&paths, || panic!("o primeiro não espera")).unwrap();
+    let waited = Arc::new(AtomicBool::new(false));
+    let (p2, w2) = (paths.clone(), waited.clone());
+    let t = std::thread::spawn(move || {
+        let _second = ulpio::lock::acquire(&p2, || w2.store(true, Ordering::SeqCst)).unwrap();
+        std::time::Instant::now()
+    });
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let released = std::time::Instant::now();
+    drop(first);
+    let got = t.join().unwrap();
+    assert!(waited.load(Ordering::SeqCst), "avisa que está esperando");
+    assert!(got >= released, "só pega a trava depois que a primeira foi solta");
+    // Solta de novo: um terceiro pega sem esperar.
+    let _third = ulpio::lock::acquire(&paths, || panic!("já foi solta")).unwrap();
+}

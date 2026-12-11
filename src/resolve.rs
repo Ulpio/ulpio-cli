@@ -13,7 +13,6 @@ pub enum Via {
     Id,
     Moniker,
     ExactName,
-    Search,
     UserChoice,
 }
 
@@ -60,9 +59,10 @@ pub fn resolve_one(cat: &Catalog, aliases: &AliasDb, input: &str) -> Result<Reso
     if exact.len() == 1 {
         return Ok(found(input, cands.remove(exact[0]), Via::ExactName));
     }
+    // Um único resultado aproximado ("terminal" -> Windows Terminal) também passa pelo menu:
+    // instalar ou remover outro pacote por um erro de digitação não pode ser silencioso.
     Ok(match cands.len() {
         0 => Resolution::NotFound { input: input.to_string() },
-        1 => found(input, cands.remove(0), Via::Search),
         _ => {
             cands.truncate(MAX_CANDIDATES);
             Resolution::Ambiguous { input: input.to_string(), candidates: cands }
@@ -108,6 +108,18 @@ impl Chooser for TerminalChooser {
         if !std::io::stdin().is_terminal() {
             return None;
         }
+        if let [p] = candidates {
+            return dialoguer::Confirm::new()
+                .with_prompt(format!(
+                    "Nenhum pacote se chama exatamente '{input}'. Usar {} ({}) {}?",
+                    p.name, p.id, p.latest_version
+                ))
+                .default(true)
+                .interact_opt()
+                .ok()
+                .flatten()
+                .and_then(|yes| yes.then_some(0));
+        }
         let items: Vec<String> = candidates
             .iter()
             .map(|p| format!("{} ({}) {}", p.name, p.id, p.latest_version))
@@ -142,6 +154,10 @@ pub fn settle(
                         let pkg = candidates[i].clone();
                         aliases.set(&input, &pkg.id);
                         settled.push(Resolution::Found { input, pkg, via: Via::UserChoice });
+                    }
+                    None if candidates.len() == 1 => {
+                        let why = format!("nome não exato; quis dizer {}? use o ID", candidates[0].id);
+                        failed.push((input, why));
                     }
                     None => failed.push((input, "nome ambíguo; use o ID exato".to_string())),
                 }

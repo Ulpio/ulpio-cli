@@ -80,6 +80,11 @@ impl Paths {
         self.root.join("sync-base.toml")
     }
 
+    /// Trava entre processos dos comandos que alteram o estado ([`crate::lock`]).
+    pub fn lock_file(&self) -> PathBuf {
+        self.root.join("ulpio.lock")
+    }
+
     /// Cria os diretórios de dados (não os arquivos).
     pub fn ensure_dirs(&self) -> Result<()> {
         for dir in [

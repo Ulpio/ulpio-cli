@@ -192,8 +192,12 @@ async fn elevation_denied_fails_only_elevated_job() {
 async fn save_failure_still_prints_summary_and_exits_1() {
     let e = env().await;
     mount(&e, &sqlite(portable_zip())).await;
-    // `packages.toml.tmp` como diretório faz a gravação atômica falhar.
-    std::fs::create_dir_all(e.paths.root.join("packages.toml.tmp")).unwrap();
+    // `packages.toml` somente leitura: o rename da gravação atômica não consegue substituí-lo.
+    let f = e.paths.packages_file();
+    std::fs::write(&f, "").unwrap();
+    let mut perm = std::fs::metadata(&f).unwrap().permissions();
+    perm.set_readonly(true);
+    std::fs::set_permissions(&f, perm).unwrap();
     let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
     let code = install(&e.paths, &e.src, args(&["SQLite.SQLite"]), &NeverChooser, &ui, &sys).await.unwrap();
     assert_eq!(code, 1);

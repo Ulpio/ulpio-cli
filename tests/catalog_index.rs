@@ -206,3 +206,17 @@ async fn ensure_index_keeps_old_index_when_download_is_garbage() {
     assert!(ensure_index(&reqwest::Client::new(), &paths2, &CatalogSource { base_url: server.uri() }, Duration::ZERO).await.is_err());
     assert!(!paths2.catalog_dir().join("index.db.tmp").exists());
 }
+
+/// Offline: depois de uma falha, os próximos comandos usam o índice antigo sem tentar baixar de novo.
+#[tokio::test]
+async fn failed_refresh_backs_off() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = Paths::with_root(root.path().to_path_buf());
+    let db = common::build_index_db(&paths.catalog_dir());
+    let server = MockServer::start().await;
+    Mock::given(method("GET")).and(path("/source2.msix")).respond_with(ResponseTemplate::new(503)).expect(1).mount(&server).await;
+    let src = CatalogSource { base_url: server.uri() };
+    let client = reqwest::Client::new();
+    assert_eq!(ensure_index(&client, &paths, &src, Duration::ZERO).await.unwrap(), db);
+    assert_eq!(ensure_index(&client, &paths, &src, Duration::ZERO).await.unwrap(), db);
+}

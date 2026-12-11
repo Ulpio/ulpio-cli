@@ -40,18 +40,51 @@ pub(crate) fn read_optional(path: &Path) -> Result<Option<String>> {
     }
 }
 
-/// Grava de forma atômica: `<arquivo>.tmp` no mesmo diretório e rename.
+/// Nome temporário único ao lado de `path` (`<arquivo>.<pid>.<n>.tmp`): dois processos (ou
+/// threads) gravando o mesmo arquivo nunca dividem o temporário.
+pub fn unique_tmp(path: &Path) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".{}.{}.tmp", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+    std::path::PathBuf::from(tmp)
+}
+
+/// Grava de forma atômica: temporário único no mesmo diretório, flush para o disco e rename.
+/// Sem o flush, uma queda de energia pode deixar o rename feito e o conteúdo vazio.
 pub(crate) fn atomic_write(path: &Path, content: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("criando {}", parent.display()))?;
     }
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = std::path::PathBuf::from(tmp);
-    std::fs::write(&tmp, content).with_context(|| format!("gravando {}", tmp.display()))?;
-    std::fs::rename(&tmp, path).with_context(|| format!("substituindo {}", path.display()))?;
-    Ok(())
+    let tmp = unique_tmp(path);
+    let write = || -> std::io::Result<()> {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(content.as_bytes())?;
+        f.sync_all()
+    };
+    if let Err(e) = write() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("gravando {}", tmp.display()));
+    }
+    // Outro processo pode estar lendo o destino neste instante: algumas tentativas curtas.
+    let mut last = None;
+    for _ in 0..10 {
+        match std::fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                last = Some(e);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(e) => {
+                last = Some(e);
+                break;
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&tmp);
+    Err(last.expect("ao menos uma tentativa")).with_context(|| format!("substituindo {}", path.display()))
 }
 
 impl PackageDb {
