@@ -53,7 +53,7 @@ pub async fn fetch_list(client: &reqwest::Client, url: &str) -> Result<String> {
             bail!("a lista é grande demais (limite de {} KiB)", MAX_LIST_BYTES / 1024);
         }
     }
-    String::from_utf8(body).context("a lista não é um texto UTF-8 válido")
+    crate::sync::decode_text(body)
 }
 
 /// Cliente só para baixar a lista: recusa redirecionamentos que saiam de https.
@@ -83,12 +83,12 @@ async fn load_list(paths: &Paths, source: Option<&str>) -> Result<ExportFile> {
     let text = match source {
         Some(s) if has_scheme(s, "http://") => bail!("só aceito URLs https"),
         Some(s) if has_scheme(s, "https://") => fetch_list(&list_client()?, s).await?,
-        Some(s) => std::fs::read_to_string(s).with_context(|| format!("não foi possível ler {s}"))?,
+        Some(s) => crate::sync::read_list_file(std::path::Path::new(s))?,
         None => {
             let Some(p) = Config::load(&paths.config_file())?.sync_path else {
                 bail!("informe o arquivo ou configure ulpio config sync-path <caminho>");
             };
-            std::fs::read_to_string(&p).with_context(|| format!("não foi possível ler {}", p.display()))?
+            crate::sync::read_list_file(&p)?
         }
     };
     parse(&text)

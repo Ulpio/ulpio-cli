@@ -291,3 +291,22 @@ async fn restore_bootstraps_winget_for_fallback() {
     assert_eq!(*sys.local_runs.lock().unwrap(), vec![fake::APP_INSTALLER.to_string()]);
     assert_eq!(*sys.exec.calls.lock().unwrap(), vec!["Discord.Discord".to_string()]);
 }
+
+fn utf16le_with_bom(s: &str) -> Vec<u8> {
+    let mut b = vec![0xFF, 0xFE];
+    b.extend(s.encode_utf16().flat_map(|u| u.to_le_bytes()));
+    b
+}
+
+/// `ulpio export - > lista.toml` no Windows PowerShell 5.1 grava UTF-16 LE com BOM.
+#[tokio::test]
+async fn restore_reads_utf16_list() {
+    let e = env().await;
+    mount(&e, &sqlite(portable_zip())).await;
+    let p = e._dir.path().join("lista-utf16.toml");
+    std::fs::write(&p, utf16le_with_bom(&format!("format = 1\r\n{}", pkg_toml("SQLite.SQLite", false, false)))).unwrap();
+    let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
+    let code = restore(&e.paths, &e.src, args(Some(p.to_string_lossy().into_owned())), &ui, &sys).await.unwrap();
+    assert_eq!(code, 0, "{}", ui.text());
+    assert!(PackageDb::load(&e.paths.packages_file()).unwrap().get("SQLite.SQLite").is_some());
+}

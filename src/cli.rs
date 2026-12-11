@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 
 use crate::commands::install::InstallArgs;
 use crate::commands::remove::RemoveArgs;
@@ -11,10 +11,46 @@ use crate::commands::restore::RestoreArgs;
 use crate::commands::update::UpdateArgs;
 
 #[derive(Debug, Parser)]
-#[command(name = "ulpio", version, about = "Gerenciador de pacotes para Windows baseado no catálogo do winget")]
+#[command(
+    name = "ulpio",
+    version,
+    about = "Gerenciador de pacotes para Windows baseado no catálogo do winget",
+    after_help = "Sem subcomando, `ulpio` é `ulpio update` (aceita -y, --dry-run e --ignore-hash).",
+    args_conflicts_with_subcommands = true
+)]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Command>,
+    #[command(flatten)]
+    pub update: BareUpdateFlags,
+}
+
+/// Flags de `ulpio` sem subcomando (= `ulpio update`). Sem pacotes posicionais: uma palavra
+/// solta é subcomando (um `ulpio instal git` errado não vira `update`).
+#[derive(Debug, Args)]
+pub struct BareUpdateFlags {
+    /// Não pede confirmação nem escolha entre candidatos
+    #[arg(short = 'y', long)]
+    pub yes: bool,
+    /// Mostra o plano e sai sem baixar nada
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Tolera hash divergente: sem valores, vale para todos os pacotes do comando
+    #[arg(long, num_args = 0.., value_name = "IDS")]
+    pub ignore_hash: Option<Vec<String>>,
+}
+
+impl Cli {
+    /// O subcomando dado ou, sem nenhum, `update` com as flags de `ulpio`.
+    pub fn into_command(self) -> Command {
+        let f = self.update;
+        self.command.unwrap_or(Command::Update(UpdateArgs {
+            pkgs: Vec::new(),
+            yes: f.yes,
+            dry_run: f.dry_run,
+            ignore_hash: f.ignore_hash,
+        }))
+    }
 }
 
 #[derive(Debug, Subcommand)]

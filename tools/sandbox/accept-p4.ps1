@@ -15,7 +15,7 @@ function Timed($label, [scriptblock]$b) {
 if ($Fase -eq 'A') {
   $u = 'C:\ulpio\ulpio.exe'
   Step 'A0. versao'
-  & $u --version
+  & $u --version | Out-Host
 
   Step 'A1. MSIX + dependencia: Windows Terminal (depende de Microsoft.UI.Xaml.2.8)'
   Get-AppxPackage *WindowsTerminal*, *UI.Xaml* | Select-Object Name, Version | Format-Table | Out-Host
@@ -62,7 +62,7 @@ if ($Fase -eq 'A') {
   Timed 'bootstrap' { irm https://github.com/Ulpio/ulpio-cli/releases/latest/download/install.ps1 | iex }
   $bin = "$env:LOCALAPPDATA\ulpio\bin"
   $u = "$bin\ulpio.exe"
-  & $u --version
+  & $u --version | Out-Host
   Write-Host ("bin no PATH do usuario: {0}" -f ([Environment]::GetEnvironmentVariable('Path','User') -like "*$bin*"))
   Write-Host ("ErrorActionPreference da sessao: {0}" -f $ErrorActionPreference)
 
@@ -73,9 +73,9 @@ if ($Fase -eq 'A') {
 
   Step 'B3. auto-atualizacao a partir de um build 0.0.1'
   Copy-Item C:\ulpio\ulpio-0.0.1.exe $u -Force
-  & $u --version
+  & $u --version | Out-Host
   Timed 'update' { & $u update -y }
-  & $u --version
+  & $u --version | Out-Host
   Write-Host ("ulpio.exe.old existe: {0}" -f (Test-Path "$u.old"))
   & $u list | Out-Null
   Write-Host ("ulpio.exe.old depois de outro comando: {0}" -f (Test-Path "$u.old"))

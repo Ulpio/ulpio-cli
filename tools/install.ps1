@@ -33,24 +33,53 @@
 
         New-Item -ItemType Directory -Force -Path $dest | Out-Null
         $target = Join-Path $dest 'ulpio.exe'
+        $old = $null
         if (Test-Path $target) {
             # O Windows deixa renomear um .exe em execucao; o ulpio apaga o .old na proxima execucao.
             $old = "$target.old"
-            if (Test-Path $old) { Remove-Item -Force $old }
-            Rename-Item -Path $target -NewName 'ulpio.exe.old'
+            if (Test-Path $old) {
+                # Um ulpio antigo ainda rodando do .old o trava: usa outro nome.
+                try { Remove-Item -Force $old } catch { $old = "$target.old." + [Guid]::NewGuid().ToString('N') }
+            }
+            Rename-Item -Path $target -NewName (Split-Path -Leaf $old)
         }
-        Move-Item -Force $exeTmp $target
+        try {
+            Move-Item -Force $exeTmp $target
+        } catch {
+            # Nao deixa o bin sem ulpio.exe: volta o antigo.
+            if ($old -and (Test-Path $old) -and -not (Test-Path $target)) { Rename-Item -Path $old -NewName 'ulpio.exe' }
+            throw
+        }
     } finally {
         Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
     }
 
     $norm = $dest.TrimEnd('\')
-    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-    if (-not $userPath) { $userPath = '' }
-    $entries = $userPath -split ';' | Where-Object { $_ }
-    if (-not ($entries | Where-Object { $_.TrimEnd('\') -ieq $norm })) {
-        $newPath = if ($userPath) { $userPath.TrimEnd(';') + ';' + $dest } else { $dest }
-        [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
+    # PATH do usuario lido e gravado direto no registro, sem expandir: o
+    # [Environment]::SetEnvironmentVariable troca REG_EXPAND_SZ por REG_SZ e grava
+    # %USERPROFILE%\... ja expandido, estragando o PATH.
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+    try {
+        $userPath = [string]$key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+        if ($key.GetValueNames() -contains 'Path' -and $key.GetValueKind('Path') -eq [Microsoft.Win32.RegistryValueKind]::String) {
+            $kind = [Microsoft.Win32.RegistryValueKind]::String
+        }
+        $entries = $userPath -split ';' | Where-Object { $_ }
+        $present = $entries | Where-Object { [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') -ieq $norm }
+        $changed = $false
+        if (-not $present) {
+            $newPath = if ($userPath) { $userPath.TrimEnd(';') + ';' + $dest } else { $dest }
+            $key.SetValue('Path', $newPath, $kind)
+            $changed = $true
+        }
+    } finally {
+        $key.Close()
+    }
+    if ($changed) {
+        # Avisa o Explorer (WM_SETTINGCHANGE) para terminais novos verem o PATH, sem tocar no Path.
+        [Environment]::SetEnvironmentVariable('ULPIO_INSTALL_REFRESH', '1', 'User')
+        [Environment]::SetEnvironmentVariable('ULPIO_INSTALL_REFRESH', $null, 'User')
     }
     if (-not (($env:Path -split ';') | Where-Object { $_ -and $_.TrimEnd('\') -ieq $norm })) {
         $env:Path = $env:Path.TrimEnd(';') + ';' + $dest

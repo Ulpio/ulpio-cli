@@ -8,7 +8,7 @@ use ulpio::commands::install::{RealSystem, install};
 use ulpio::commands::remove::{REMOVAL_WAIT, remove};
 use ulpio::commands::repair::repair;
 use ulpio::commands::restore::restore;
-use ulpio::commands::update::{UpdateArgs, update};
+use ulpio::commands::update::update;
 use ulpio::paths::Paths;
 use ulpio::resolve::{Chooser, NeverChooser, TerminalChooser};
 use ulpio::ui::RealUi;
@@ -31,17 +31,19 @@ fn main() {
 
 fn run(cli: Cli) -> anyhow::Result<i32> {
     let rt = tokio::runtime::Runtime::new()?;
-    let command = cli.command.unwrap_or(Command::Update(UpdateArgs {
-        pkgs: vec![],
-        yes: false,
-        dry_run: false,
-        ignore_hash: None,
-    }));
+    let command = cli.into_command();
     if !matches!(command, Command::Elevated { .. })
         && let Ok(exe) = std::env::current_exe()
     {
         ulpio::selfupdate::cleanup_old(&exe);
     }
+    // Um comando que altera o estado por vez: o segundo ulpio espera o primeiro terminar.
+    let _lock = if changes_state(&command) {
+        let paths = Paths::from_env()?;
+        Some(ulpio::lock::acquire(&paths, || eprintln!(":: aguardando outro ulpio terminar..."))?)
+    } else {
+        None
+    };
     match command {
         Command::Elevated { pipe, root } => {
             rt.block_on(ulpio::elevate::run_elevated_helper(&pipe, root))?;
@@ -112,5 +114,20 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
             let ui = RealUi::new();
             rt.block_on(update(&paths, &src, args, chooser.as_ref(), &ui, &RealSystem))
         }
+    }
+}
+
+/// Comandos que gravam `packages.toml`, `config.toml`, aliases ou instalam/removem algo.
+/// `--dry-run` só lê. O helper elevado roda sob a trava do processo que o abriu.
+fn changes_state(c: &Command) -> bool {
+    match c {
+        Command::Install(a) => !a.dry_run,
+        Command::Update(a) => !a.dry_run,
+        Command::Remove(a) => !a.dry_run,
+        Command::Restore(a) => !a.dry_run,
+        Command::Repair(a) => !a.dry_run,
+        Command::Pin { .. } | Command::Unpin { .. } => true,
+        Command::Config { value, .. } => value.is_some(),
+        Command::Export { .. } | Command::List | Command::Search { .. } | Command::Info { .. } | Command::Elevated { .. } => false,
     }
 }

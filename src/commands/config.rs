@@ -68,7 +68,7 @@ pub fn run_config(
                 return Ok(1);
             }
             if p.exists() {
-                let ok = std::fs::read_to_string(&p).ok().is_some_and(|t| crate::sync::parse(&t).is_ok());
+                let ok = crate::sync::read_list_file(&p).ok().is_some_and(|t| crate::sync::parse(&t).is_ok());
                 if !ok {
                     ui.line(&format!("erro: {} existe e não é uma lista do Ulpio", p.display()));
                     return Ok(1);
