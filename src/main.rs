@@ -38,6 +38,13 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
     {
         ulpio::selfupdate::cleanup_old(&exe);
     }
+    // Um comando que altera o estado por vez: o segundo ulpio espera o primeiro terminar.
+    let _lock = if changes_state(&command) {
+        let paths = Paths::from_env()?;
+        Some(ulpio::lock::acquire(&paths, || eprintln!(":: aguardando outro ulpio terminar..."))?)
+    } else {
+        None
+    };
     match command {
         Command::Elevated { pipe, root } => {
             rt.block_on(ulpio::elevate::run_elevated_helper(&pipe, root))?;
@@ -108,5 +115,20 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
             let ui = RealUi::new();
             rt.block_on(update(&paths, &src, args, chooser.as_ref(), &ui, &RealSystem))
         }
+    }
+}
+
+/// Comandos que gravam `packages.toml`, `config.toml`, aliases ou instalam/removem algo.
+/// `--dry-run` só lê. O helper elevado roda sob a trava do processo que o abriu.
+fn changes_state(c: &Command) -> bool {
+    match c {
+        Command::Install(a) => !a.dry_run,
+        Command::Update(a) => !a.dry_run,
+        Command::Remove(a) => !a.dry_run,
+        Command::Restore(a) => !a.dry_run,
+        Command::Repair(a) => !a.dry_run,
+        Command::Pin { .. } | Command::Unpin { .. } => true,
+        Command::Config { value, .. } => value.is_some(),
+        Command::Export { .. } | Command::List | Command::Search { .. } | Command::Info { .. } | Command::Elevated { .. } => false,
     }
 }
