@@ -75,6 +75,11 @@ impl Paths {
         self.root.join("aliases.toml")
     }
 
+    /// IDs da última lista que esta máquina gravou em `sync_path` (base do merge em [`crate::sync`]).
+    pub fn sync_base_file(&self) -> PathBuf {
+        self.root.join("sync-base.toml")
+    }
+
     /// Trava entre processos dos comandos que alteram o estado ([`crate::lock`]).
     pub fn lock_file(&self) -> PathBuf {
         self.root.join("ulpio.lock")

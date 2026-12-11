@@ -140,3 +140,96 @@ fn decode_text_handles_bom_and_utf16() {
     assert!(decode_text(vec![0xFF, 0xFE, 0x41]).is_err(), "UTF-16 com número ímpar de bytes");
     assert!(decode_text(vec![0xC3, 0x28]).is_err(), "UTF-8 inválido");
 }
+
+fn managed(id: &str) -> ManagedPackage {
+    ManagedPackage {
+        id: id.into(),
+        source: "winget".into(),
+        alias: None,
+        pinned: false,
+        auto_pinned: false,
+    }
+}
+
+fn ids_in(target: &std::path::Path) -> Vec<String> {
+    let f = parse(&std::fs::read_to_string(target).unwrap()).unwrap();
+    f.packages.into_iter().map(|p| p.id).collect()
+}
+
+fn sync_env() -> (tempfile::TempDir, Paths, std::path::PathBuf) {
+    let d = tempfile::tempdir().unwrap();
+    let paths = Paths::with_root(d.path().join("ulpio"));
+    let target = d.path().join("OneDrive").join("ulpio.toml");
+    Config { sync_path: Some(target.clone()), ..Default::default() }.save(&paths.config_file()).unwrap();
+    (d, paths, target)
+}
+
+fn set_local(paths: &Paths, ids: &[&str]) {
+    let mut db = PackageDb::default();
+    for id in ids {
+        db.upsert(managed(id));
+    }
+    db.save(&paths.packages_file()).unwrap();
+}
+
+/// PC novo: instalar algo antes do restore não apaga a lista que veio do outro PC.
+#[test]
+fn new_machine_keeps_packages_it_never_saw() {
+    let (_d, paths, target) = sync_env();
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    std::fs::write(&target, "format = 1\n[[package]]\nid = \"Git.Git\"\nsource = \"winget\"\n[[package]]\nid = \"GoLang.Go\"\nsource = \"winget\"\n").unwrap();
+    set_local(&paths, &["SQLite.SQLite"]);
+    write_sync(&paths, &MemUi::default());
+    assert_eq!(ids_in(&target), ["Git.Git", "GoLang.Go", "SQLite.SQLite"]);
+}
+
+/// Removido nesta máquina depois de sincronizado: sai da lista. Adicionado em outro PC: fica.
+#[test]
+fn removals_here_propagate_and_additions_elsewhere_survive() {
+    let (_d, paths, target) = sync_env();
+    set_local(&paths, &["Git.Git", "GoLang.Go"]);
+    write_sync(&paths, &MemUi::default());
+    assert_eq!(ids_in(&target), ["Git.Git", "GoLang.Go"]);
+
+    // Outro PC adicionou o 7zip.
+    let mut text = std::fs::read_to_string(&target).unwrap();
+    text.push_str("\n[[package]]\nid = \"7zip.7zip\"\nsource = \"winget\"\n");
+    std::fs::write(&target, text).unwrap();
+
+    // Aqui: remove o Go.
+    set_local(&paths, &["Git.Git"]);
+    write_sync(&paths, &MemUi::default());
+    assert_eq!(ids_in(&target), ["7zip.7zip", "Git.Git"]);
+}
+
+/// Trocar o sync-path não usa a base do arquivo antigo.
+#[test]
+fn base_is_tied_to_the_sync_file() {
+    let (d, paths, _target) = sync_env();
+    set_local(&paths, &["Git.Git"]);
+    write_sync(&paths, &MemUi::default());
+    let other = d.path().join("outro.toml");
+    std::fs::write(&other, "format = 1\n[[package]]\nid = \"Git.Git\"\nsource = \"winget\"\n[[package]]\nid = \"GoLang.Go\"\nsource = \"winget\"\n").unwrap();
+    Config { sync_path: Some(other.clone()), ..Default::default() }.save(&paths.config_file()).unwrap();
+    set_local(&paths, &[]);
+    write_sync(&paths, &MemUi::default());
+    // A base era de outro arquivo: nada aqui foi "removido nesta máquina".
+    assert_eq!(ids_in(&other), ["Git.Git", "GoLang.Go"]);
+}
+
+/// `ulpio export` sem arquivo grava no sync-path pelo mesmo merge; com arquivo, grava só a local.
+#[test]
+fn export_to_sync_path_merges_but_explicit_file_does_not() {
+    let (d, paths, target) = sync_env();
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    std::fs::write(&target, "format = 1\n[[package]]\nid = \"Git.Git\"\nsource = \"winget\"\n").unwrap();
+    set_local(&paths, &["SQLite.SQLite"]);
+    let ui = MemUi::default();
+    assert_eq!(ulpio::commands::export::export(&paths, None, &ui).unwrap(), 0);
+    assert_eq!(ids_in(&target), ["Git.Git", "SQLite.SQLite"]);
+    assert!(ui.lines.lock().unwrap().join("\n").contains("Exportados 2 pacotes"));
+
+    let file = d.path().join("so-esta.toml");
+    ulpio::commands::export::export(&paths, Some(file.clone()), &ui).unwrap();
+    assert_eq!(ids_in(&file), ["SQLite.SQLite"]);
+}

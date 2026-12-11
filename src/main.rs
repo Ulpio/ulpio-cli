@@ -128,6 +128,8 @@ fn changes_state(c: &Command) -> bool {
         Command::Repair(a) => !a.dry_run,
         Command::Pin { .. } | Command::Unpin { .. } => true,
         Command::Config { value, .. } => value.is_some(),
-        Command::Export { .. } | Command::List | Command::Search { .. } | Command::Info { .. } | Command::Elevated { .. } => false,
+        // Sem arquivo, grava a lista sincronizada (merge com a base).
+        Command::Export { file } => file.is_none(),
+        Command::List | Command::Search { .. } | Command::Info { .. } | Command::Elevated { .. } => false,
     }
 }
