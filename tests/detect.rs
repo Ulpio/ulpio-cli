@@ -116,3 +116,60 @@ fn highest_version_wins() {
         assert_eq!(g.id, "GoLang.Go");
     }
 }
+
+/// O Windows SDK instalado (10.1.26100.9457) casa por nome+publisher com um pacote por versão do
+/// SDK. Só o da versão mais próxima conta; os outros não ficam "instalados" por engano.
+fn sdk_catalog(dir: &std::path::Path) -> ulpio::catalog::index::Catalog {
+    let db = common::build_index_db(dir);
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let name = ulpio::installed::normalize_name("Windows Software Development Kit - Windows 10.0.26100.9457");
+    let publisher = ulpio::installed::normalize_publisher("Microsoft Corporation");
+    for (row, id, latest, arp) in [
+        (201, "Microsoft.WindowsSDK.10.0.17134", "10.1.17134.12", None),
+        (202, "Microsoft.WindowsSDK.10.0.22621", "10.0.22621.2428", Some("10.1.22621.2428")),
+        (203, "Microsoft.WindowsSDK.10.0.26100", "10.0.26100.7705", Some("10.1.26100.7705")),
+    ] {
+        conn.execute(
+            "INSERT INTO packages(rowid,id,name,latest_version,arp_min_version,arp_max_version,hash) VALUES(?1,?2,'Windows SDK',?3,?4,?4,zeroblob(32))",
+            rusqlite::params![row, id, latest, arp],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO norm_names2 VALUES(?1,?2)", rusqlite::params![name, row]).unwrap();
+        conn.execute("INSERT INTO norm_publishers2 VALUES(?1,?2)", rusqlite::params![publisher, row]).unwrap();
+    }
+    drop(conn);
+    ulpio::catalog::index::Catalog::open(&db).unwrap()
+}
+
+fn sdk_entry(ver: Option<&str>) -> ArpEntry {
+    entry(
+        "{9e9a1cd4-0dd8-4b4c-a2a6-4c3b5e0b7d61}",
+        "Windows Software Development Kit - Windows 10.0.26100.9457",
+        ver,
+        Some("Microsoft Corporation"),
+        Scope::Machine,
+    )
+}
+
+#[test]
+fn ambiguous_name_match_picks_the_closest_version() {
+    let d = tempfile::tempdir().unwrap();
+    let cat = sdk_catalog(d.path());
+    let ids: Vec<String> =
+        ["Microsoft.WindowsSDK.10.0.17134", "Microsoft.WindowsSDK.10.0.22621", "Microsoft.WindowsSDK.10.0.26100"].map(String::from).into();
+    let m = detect_ids(&cat, &[sdk_entry(Some("10.1.26100.9457"))], &ids).unwrap();
+    assert_eq!(m.keys().cloned().collect::<Vec<_>>(), ["microsoft.windowssdk.10.0.26100"]);
+    // Escopo "all" também passa a enxergar o SDK.
+    let all = detect_all(&cat, &[sdk_entry(Some("10.1.26100.9457"))]).unwrap();
+    assert!(all.contains_key("microsoft.windowssdk.10.0.26100"));
+}
+
+#[test]
+fn ambiguous_name_match_without_a_clear_winner_is_not_detected() {
+    let d = tempfile::tempdir().unwrap();
+    let cat = sdk_catalog(d.path());
+    let ids: Vec<String> = ["Microsoft.WindowsSDK.10.0.17134", "Microsoft.WindowsSDK.10.0.22621"].map(String::from).into();
+    // Sem versão, ou empatado (10.1.x casa 2 componentes com os dois): não detecta.
+    assert!(detect_ids(&cat, &[sdk_entry(None)], &ids).unwrap().is_empty());
+    assert!(detect_ids(&cat, &[sdk_entry(Some("10.1.99999.1"))], &ids).unwrap().is_empty());
+}
