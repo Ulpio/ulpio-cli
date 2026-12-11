@@ -21,6 +21,9 @@ pub struct CatalogPackage {
     pub moniker: Option<String>,
     pub latest_version: String,
     pub hash: [u8; 32],
+    /// Menor e maior versão de Apps e Recursos (`DisplayVersion`) da última versão, quando o
+    /// manifest declara (`arp_min_version`/`arp_max_version` do índice).
+    pub arp_versions: Vec<String>,
 }
 
 impl CatalogPackage {
@@ -41,16 +44,25 @@ pub struct Catalog {
 
 // Linhas com `hash` NULL ou com tamanho diferente de 32 bytes são ignoradas pelas consultas
 // (não há como montar a URL do versionData sem o hash).
-const COLS: &str = "p.rowid, p.id, p.name, p.moniker, p.latest_version, p.hash";
+const COLS: &str = "p.rowid, p.id, p.name, p.moniker, p.latest_version, p.hash, p.arp_min_version, p.arp_max_version";
 const HASH_OK: &str = "length(p.hash) = 32";
 
 fn row_to_pkg(r: &Row) -> rusqlite::Result<(i64, CatalogPackage)> {
     let blob: Vec<u8> = r.get(5)?;
     let mut hash = [0u8; 32];
     hash.copy_from_slice(&blob);
+    let mut arp_versions: Vec<String> = Vec::new();
+    for i in [6, 7] {
+        if let Some(v) = r.get::<_, Option<String>>(i)?
+            && !v.trim().is_empty()
+            && !arp_versions.contains(&v)
+        {
+            arp_versions.push(v);
+        }
+    }
     Ok((
         r.get(0)?,
-        CatalogPackage { id: r.get(1)?, name: r.get(2)?, moniker: r.get(3)?, latest_version: r.get(4)?, hash },
+        CatalogPackage { id: r.get(1)?, name: r.get(2)?, moniker: r.get(3)?, latest_version: r.get(4)?, hash, arp_versions },
     ))
 }
 

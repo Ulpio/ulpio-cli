@@ -148,6 +148,7 @@ fn discord_pkg() -> CatalogPackage {
         moniker: None,
         latest_version: "1.0.9270".into(),
         hash,
+        arp_versions: Vec::new(),
     }
 }
 

@@ -1,7 +1,5 @@
 //! `ulpio list`: pacotes gerenciados com a versão realmente instalada (lida do registro).
 
-use std::cmp::Ordering;
-
 use anyhow::Result;
 
 use crate::catalog::CatalogSource;
@@ -12,7 +10,7 @@ use crate::detect::{detect_ids, legacy_portable};
 use crate::paths::Paths;
 use crate::state::PackageDb;
 use crate::ui::Ui;
-use crate::version::{compare, is_comparable};
+use crate::version::is_outdated;
 
 pub async fn list(paths: &Paths, src: &CatalogSource, ui: &dyn Ui, sys: &dyn SystemOps) -> Result<i32> {
     paths.ensure_dirs()?;
@@ -37,9 +35,8 @@ pub async fn list(paths: &Paths, src: &CatalogSource, ui: &dyn Ui, sys: &dyn Sys
                 let v = d.version.as_deref().unwrap_or(UNKNOWN_VERSION);
                 line.push_str(&format!("  {v}"));
                 if let (Some(iv), Some(pkg)) = (d.version.as_deref(), cat.find_by_id(&p.id)?)
-                    && is_comparable(iv)
-                    && is_comparable(&pkg.latest_version)
-                    && compare(iv, &pkg.latest_version) == Ordering::Less
+                    && is_outdated(iv, &pkg.latest_version, &pkg.arp_versions.iter().map(String::as_str).collect::<Vec<_>>())
+                        == Some(true)
                 {
                     line.push_str(&format!("  → {}", pkg.latest_version));
                 }

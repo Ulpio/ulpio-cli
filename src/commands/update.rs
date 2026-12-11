@@ -30,7 +30,7 @@ use crate::select::{
 };
 use crate::state::{AliasDb, PackageDb};
 use crate::ui::Ui;
-use crate::version::{compare, is_comparable};
+use crate::version::{compare, is_outdated};
 
 /// Texto para versão instalada desconhecida (mesmo em `list` e `info`).
 pub const UNKNOWN_VERSION: &str = "versão desconhecida";
@@ -136,8 +136,12 @@ pub async fn update(
                 continue;
             }
         };
+        // A última versão declara as versões de Apps e Recursos: o instalado é comparado com elas
+        // (o índice pode não trazer as colunas ARP).
+        let arp = m.arp_display_versions();
         if let Some(installed) = &o.installed
-            && m.arp_display_versions().iter().any(|v| compare(v, installed) == Ordering::Equal)
+            && !arp.is_empty()
+            && is_outdated(installed, &o.pkg.latest_version, &arp.iter().map(String::as_str).collect::<Vec<_>>()) == Some(false)
         {
             continue;
         }
@@ -362,20 +366,21 @@ fn cheap_checks(
             continue;
         };
         let latest = &pkg.latest_version;
+        let arp: Vec<&str> = pkg.arp_versions.iter().map(String::as_str).collect();
         let installed = match d.version.as_deref() {
-            Some(v) if is_comparable(v) && is_comparable(latest) => v.to_string(),
-            Some(v) => {
-                skipped.push(format!("{id}: versão não comparável ({v} / {latest})"));
-                continue;
-            }
+            Some(v) => match is_outdated(v, latest, &arp) {
+                Some(true) => v.to_string(),
+                Some(false) => continue,
+                None => {
+                    skipped.push(format!("{id}: versão não comparável ({v} / {latest})"));
+                    continue;
+                }
+            },
             None => {
                 skipped.push(format!("{id}: {UNKNOWN_VERSION}"));
                 continue;
             }
         };
-        if compare(&installed, latest) != Ordering::Less {
-            continue;
-        }
         out.push(Outdated { input: t.input, pkg, entry: d.entry, installed: Some(installed), managed: t.managed, named: t.named });
     }
     Ok(out)

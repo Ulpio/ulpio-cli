@@ -42,3 +42,20 @@ pub fn compare(a: &str, b: &str) -> Ordering {
 pub fn is_comparable(v: &str) -> bool {
     strip_v(v).chars().next().is_some_and(|c| c.is_ascii_digit())
 }
+
+/// A versão instalada (lida de Apps e Recursos) é mais antiga que a última do catálogo?
+///
+/// Muitos apps registram uma versão diferente da do pacote (Python 3.12.10 → `3.12.10150.0`,
+/// JetBrains 2025.1 → `251.x`). Quando a última versão declara essas versões de Apps e
+/// Recursos (`arp`), a comparação é com elas: desatualizado só se for mais antigo que todas.
+/// Sem nenhuma comparável, compara com `latest`. `None` se não der para comparar.
+pub fn is_outdated(installed: &str, latest: &str, arp: &[&str]) -> Option<bool> {
+    if !is_comparable(installed) {
+        return None;
+    }
+    let arp: Vec<&str> = arp.iter().copied().filter(|v| is_comparable(v)).collect();
+    if !arp.is_empty() {
+        return Some(arp.iter().all(|a| compare(installed, a) == Ordering::Less));
+    }
+    is_comparable(latest).then(|| compare(installed, latest) == Ordering::Less)
+}
