@@ -122,3 +122,21 @@ fn write_sync_does_not_clobber_a_non_list_file() {
     let lines = ui.lines.lock().unwrap().join("\n");
     assert!(lines.contains("aviso:") && lines.contains("não é uma lista do Ulpio"), "{lines}");
 }
+
+#[test]
+fn decode_text_handles_bom_and_utf16() {
+    use ulpio::sync::decode_text;
+    let s = "format = 1\nção";
+    assert_eq!(decode_text(s.as_bytes().to_vec()).unwrap(), s);
+    let mut bom8 = vec![0xEF, 0xBB, 0xBF];
+    bom8.extend_from_slice(s.as_bytes());
+    assert_eq!(decode_text(bom8).unwrap(), s);
+    let mut le = vec![0xFF, 0xFE];
+    le.extend(s.encode_utf16().flat_map(|u| u.to_le_bytes()));
+    assert_eq!(decode_text(le).unwrap(), s);
+    let mut be = vec![0xFE, 0xFF];
+    be.extend(s.encode_utf16().flat_map(|u| u.to_be_bytes()));
+    assert_eq!(decode_text(be).unwrap(), s);
+    assert!(decode_text(vec![0xFF, 0xFE, 0x41]).is_err(), "UTF-16 com número ímpar de bytes");
+    assert!(decode_text(vec![0xC3, 0x28]).is_err(), "UTF-8 inválido");
+}

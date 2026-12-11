@@ -60,11 +60,37 @@ pub fn parse(text: &str) -> Result<ExportFile> {
     Ok(f)
 }
 
+/// Texto de uma lista: UTF-8 (com ou sem BOM) ou UTF-16 com BOM. O `>` do Windows PowerShell
+/// 5.1 e o "Unicode" do Bloco de Notas gravam UTF-16 LE com BOM.
+pub fn decode_text(bytes: Vec<u8>) -> Result<String> {
+    let utf16 = |rest: &[u8], le: bool| -> Result<String> {
+        let (pairs, tail) = rest.as_chunks::<2>();
+        if !tail.is_empty() {
+            bail!("a lista não é um texto UTF-16 válido");
+        }
+        let units: Vec<u16> =
+            pairs.iter().map(|&c| if le { u16::from_le_bytes(c) } else { u16::from_be_bytes(c) }).collect();
+        String::from_utf16(&units).context("a lista não é um texto UTF-16 válido")
+    };
+    match bytes.as_slice() {
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, true),
+        [0xFE, 0xFF, rest @ ..] => utf16(rest, false),
+        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8(rest.to_vec()).context("a lista não é um texto UTF-8 válido"),
+        _ => String::from_utf8(bytes).context("a lista não é um texto UTF-8 válido"),
+    }
+}
+
+/// Lê uma lista do disco com [`decode_text`].
+pub fn read_list_file(path: &std::path::Path) -> Result<String> {
+    let bytes = std::fs::read(path).with_context(|| format!("não foi possível ler {}", path.display()))?;
+    decode_text(bytes)
+}
+
 /// Reescreve a lista em `sync_path`, se configurado. Falhas viram aviso.
 pub fn write_sync(paths: &Paths, ui: &dyn Ui) {
     let Ok(cfg) = Config::load(&paths.config_file()) else { return };
     let Some(target) = cfg.sync_path else { return };
-    if target.exists() && !std::fs::read_to_string(&target).ok().is_some_and(|t| parse(&t).is_ok()) {
+    if target.exists() && !read_list_file(&target).ok().is_some_and(|t| parse(&t).is_ok()) {
         ui.line(&format!(
             "aviso: {} existe e não é uma lista do Ulpio; a lista sincronizada não foi atualizada",
             target.display()

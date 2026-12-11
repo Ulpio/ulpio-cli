@@ -8,7 +8,7 @@ use ulpio::commands::install::{RealSystem, install};
 use ulpio::commands::remove::{REMOVAL_WAIT, remove};
 use ulpio::commands::repair::repair;
 use ulpio::commands::restore::restore;
-use ulpio::commands::update::{UpdateArgs, update};
+use ulpio::commands::update::update;
 use ulpio::paths::Paths;
 use ulpio::resolve::{Chooser, NeverChooser, TerminalChooser};
 use ulpio::ui::RealUi;
@@ -27,12 +27,7 @@ fn main() {
 
 fn run(cli: Cli) -> anyhow::Result<i32> {
     let rt = tokio::runtime::Runtime::new()?;
-    let command = cli.command.unwrap_or(Command::Update(UpdateArgs {
-        pkgs: vec![],
-        yes: false,
-        dry_run: false,
-        ignore_hash: None,
-    }));
+    let command = cli.into_command();
     if !matches!(command, Command::Elevated { .. })
         && let Ok(exe) = std::env::current_exe()
     {
