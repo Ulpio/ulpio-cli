@@ -27,5 +27,6 @@ O script baixa o `ulpio.exe` da última release, confere o SHA256, instala em `%
 | `ulpio restore [arquivo\|url]` | Instala o que falta de uma lista exportada; sem valor, usa o sync-path |
 | `ulpio config [chave] [valor]` | Mostra ou altera configurações: `update-scope` (`ulpio`/`all`), `downloads`, `sync-path` |
 | `ulpio repair winget [--force]` | Instala (ou, com `--force`, reinstala) o winget (App Installer) pelo próprio Ulpio |
+| `ulpio repair catalog` | Baixa o índice do catálogo agora (ex.: depois de ficar sem rede; um índice corrompido também é baixado de novo sozinho) |
 
 Em `install`/`update`/`remove`/`restore`/`repair`: `-y/--yes` (sem confirmações) e `--dry-run` (só mostra o plano); em `install`/`update`/`restore`, `--ignore-hash [IDs...]` (tolera hash divergente do catálogo).

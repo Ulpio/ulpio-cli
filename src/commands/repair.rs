@@ -1,5 +1,7 @@
 //! `ulpio repair winget`: instala ou reinstala o winget (o MSIX `Microsoft.AppInstaller`) pelo
 //! motor do próprio Ulpio. Não grava no `packages.toml`.
+//! `ulpio repair catalog`: baixa o índice do catálogo agora (ignora a idade e a espera depois de
+//! uma falha de rede).
 
 use std::cmp::Ordering;
 use std::time::Instant;
@@ -7,7 +9,7 @@ use std::time::Instant;
 use anyhow::Result;
 
 use crate::catalog::CatalogSource;
-use crate::catalog::index::{Catalog, DEFAULT_INDEX_MAX_AGE, ensure_index};
+use crate::catalog::index::{Catalog, DEFAULT_INDEX_MAX_AGE, ensure_index, refresh_index};
 use crate::commands::install::{SystemOps, http_client, ignore_set, plan_with_dependencies};
 use crate::commands::pipeline::{self, Problems, RunOptions, via_winget};
 use crate::commands::update::NoStateChange;
@@ -19,12 +21,15 @@ use crate::version;
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 pub enum RepairTarget {
+    /// O winget (App Installer), usado como fallback
     Winget,
+    /// O índice do catálogo: baixa de novo agora
+    Catalog,
 }
 
 #[derive(Debug, Clone, clap::Args)]
 pub struct RepairArgs {
-    /// Ferramenta a instalar ou reinstalar
+    /// O que reparar
     #[arg(value_enum)]
     pub target: RepairTarget,
     /// Reinstala mesmo que o winget já funcione
@@ -45,7 +50,9 @@ pub async fn repair(
     ui: &dyn Ui,
     sys: &dyn SystemOps,
 ) -> Result<i32> {
-    let RepairTarget::Winget = args.target;
+    if let RepairTarget::Catalog = args.target {
+        return repair_catalog(paths, src, args.dry_run, ui).await;
+    }
     if !args.force
         && let Some(v) = sys.winget_version()
     {
@@ -121,6 +128,26 @@ pub async fn repair(
         }
         None => {
             ui.line(ALIAS_HINT);
+            Ok(1)
+        }
+    }
+}
+
+async fn repair_catalog(paths: &Paths, src: &CatalogSource, dry_run: bool, ui: &dyn Ui) -> Result<i32> {
+    if dry_run {
+        ui.line(&format!(":: baixaria o índice do catálogo de {}", src.base_url));
+        return Ok(0);
+    }
+    let started = Instant::now();
+    paths.ensure_dirs()?;
+    match refresh_index(&http_client()?, paths, src).await {
+        Ok(index) => {
+            let n = Catalog::open(&index)?.package_count()?;
+            ui.line(&format!(":: catálogo atualizado: {n} pacotes ({:.1}s)", started.elapsed().as_secs_f32()));
+            Ok(0)
+        }
+        Err(e) => {
+            ui.line(&format!("erro: não foi possível baixar o catálogo: {e:#}"));
             Ok(1)
         }
     }

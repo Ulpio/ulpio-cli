@@ -220,3 +220,49 @@ async fn failed_refresh_backs_off() {
     assert_eq!(ensure_index(&client, &paths, &src, Duration::ZERO).await.unwrap(), db);
     assert_eq!(ensure_index(&client, &paths, &src, Duration::ZERO).await.unwrap(), db);
 }
+
+/// Índice local corrompido (disco, antivírus): é descartado e baixado de novo, mesmo recente.
+#[tokio::test]
+async fn corrupt_local_index_is_replaced_even_when_fresh() {
+    let src_dir = tempfile::tempdir().unwrap();
+    let db_bytes = std::fs::read(common::build_index_db(src_dir.path())).unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/source2.msix"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(make_msix(&db_bytes)))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let root = tempfile::tempdir().unwrap();
+    let paths = Paths::with_root(root.path().to_path_buf());
+    std::fs::create_dir_all(paths.catalog_dir()).unwrap();
+    std::fs::write(paths.index_db(), b"lixo").unwrap();
+    // Também com o backoff de uma falha recente ativo.
+    std::fs::write(paths.catalog_dir().join("index.failed"), b"").unwrap();
+    let src = CatalogSource { base_url: server.uri() };
+    let p = ensure_index(&reqwest::Client::new(), &paths, &src, Duration::from_secs(3600)).await.unwrap();
+    Catalog::open(&p).unwrap();
+}
+
+/// `ulpio repair catalog`: baixa agora, ignorando idade e backoff.
+#[tokio::test]
+async fn refresh_index_ignores_age_and_backoff() {
+    let src_dir = tempfile::tempdir().unwrap();
+    let db_bytes = std::fs::read(common::build_index_db(src_dir.path())).unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/source2.msix"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(make_msix(&db_bytes)))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let root = tempfile::tempdir().unwrap();
+    let paths = Paths::with_root(root.path().to_path_buf());
+    common::build_index_db(&paths.catalog_dir());
+    let failed = paths.catalog_dir().join("index.failed");
+    std::fs::write(&failed, b"").unwrap();
+    let src = CatalogSource { base_url: server.uri() };
+    ulpio::catalog::index::refresh_index(&reqwest::Client::new(), &paths, &src).await.unwrap();
+    assert!(!failed.exists());
+    assert_eq!(std::fs::read(paths.index_db()).unwrap(), db_bytes);
+}

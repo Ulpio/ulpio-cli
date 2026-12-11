@@ -83,6 +83,12 @@ impl Catalog {
         Ok(Catalog { conn })
     }
 
+    /// Pacotes no índice (com hash válido, os que o Ulpio usa).
+    pub fn package_count(&self) -> Result<i64> {
+        let sql = format!("SELECT count(*) FROM packages p WHERE {HASH_OK}");
+        Ok(self.conn.query_row(&sql, [], |r| r.get(0))?)
+    }
+
     /// `PRAGMA quick_check`: estrutura do banco íntegra (pega um arquivo truncado ou com buracos).
     pub fn quick_check(self) -> Result<()> {
         let r: String = self.conn.query_row("PRAGMA quick_check", [], |r| r.get(0)).context("verificando o índice")?;
@@ -233,7 +239,8 @@ pub async fn ensure_index(
     max_age: Duration,
 ) -> Result<PathBuf> {
     let db = paths.index_db();
-    let existing = std::fs::metadata(&db).ok();
+    // Um índice que não abre (corrompido) não serve nem como reserva: baixa de novo.
+    let existing = std::fs::metadata(&db).ok().filter(|_| Catalog::open(&db).is_ok());
     if let Some(md) = &existing {
         let fresh = md
             .modified()
@@ -262,6 +269,14 @@ pub async fn ensure_index(
         }
         Err(e) => Err(e),
     }
+}
+
+/// Baixa o índice agora, ignorando a idade e a espera depois de uma falha (`ulpio repair catalog`).
+/// Falhou: o índice anterior continua no lugar.
+pub async fn refresh_index(client: &reqwest::Client, paths: &Paths, src: &CatalogSource) -> Result<PathBuf> {
+    download_index(client, paths, src).await?;
+    let _ = std::fs::remove_file(paths.catalog_dir().join("index.failed"));
+    Ok(paths.index_db())
 }
 
 /// Depois de uma falha ao atualizar o índice, quanto tempo esperar antes de tentar de novo.

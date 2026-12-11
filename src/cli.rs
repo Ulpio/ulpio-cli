@@ -63,7 +63,7 @@ pub enum Command {
     Remove(RemoveArgs),
     /// Instala os pacotes de uma lista exportada (arquivo, URL ou o sync-path)
     Restore(RestoreArgs),
-    /// Instala ou reinstala uma ferramenta externa (hoje: winget)
+    /// Repara o winget (instala ou reinstala) ou o catálogo (baixa o índice de novo)
     Repair(RepairArgs),
     /// Fixa pacotes: `ulpio update` não os atualiza
     Pin {
