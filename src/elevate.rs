@@ -31,7 +31,9 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows::Win32::System::Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
-use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessId, OpenProcessToken, WaitForSingleObject};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, GetExitCodeProcess, GetProcessId, INFINITE, OpenProcessToken, WaitForSingleObject,
+};
 use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 use windows::core::{PCWSTR, w};
@@ -430,6 +432,16 @@ fn launch_runas(exe: &Path, params: &str) -> Result<OwnedHandle, ElevationError>
         Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => Err(ElevationError::Denied),
         Err(e) => Err(ElevationError::Failed(e.message())),
     }
+}
+
+/// Roda `exe params` elevado (um UAC só para ele) e espera: devolve o código de saída.
+/// Para instaladores que exigem administrador mas vieram como `user` no catálogo (erro 740).
+pub(crate) fn run_runas_and_wait(exe: &Path, params: &str) -> Result<u32, ElevationError> {
+    let proc = launch_runas(exe, params)?;
+    unsafe { WaitForSingleObject(proc.0, INFINITE) };
+    let mut code = 0u32;
+    unsafe { GetExitCodeProcess(proc.0, &mut code) }.map_err(|e| ElevationError::Failed(e.message()))?;
+    Ok(code)
 }
 
 /// Cita um argumento segundo as regras de `CommandLineToArgvW` (as mesmas do parser de

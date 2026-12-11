@@ -233,3 +233,23 @@ fn portable_uninstall_removes_own_links_only() {
     // já removido: não é erro
     portable::uninstall(&paths, "jqlang.jq").unwrap();
 }
+
+/// Instalador com manifest `requireAdministrator` rodado sem elevação (`CreateProcess` dá 740):
+/// vai por `runas`, recebe os argumentos e devolve o código de saída. Precisa de UAC ligado e de
+/// um terminal não elevado (mostra 2 UACs): `tools/check-elevation-required.ps1`.
+#[test]
+#[ignore]
+fn installer_requiring_admin_runs_through_runas() {
+    let (Some(exe), Some(marker)) = (std::env::var_os("ULPIO_ADMIN_EXE"), std::env::var_os("ULPIO_ADMIN_MARKER")) else {
+        return;
+    };
+    assert!(!ulpio::elevate::process_is_elevated(), "o teste precisa rodar sem elevação");
+    let marker = std::path::PathBuf::from(marker);
+    let _ = std::fs::remove_file(&marker);
+    let args = format!("7 \"{}\"", marker.display());
+    let r = run_installer(Path::new(&exe), &args, &[0]);
+    assert!(matches!(r, InstallOutcome::Failed { code: Some(7), .. }), "{r:?}");
+    assert_eq!(run_installer(Path::new(&exe), &format!("0 \"{}\"", marker.display()), &[0]), InstallOutcome::Success);
+    let text = std::fs::read_to_string(&marker).unwrap();
+    assert!(text.contains("admin=True"), "{text}");
+}
