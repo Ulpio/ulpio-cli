@@ -133,7 +133,16 @@ async fn download_and_swap(client: &reqwest::Client, release: &Release, exe: &Pa
     Ok(())
 }
 
-/// Apaga o `<exe>.old` que sobrou de uma auto-atualização.
+/// Apaga o `<exe>.old` que sobrou de uma auto-atualização e os `<exe>.old.<id>` que o
+/// install.ps1 cria quando o `.old` está travado por um ulpio antigo ainda rodando.
 pub fn cleanup_old(exe: &Path) {
     let _ = std::fs::remove_file(sibling(exe, ".old"));
+    let (Some(dir), Some(name)) = (exe.parent(), exe.file_name()) else { return };
+    let prefix = format!("{}.old.", name.to_string_lossy()).to_lowercase();
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        if e.file_name().to_string_lossy().to_lowercase().starts_with(&prefix) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
