@@ -367,7 +367,19 @@ pub fn build_job_for_scope(
         let given = format!("{silent} {custom}");
         let scope_flag =
             scope_flags.iter().filter(|f| !has_flag(&given, f)).copied().collect::<Vec<_>>().join(" ");
-        let raw_args = [silent.as_str(), scope_flag.as_str(), custom.as_str()]
+        // O `Silent` do manifest substitui o padrão do tipo e pode vir sem `/NORESTART`: sem ele o
+        // Inno (e MSI/Burn que pedem reinício) reinicia o PC no meio do lote, matando os outros jobs.
+        let restart_flags = ["/norestart", "/promptrestart", "/forcerestart", "REBOOT="];
+        let no_restart = match t {
+            InstallerType::Inno if !has_flag(&given, "/NORESTART") => "/NORESTART",
+            InstallerType::Msi | InstallerType::Wix | InstallerType::Burn
+                if !restart_flags.iter().any(|f| has_flag(&given, f)) =>
+            {
+                "/norestart"
+            }
+            _ => "",
+        };
+        let raw_args = [silent.as_str(), no_restart, scope_flag.as_str(), custom.as_str()]
             .iter()
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
