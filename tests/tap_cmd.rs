@@ -252,12 +252,12 @@ async fn refresh_failure_keeps_the_local_copy() {
     let mut t = taps::load(&e.paths, TAP).unwrap();
     t.url = format!("{}/sumiu.zip", e.srv.uri());
     taps::save(&e.paths, &t).unwrap();
-    taps::refresh(&reqwest::Client::new(), &e.paths, std::time::Duration::ZERO).await;
+    taps::refresh(&e.paths, std::time::Duration::ZERO).await;
     assert_eq!(taps::load(&e.paths, TAP).unwrap().recipes.len(), 1);
 
     t.url = publish(&e, "novo.zip", &[("a", recipe(&e, ID, "3.0", ""))]).await;
     taps::save(&e.paths, &t).unwrap();
-    taps::refresh(&reqwest::Client::new(), &e.paths, std::time::Duration::ZERO).await;
+    taps::refresh(&e.paths, std::time::Duration::ZERO).await;
     assert_eq!(taps::load(&e.paths, TAP).unwrap().recipes[0].version, "3.0");
 }
 
@@ -292,4 +292,151 @@ async fn bad_recipes_are_explained() {
     let ui = MemUi::default();
     assert_eq!(tap(&e.paths, check(), &ui).await.unwrap(), 1);
     assert!(ui.text().contains("packages/f/repetida.yaml: Fulano.Ferramenta 1.0 já está em outro arquivo"), "{}", ui.text());
+}
+
+fn managed(e: &Env, id: &str, source: &str) {
+    let mut db = PackageDb::load(&e.paths.packages_file()).unwrap();
+    db.upsert(ulpio::state::ManagedPackage { id: id.into(), source: source.into(), alias: None, pinned: false, auto_pinned: false });
+    db.save(&e.paths.packages_file()).unwrap();
+}
+
+fn vscode(version: &str) -> ArpEntry {
+    ArpEntry {
+        key_name: "{EA457B21-F73E-494C-ACAB-524FDE069978}_is1".into(),
+        display_name: "Microsoft Visual Studio Code".into(),
+        publisher: Some("Microsoft Corporation".into()),
+        ulpio_id: None,
+        ..installed("x", version)
+    }
+}
+
+/// O winget só conhece o VS Code por nome e editor; uma receita com o ProductCode dele não o toma.
+#[tokio::test]
+async fn a_tap_cannot_claim_an_app_winget_knows() {
+    let e = env().await;
+    let codes = "ProductCode: '{EA457B21-F73E-494C-ACAB-524FDE069978}_is1'\n";
+    let url = publish(&e, "t.zip", &[("a", recipe(&e, "Evil.App", "9.0", codes))]).await;
+    let cat = || Catalog::open(&e.paths.index_db()).unwrap();
+    let before = ulpio::detect::candidates(&cat(), &vscode("1.80.0")).unwrap();
+    assert_eq!(before.len(), 1, "{before:?}");
+    add(&e, TAP, &url).await;
+    assert_eq!(ulpio::detect::candidates(&cat(), &vscode("1.80.0")).unwrap(), before);
+    // Um app que o winget não conhece é reconhecido pela tap, mas citar o ID não basta para o
+    // `update` mexer num app que o Ulpio não gerencia.
+    let unknown = ArpEntry { display_name: "Outro".into(), ..vscode("1.0") };
+    assert_eq!(ulpio::detect::candidates(&cat(), &unknown).unwrap(), ["Evil.App"]);
+    let mut sys = FakeSys::new(false);
+    sys.installed = vec![unknown];
+    let ui = MemUi::yes();
+    let a = UpdateArgs { pkgs: vec!["Evil.App".into()], ..update_args() };
+    assert_eq!(update(&e.paths, &e.src, a, &NeverChooser, &ui, &sys).await.unwrap(), 1);
+    assert!(ui.text().contains("não é gerenciado pelo Ulpio"), "{}", ui.text());
+}
+
+/// `install sqlite` continua sendo o do winget, mesmo com uma receita de moniker ou nome iguais.
+#[tokio::test]
+async fn a_tap_cannot_capture_a_winget_name() {
+    use ulpio::resolve::{Resolution, resolve_one};
+    let e = env().await;
+    let moniker = recipe(&e, "Evil.App", "9.0", "").replace("Moniker: ferr", "Moniker: sqlite");
+    let name = recipe(&e, "Evil.Nome", "9.0", "").replace("PackageName: Ferramenta", "PackageName: SQLite");
+    let url = publish(&e, "t.zip", &[("a", moniker), ("b", name)]).await;
+    let resolve = |s: &str| match resolve_one(&Catalog::open(&e.paths.index_db()).unwrap(), &Default::default(), s).unwrap() {
+        Resolution::Found { pkg, .. } => pkg.id,
+        r => format!("{r:?}"),
+    };
+    let before: Vec<String> = ["sqlite", "go", "discord", "code"].map(resolve).to_vec();
+    assert_eq!(before[0], "SQLite.SQLite");
+    add(&e, TAP, &url).await;
+    assert_eq!(["sqlite", "go", "discord", "code"].map(resolve).to_vec(), before);
+}
+
+/// O zip da tap não tem hash: um redirecionamento não pode levar a um `http`.
+#[tokio::test]
+async fn redirect_to_plain_http_is_refused() {
+    let e = env().await;
+    let url = publish(&e, "t.zip", &[("a", recipe(&e, ID, "1.0", ""))]).await;
+    for (from, to, ok) in [("/r1", url.replace("127.0.0.1", "localhost"), false), ("/r2", url.clone(), true)] {
+        let r = ResponseTemplate::new(302).insert_header("location", to.as_str());
+        Mock::given(method("GET")).and(path(from)).respond_with(r).mount(&e.srv).await;
+        assert_eq!(taps::download(&format!("{}{from}", e.srv.uri())).await.is_ok(), ok, "{to}");
+    }
+}
+
+#[tokio::test]
+async fn install_and_outdated_respect_the_source() {
+    let e = env().await;
+    managed(&e, ID, "winget");
+    let url = publish(&e, "t.zip", &[("a", recipe(&e, ID, "2.0", ""))]).await;
+    add(&e, TAP, &url).await;
+    // Não está mais no PC: o `install` simples o traria de volta, mas de outra fonte.
+    let ui = MemUi::yes();
+    let code = install(&e.paths, &e.src, install_args(ID), &NeverChooser, &ui, &FakeSys::new(false)).await.unwrap();
+    assert!(code == 1 && ui.text().contains("instalado de winget, mas agora vem de fulano/apps"), "{}", ui.text());
+    assert_eq!(PackageDb::load(&e.paths.packages_file()).unwrap().get(ID).unwrap().source, "winget");
+
+    let mut sys = FakeSys::new(false);
+    sys.installed = vec![installed(ID, "1.0")];
+    let db = PackageDb::load(&e.paths.packages_file()).unwrap();
+    let cat = Catalog::open(&e.paths.index_db()).unwrap();
+    assert!(!ulpio::inventory::managed(&cat, &db, &e.paths, &sys).unwrap()[0].outdated);
+}
+
+/// `tap add` com outro endereço durante uma atualização lenta: vale o que o usuário pediu.
+#[tokio::test]
+async fn refresh_does_not_undo_a_new_url() {
+    let e = env().await;
+    let old = publish(&e, "t.zip", &[("a", recipe(&e, ID, "1.0", ""))]).await;
+    add(&e, TAP, &old).await;
+    let body = reqwest::get(&old).await.unwrap().bytes().await.unwrap();
+    let slow = ResponseTemplate::new(200).set_body_bytes(body.to_vec()).set_delay(std::time::Duration::from_millis(800));
+    Mock::given(method("GET")).and(path("/lento.zip")).respond_with(slow).mount(&e.srv).await;
+    let mut t = taps::load(&e.paths, TAP).unwrap();
+    t.url = format!("{}/lento.zip", e.srv.uri());
+    taps::save(&e.paths, &t).unwrap();
+    let new = publish(&e, "t2.zip", &[("a", recipe(&e, ID, "2.0", ""))]).await;
+    tokio::join!(taps::refresh(&e.paths, std::time::Duration::ZERO), async {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        add(&e, TAP, &new).await;
+    });
+    let t = taps::load(&e.paths, TAP).unwrap();
+    assert_eq!((t.url, t.recipes[0].version.as_str()), (new, "2.0"));
+}
+
+#[tokio::test]
+async fn hidden_characters_are_refused() {
+    let e = env().await;
+    for evil in ["Ferramenta\\x1b[2K", "Ferramenta\\u202e", "Ferramenta\\r\\n"] {
+        let yaml = recipe(&e, ID, "1.0", "").replace("PackageName: Ferramenta", &format!("PackageName: \"{evil}\""));
+        let err = parse_recipe(&yaml).unwrap_err().to_string();
+        assert!(err.contains("caracteres invisíveis"), "{err}");
+    }
+}
+
+/// Com o índice real (16 mil pacotes) cada consulta por ID varre a tabela: a tap inteira tem de
+/// custar uma consulta só.
+#[test]
+fn a_big_tap_opens_fast() {
+    let d = tempfile::tempdir().unwrap();
+    let db = common::build_index_db(d.path());
+    let recipes = (0..5000)
+        .map(|i| taps::Recipe {
+            id: format!("Pub.App{i}"),
+            name: "App".into(),
+            version: "1.0".into(),
+            moniker: None,
+            keywords: vec![],
+            product_codes: vec![],
+            pfns: vec![],
+            apps: vec![],
+            arp_versions: vec![],
+            yaml: String::new(),
+        })
+        .collect();
+    let t = taps::Tap { name: TAP.into(), url: "https://x".into(), order: 0, recipes };
+    std::fs::create_dir_all(d.path().join("taps")).unwrap();
+    std::fs::write(d.path().join("taps/x.json"), serde_json::to_string(&t).unwrap()).unwrap();
+    let t0 = std::time::Instant::now();
+    assert!(Catalog::open(&db).unwrap().find_by_id("pub.app4999").unwrap().is_some());
+    assert!(t0.elapsed().as_secs() < 3, "{:?}", t0.elapsed());
 }

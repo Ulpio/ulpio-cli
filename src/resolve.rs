@@ -44,21 +44,32 @@ pub fn resolve_one(cat: &Catalog, aliases: &AliasDb, input: &str) -> Result<Reso
     if let Some(pkg) = cat.find_by_id(input)? {
         return Ok(found(input, pkg, Via::Id));
     }
+    // O winget inteiro antes das taps: uma receita com o moniker ou o nome de um pacote de lá não
+    // muda o que `ulpio install spotify` instala.
+    let lower = input.to_lowercase();
+    let exact = |found: Vec<CatalogPackage>| -> Vec<CatalogPackage> {
+        let same = |p: &CatalogPackage| p.name.to_lowercase() == lower || last_segment(&p.id).to_lowercase() == lower;
+        found.into_iter().filter(same).collect()
+    };
     let mut mon = cat.find_by_moniker(input)?;
     if mon.len() == 1 {
         return Ok(found(input, mon.remove(0), Via::Moniker));
     }
-    let mut cands = cat.search(input, MAX_CANDIDATES)?;
-    let lower = input.to_lowercase();
-    let exact: Vec<usize> = cands
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| p.name.to_lowercase() == lower || last_segment(&p.id).to_lowercase() == lower)
-        .map(|(i, _)| i)
-        .collect();
-    if exact.len() == 1 {
-        return Ok(found(input, cands.remove(exact[0]), Via::ExactName));
+    let mut named = exact(cat.search_winget(input, MAX_CANDIDATES)?);
+    if named.len() == 1 {
+        return Ok(found(input, named.remove(0), Via::ExactName));
     }
+    if mon.is_empty() && named.is_empty() {
+        let mut mon = cat.find_tap_by_moniker(input);
+        if mon.len() == 1 {
+            return Ok(found(input, mon.remove(0), Via::Moniker));
+        }
+        let mut named = exact(cat.search_taps(input, MAX_CANDIDATES)?);
+        if named.len() == 1 {
+            return Ok(found(input, named.remove(0), Via::ExactName));
+        }
+    }
+    let mut cands = cat.search(input, MAX_CANDIDATES)?;
     // Um único resultado aproximado ("terminal" -> Windows Terminal) também passa pelo menu:
     // instalar ou remover outro pacote por um erro de digitação não pode ser silencioso.
     Ok(match cands.len() {
@@ -100,6 +111,11 @@ impl Chooser for NeverChooser {
     }
 }
 
+fn menu_line(p: &CatalogPackage) -> String {
+    let tap = p.tap.as_ref().map(|t| format!(" [tap {t}]")).unwrap_or_default();
+    format!("{} ({}) {}{tap}", p.name, p.id, p.latest_version)
+}
+
 /// Menu interativo no terminal.
 pub struct TerminalChooser;
 
@@ -113,8 +129,8 @@ impl Chooser for TerminalChooser {
         if let [p] = candidates {
             return dialoguer::Confirm::new()
                 .with_prompt(format!(
-                    "Nenhum pacote se chama exatamente '{input}'. Usar {} ({}) {}?",
-                    p.name, p.id, p.latest_version
+                    "Nenhum pacote se chama exatamente '{input}'. Usar {}?",
+                    menu_line(p)
                 ))
                 .default(true)
                 .interact_opt()
@@ -122,10 +138,7 @@ impl Chooser for TerminalChooser {
                 .flatten()
                 .and_then(|yes| yes.then_some(0));
         }
-        let items: Vec<String> = candidates
-            .iter()
-            .map(|p| format!("{} ({}) {}", p.name, p.id, p.latest_version))
-            .collect();
+        let items: Vec<String> = candidates.iter().map(menu_line).collect();
         dialoguer::Select::new()
             .with_prompt(format!("Vários pacotes correspondem a '{input}'. Qual instalar?"))
             .items(&items)

@@ -106,7 +106,16 @@ impl Catalog {
 
     /// O índice do winget tem prioridade; entre taps, a adicionada primeiro.
     fn load_taps(&mut self, dir: &Path) -> Result<()> {
-        for tap in crate::taps::load_dir(dir) {
+        let taps = crate::taps::load_dir(dir);
+        if taps.is_empty() {
+            return Ok(());
+        }
+        // Uma consulta só: o índice não tem chave por ID, e cada busca varre a tabela.
+        let mut taken: HashSet<String> = {
+            let mut st = self.conn.prepare(&format!("SELECT lower(p.id) FROM packages p WHERE {HASH_OK}"))?;
+            st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?
+        };
+        for tap in taps {
             let mut latest: HashMap<String, Recipe> = HashMap::new();
             for r in tap.recipes {
                 let key = r.id.to_lowercase();
@@ -115,7 +124,7 @@ impl Catalog {
                 }
             }
             for r in latest.into_values() {
-                if self.find_by_id(&r.id)?.is_some() {
+                if !taken.insert(r.id.to_lowercase()) {
                     continue;
                 }
                 let pkg = CatalogPackage {
@@ -134,12 +143,17 @@ impl Catalog {
         Ok(())
     }
 
-    /// `found` do índice ou, se ele não tem resposta, os IDs das taps que casam.
-    fn or_taps(&self, found: Vec<String>, matches: impl Fn(&Recipe) -> bool) -> Vec<String> {
-        if !found.is_empty() {
-            return found;
-        }
+    /// IDs das taps cuja receita casa. Só vale para o que o índice do winget não reconhece por
+    /// nenhum critério (ver [`crate::detect::candidates`]).
+    pub fn tap_ids(&self, matches: impl Fn(&Recipe) -> bool) -> Vec<String> {
         self.taps.iter().filter(|t| matches(&t.recipe)).map(|t| t.pkg.id.clone()).collect()
+    }
+
+    /// [`Self::find_by_moniker`] nas taps.
+    pub fn find_tap_by_moniker(&self, m: &str) -> Vec<CatalogPackage> {
+        let norm = |m: &str| m.replace('-', "").to_lowercase();
+        let same = |t: &&TapPackage| t.pkg.moniker.as_deref().is_some_and(|x| norm(x) == norm(m));
+        self.taps.iter().filter(same).map(|t| t.pkg.clone()).collect()
     }
 
     /// Pacotes no índice (com hash válido, os que o Ulpio usa).
@@ -158,16 +172,21 @@ impl Catalog {
     }
 
     pub fn find_by_id(&self, id: &str) -> Result<Option<CatalogPackage>> {
-        let sql = format!("SELECT {COLS} FROM packages p WHERE {HASH_OK} AND p.id = ?1 COLLATE NOCASE LIMIT 1");
-        let mut st = self.conn.prepare(&sql)?;
-        let mut rows = st.query_map(params![id], row_to_pkg)?;
-        if let Some((_, p)) = rows.next().transpose()? {
+        if let Some(p) = self.find_winget_by_id(id)? {
             return Ok(Some(p));
         }
         Ok(self.taps.iter().find(|t| t.pkg.id.eq_ignore_ascii_case(id)).map(|t| t.pkg.clone()))
     }
 
-    /// Compara o moniker sem diferenciar maiúsculas e ignorando hífens nos dois lados.
+    /// Só no catálogo do winget.
+    pub fn find_winget_by_id(&self, id: &str) -> Result<Option<CatalogPackage>> {
+        let sql = format!("SELECT {COLS} FROM packages p WHERE {HASH_OK} AND p.id = ?1 COLLATE NOCASE LIMIT 1");
+        let mut st = self.conn.prepare(&sql)?;
+        let mut rows = st.query_map(params![id], row_to_pkg)?;
+        Ok(rows.next().transpose()?.map(|(_, p)| p))
+    }
+
+    /// No catálogo do winget. Compara o moniker sem diferenciar maiúsculas e ignorando hífens nos dois lados.
     pub fn find_by_moniker(&self, m: &str) -> Result<Vec<CatalogPackage>> {
         let norm = m.replace('-', "").to_lowercase();
         let sql = format!(
@@ -175,12 +194,7 @@ impl Catalog {
              AND lower(replace(p.moniker, '-', '')) = ?1 ORDER BY p.id"
         );
         let mut st = self.conn.prepare(&sql)?;
-        let mut v: Vec<CatalogPackage> =
-            st.query_map(params![norm], row_to_pkg)?.map(|r| r.map(|(_, p)| p)).collect::<Result<_, _>>()?;
-        if v.is_empty() {
-            let same = |t: &&TapPackage| t.pkg.moniker.as_deref().is_some_and(|m| m.replace('-', "").to_lowercase() == norm);
-            v.extend(self.taps.iter().filter(same).map(|t| t.pkg.clone()));
-        }
+        let v = st.query_map(params![norm], row_to_pkg)?.map(|r| r.map(|(_, p)| p)).collect::<Result<_, _>>()?;
         Ok(v)
     }
 
@@ -190,9 +204,8 @@ impl Catalog {
             "SELECT p.id FROM pfns2 c JOIN packages p ON p.rowid = c.package WHERE c.pfn = ?1 AND {HASH_OK} ORDER BY p.id"
         );
         let mut st = self.conn.prepare_cached(&sql)?;
-        let pfn = pfn.to_lowercase();
-        let v = st.query_map(params![pfn], |r| r.get::<_, String>(0))?.collect::<Result<_, _>>()?;
-        Ok(self.or_taps(v, |r| r.pfns.contains(&pfn)))
+        let v = st.query_map(params![pfn.to_lowercase()], |r| r.get::<_, String>(0))?.collect::<Result<_, _>>()?;
+        Ok(v)
     }
 
     /// Ids dos pacotes cujo ProductCode (guardado em minúsculas no índice) é `code`.
@@ -201,9 +214,8 @@ impl Catalog {
             "SELECT p.id FROM productcodes2 c JOIN packages p ON p.rowid = c.package              WHERE c.productcode = ?1 AND {HASH_OK} ORDER BY p.id"
         );
         let mut st = self.conn.prepare_cached(&sql)?;
-        let code = code.to_lowercase();
-        let v = st.query_map(params![code], |r| r.get::<_, String>(0))?.collect::<Result<_, _>>()?;
-        Ok(self.or_taps(v, |r| r.product_codes.contains(&code)))
+        let v = st.query_map(params![code.to_lowercase()], |r| r.get::<_, String>(0))?.collect::<Result<_, _>>()?;
+        Ok(v)
     }
 
     /// Ids dos pacotes presentes em `norm_names2` e `norm_publishers2` com os valores dados.
@@ -213,10 +225,24 @@ impl Catalog {
         );
         let mut st = self.conn.prepare_cached(&sql)?;
         let v = st.query_map(params![norm_name, norm_publisher], |r| r.get::<_, String>(0))?.collect::<Result<_, _>>()?;
-        Ok(self.or_taps(v, |r| r.apps.iter().any(|(n, p)| n == norm_name && p == norm_publisher)))
+        Ok(v)
     }
 
     pub fn search(&self, term: &str, limit: usize) -> Result<Vec<CatalogPackage>> {
+        self.search_in(term, limit, true, true)
+    }
+
+    /// [`Self::search`] só no catálogo do winget.
+    pub fn search_winget(&self, term: &str, limit: usize) -> Result<Vec<CatalogPackage>> {
+        self.search_in(term, limit, true, false)
+    }
+
+    /// [`Self::search`] só nas taps.
+    pub fn search_taps(&self, term: &str, limit: usize) -> Result<Vec<CatalogPackage>> {
+        self.search_in(term, limit, false, true)
+    }
+
+    fn search_in(&self, term: &str, limit: usize, winget: bool, taps: bool) -> Result<Vec<CatalogPackage>> {
         let tokens: Vec<String> = term
             .split(|c: char| matches!(c, '-' | '_' | '.') || c.is_whitespace())
             .filter(|t| !t.is_empty())
@@ -228,7 +254,7 @@ impl Catalog {
         // Por token: conjunto de rowids de pacotes que batem em id/name/moniker, tags ou comandos.
         // Tags e comandos são resolvidos via join com as tabelas *_map (índice na chave primária).
         let mut counts: HashMap<i64, usize> = HashMap::new();
-        for t in &tokens {
+        for t in tokens.iter().filter(|_| winget) {
             let pat = format!("%{}%", escape_like(t));
             let mut set: HashSet<i64> = HashSet::new();
             for sql in [
@@ -254,7 +280,7 @@ impl Catalog {
                 all.push((n, r?.1));
             }
         }
-        for t in &self.taps {
+        for t in self.taps.iter().filter(|_| taps) {
             let texts = [Some(&t.pkg.id), Some(&t.pkg.name), t.pkg.moniker.as_ref()];
             let texts: Vec<String> = texts.into_iter().flatten().map(|s| s.to_lowercase()).collect();
             let n = tokens.iter().filter(|tok| texts.iter().chain(&t.recipe.keywords).any(|s| s.contains(*tok))).count();
@@ -316,7 +342,7 @@ pub async fn ensure_index(
     max_age: Duration,
 ) -> Result<PathBuf> {
     let db = ensure_winget_index(client, paths, src, max_age).await?;
-    crate::taps::refresh(client, paths, max_age).await;
+    crate::taps::refresh(paths, max_age).await;
     Ok(db)
 }
 
@@ -364,7 +390,7 @@ async fn ensure_winget_index(
 pub async fn refresh_index(client: &reqwest::Client, paths: &Paths, src: &CatalogSource) -> Result<PathBuf> {
     download_index(client, paths, src).await?;
     let _ = std::fs::remove_file(paths.catalog_dir().join("index.failed"));
-    crate::taps::refresh(client, paths, Duration::ZERO).await;
+    crate::taps::refresh(paths, Duration::ZERO).await;
     Ok(paths.index_db())
 }
 

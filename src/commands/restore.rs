@@ -159,7 +159,7 @@ pub async fn restore(
                     Some(pkg) if !pkg.source().eq_ignore_ascii_case(&p.source) => failures.push((
                         p.id.clone(),
                         format!("a lista pede o de {}, mas aqui ele vem de {}", p.source, pkg.source()),
-                        Some(format!("ulpio install {} aceita a troca", p.id)),
+                        Some(format!("ulpio install --force {} aceita a troca", p.id)),
                     )),
                     Some(pkg) => to_plan.push(pkg),
                     None if p.source != WINGET_SOURCE => failures.push((

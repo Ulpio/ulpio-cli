@@ -40,14 +40,18 @@ pub fn arp_for<'a>(entry: &ArpEntry, declared: &'a [String]) -> Vec<&'a str> {
     if entry.ulpio_id.is_some() { Vec::new() } else { declared.iter().map(String::as_str).collect() }
 }
 
-/// Ids candidatos para a entrada: marcador do Ulpio, PFN (pacotes MSIX, só por ele), depois ProductCode, depois nome + publisher
-/// (desempatado pela versão, ver [`closest_by_version`]). Para no primeiro passo que devolver algo.
+/// Ids candidatos para a entrada: marcador do Ulpio, PFN (pacotes MSIX, só por ele), depois
+/// ProductCode, depois nome + publisher (desempatado pela versão, ver [`closest_by_version`]).
+/// Para no primeiro passo que devolver algo. As taps só são consultadas se o catálogo do winget não
+/// reconhece a entrada por nenhum deles: uma receita não toma para si um app do winget.
 pub fn candidates(cat: &Catalog, e: &ArpEntry) -> Result<Vec<String>> {
     if let Some(id) = e.ulpio_id.as_deref().filter(|s| !s.is_empty()) {
         return Ok(vec![id.to_string()]);
     }
     if let Some(pfn) = e.msix.as_deref() {
-        return cat.ids_by_pfn(pfn);
+        let ids = cat.ids_by_pfn(pfn)?;
+        let pfn = pfn.to_lowercase();
+        return Ok(if ids.is_empty() { cat.tap_ids(|r| r.pfns.contains(&pfn)) } else { ids });
     }
     let by_code = cat.ids_by_product_code(&e.key_name)?;
     if !by_code.is_empty() {
@@ -55,14 +59,21 @@ pub fn candidates(cat: &Catalog, e: &ArpEntry) -> Result<Vec<String>> {
     }
     let name = normalize_name(&e.display_name);
     let publisher = e.publisher.as_deref().map(normalize_publisher).unwrap_or_default();
-    if name.is_empty() || publisher.is_empty() {
-        return Ok(vec![]);
+    let named = !name.is_empty() && !publisher.is_empty();
+    if named {
+        let ids = cat.ids_by_name_publisher(&name, &publisher)?;
+        match ids.len() {
+            0 => {}
+            1 => return Ok(ids),
+            _ => return closest_by_version(cat, ids, e.display_version.as_deref()),
+        }
     }
-    let ids = cat.ids_by_name_publisher(&name, &publisher)?;
-    if ids.len() < 2 {
-        return Ok(ids);
+    let code = e.key_name.to_lowercase();
+    let by_code = cat.tap_ids(|r| r.product_codes.contains(&code));
+    if !by_code.is_empty() || !named {
+        return Ok(by_code);
     }
-    closest_by_version(cat, ids, e.display_version.as_deref())
+    Ok(cat.tap_ids(|r| r.apps.iter().any(|(n, p)| *n == name && *p == publisher)))
 }
 
 /// Nome+publisher pode casar com um pacote por versão do produto (Windows SDK 17134, 22621,
@@ -129,6 +140,20 @@ pub fn detect_ids(cat: &Catalog, entries: &[ArpEntry], ids: &[String]) -> Result
             if let Some(id) = ids.iter().find(|i| i.eq_ignore_ascii_case(&c)) {
                 offer(&mut out, id, e);
             }
+        }
+    }
+    Ok(out)
+}
+
+/// Como [`detect_ids`], só com as entradas que não podem ser de nenhum outro pacote. O Brave e o
+/// Brave Beta têm o mesmo ProductCode no catálogo: com um instalado, não se sabe se é o pedido.
+pub fn detect_ids_certain(cat: &Catalog, entries: &[ArpEntry], ids: &[String]) -> Result<HashMap<String, Detected>> {
+    let mut out = HashMap::new();
+    for e in entries {
+        if let [c] = candidates(cat, e)?.as_slice()
+            && let Some(id) = ids.iter().find(|i| i.eq_ignore_ascii_case(c))
+        {
+            offer(&mut out, id, e);
         }
     }
     Ok(out)

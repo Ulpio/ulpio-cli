@@ -75,6 +75,37 @@ pub fn allowed_url(url: &str) -> bool {
     }
 }
 
+/// Cliente para baixar taps. O zip não tem hash que o proteja: cada redirecionamento passa pela
+/// mesma regra do endereço, e um endereço da internet não leva a um `http` desta máquina.
+fn client() -> Result<reqwest::Client> {
+    let policy = reqwest::redirect::Policy::custom(|attempt| {
+        let local = attempt.previous().first().is_some_and(|u| u.scheme() == "http");
+        if !(attempt.url().scheme() == "https" || (local && allowed_url(attempt.url().as_str()))) {
+            attempt.error("redirecionamento para um endereço que não é https")
+        } else if attempt.previous().len() >= 10 {
+            attempt.error("redirecionamentos demais")
+        } else {
+            attempt.follow()
+        }
+    });
+    Ok(reqwest::Client::builder()
+        .user_agent(concat!("ulpio/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(60))
+        .redirect(policy)
+        .build()?)
+}
+
+/// Caractere que muda o que o terminal mostra (escape, quebra de linha, inversão de direção).
+fn is_hidden(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+}
+
+/// Texto de uma tap para mostrar no terminal.
+fn visible(s: &str) -> String {
+    s.chars().map(|c| if is_hidden(c) { '?' } else { c }).collect()
+}
+
 fn file_of(paths: &Paths, name: &str) -> PathBuf {
     paths.taps_dir().join(format!("{}.json", name.to_lowercase().replace('/', "+")))
 }
@@ -198,6 +229,10 @@ pub fn parse_recipe(yaml: &str) -> Result<Recipe> {
         bail!("PackageVersion inválido: {version:?}");
     }
     let Some(name) = x.package_name.clone().filter(|n| !n.trim().is_empty()) else { bail!("falta PackageName") };
+    let shown = [Some(&name), x.publisher.as_ref(), x.moniker.as_ref()];
+    if shown.into_iter().flatten().any(|s| s.chars().any(is_hidden)) {
+        bail!("PackageName, Publisher e Moniker não podem ter caracteres invisíveis ou de controle");
+    }
     let extra: &[ExtraInstaller] = x.installers.as_deref().unwrap_or_default();
     for url in extra.iter().filter_map(|i| i.installer_url.as_deref()) {
         if !allowed_url(url) {
@@ -250,13 +285,14 @@ pub fn parse_recipe(yaml: &str) -> Result<Recipe> {
 pub type Compiled = (Vec<Recipe>, Vec<(String, String)>);
 
 fn add(file: String, yaml: Result<String>, out: &mut Compiled) {
+    let file = visible(&file);
     let same = |a: &Recipe, b: &Recipe| a.id.eq_ignore_ascii_case(&b.id) && a.version.eq_ignore_ascii_case(&b.version);
     match yaml.and_then(|y| parse_recipe(&y)) {
         Ok(r) if out.0.iter().any(|o| same(o, &r)) => {
             out.1.push((file, format!("{} {} já está em outro arquivo", r.id, r.version)));
         }
         Ok(r) => out.0.push(r),
-        Err(e) => out.1.push((file, format!("{e:#}"))),
+        Err(e) => out.1.push((file, visible(&format!("{e:#}")))),
     }
 }
 
@@ -319,11 +355,11 @@ pub fn compile_dir(dir: &Path) -> Result<Compiled> {
     Ok(out)
 }
 
-pub async fn download(client: &reqwest::Client, url: &str) -> Result<Compiled> {
+pub async fn download(url: &str) -> Result<Compiled> {
     if !allowed_url(url) {
         bail!("a tap precisa ser https: {url}");
     }
-    let (recipes, bad) = compile_zip(&crate::net::get_bytes_up_to(client, url, MAX_ZIP).await?)?;
+    let (recipes, bad) = compile_zip(&crate::net::get_bytes_up_to(&client()?, url, MAX_ZIP).await?)?;
     if recipes.is_empty() {
         match bad.first() {
             Some((f, why)) => bail!("nenhuma receita válida; {f}: {why}"),
@@ -335,20 +371,19 @@ pub async fn download(client: &reqwest::Client, url: &str) -> Result<Compiled> {
 
 /// Renova as taps mais velhas que `max_age`. Falhou: vale a cópia local, com aviso, e a próxima
 /// tentativa automática espera [`REFRESH_BACKOFF`].
-pub async fn refresh(client: &reqwest::Client, paths: &Paths, max_age: Duration) {
-    for mut tap in load_dir(&paths.taps_dir()) {
+pub async fn refresh(paths: &Paths, max_age: Duration) {
+    for tap in load_dir(&paths.taps_dir()) {
         let file = file_of(paths, &tap.name);
         let failed = file.with_extension("failed");
         if !max_age.is_zero() && (is_recent(&file, max_age) || is_recent(&failed, REFRESH_BACKOFF)) {
             continue;
         }
-        let r = match download(client, &tap.url).await {
-            // Removida por outro ulpio durante o download: não volta.
-            Ok(_) if !file.exists() => continue,
-            Ok((recipes, _)) => {
-                tap.recipes = recipes;
-                save(paths, &tap)
-            }
+        let r = match download(&tap.url).await {
+            // Durante o download, outro ulpio pode ter removido a tap ou trocado o endereço dela.
+            Ok((recipes, _)) => match load(paths, &tap.name) {
+                Some(now) if now.url == tap.url => save(paths, &Tap { recipes, ..now }),
+                _ => continue,
+            },
             Err(e) => Err(e),
         };
         match r {

@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 
 use crate::catalog::index::Catalog;
-use crate::commands::install::http_client;
 use crate::paths::Paths;
 use crate::state::PackageDb;
 use crate::taps::{self, Tap};
@@ -71,7 +70,7 @@ async fn add(paths: &Paths, name: &str, url: Option<String>, yes: bool, ui: &dyn
         ui.line(&format!(":: {name} já está adicionada"));
         return Ok(0);
     }
-    let (recipes, bad) = match taps::download(&http_client()?, &url).await {
+    let (recipes, bad) = match taps::download(&url).await {
         Ok(r) => r,
         Err(e) => {
             ui.line(&format!("erro: não foi possível adicionar {name}: {e:#}"));

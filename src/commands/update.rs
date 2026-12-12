@@ -394,6 +394,14 @@ fn cheap_checks(
             ));
             continue;
         }
+        if !t.managed && let Some(tap) = &pkg.tap {
+            failures.push((
+                pkg.id.clone(),
+                format!("vem da tap {tap} e não é gerenciado pelo Ulpio"),
+                Some(format!("ulpio install {id} passa a gerenciá-lo")),
+            ));
+            continue;
+        }
         let Some(d) = detected.remove(&id.to_lowercase()) else {
             if t.managed
                 && let Some(d) = legacy_portable(paths, &pkg.id)

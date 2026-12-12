@@ -14,7 +14,8 @@ ulpio install Fulano.Ferramenta
 Uma receita escolhe qual instalador roda no seu PC, às vezes como administrador. Ninguém do winget nem do Ulpio revisa as taps: adicione só as de quem você confia. O Ulpio garante o seguinte:
 
 - Nenhuma tap entra sem a sua confirmação, nem por uma lista do `ulpio restore`.
-- Um ID que existe no catálogo do winget sempre vem de lá.
+- Um ID, um nome ou um app que o catálogo do winget conhece é sempre o de lá. Se a sua receita instala uma variante de um app do winget, dê a ela outro nome em Apps e Recursos; senão, o Ulpio não a encontra para atualizar.
+- Um pacote do winget nunca puxa uma dependência de uma tap.
 - Um pacote que você já tem não muda de fonte sozinho, e apps que o Ulpio não gerencia nunca são atualizados por uma tap.
 - Todo download é por `https` e conferido pelo SHA256 da receita.
 

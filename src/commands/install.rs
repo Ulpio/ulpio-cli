@@ -11,11 +11,11 @@ use async_trait::async_trait;
 use futures_util::StreamExt;
 
 use crate::catalog::CatalogSource;
-use crate::catalog::index::{Catalog, CatalogPackage, DEFAULT_INDEX_MAX_AGE, ensure_index};
+use crate::catalog::index::{Catalog, CatalogPackage, DEFAULT_INDEX_MAX_AGE, ensure_index, WINGET_SOURCE};
 use crate::catalog::manifest::{PackageDependency, fetch_manifest, fetch_version_entry};
 use crate::commands::pipeline::{self, OnInstalled, Planned, Problems, RunOptions, via_winget};
 use crate::config::Config;
-use crate::detect::{detect_ids, legacy_portable};
+use crate::detect::{detect_ids, detect_ids_certain, legacy_portable};
 use crate::elevate::{ElevationError, Executor, LocalExecutor};
 use crate::exec::winget::WINGET_PACKAGE_ID;
 use crate::exec::arp::{PortableArp, UNINSTALL_KEY, delete_portable_entry, write_portable_entry};
@@ -266,7 +266,7 @@ pub(crate) async fn plan_with_dependencies(
 ) -> Result<Vec<Planned>> {
     let winget = if sys.winget_available() {
         WingetAccess::Available
-    } else if Catalog::open(index)?.find_by_id(WINGET_PACKAGE_ID)?.is_some() {
+    } else if Catalog::open(index)?.find_winget_by_id(WINGET_PACKAGE_ID)?.is_some() {
         WingetAccess::Bootstrap
     } else {
         WingetAccess::Missing
@@ -368,7 +368,13 @@ pub(crate) async fn plan_with_dependencies(
                 } else if failed.contains(&key) {
                     nodes[i].failed.get_or_insert(format!("dependência {} falhou", d.id));
                 } else if !dependency_satisfied(&installed, &d) {
-                    match cat.find_by_id(&d.id)? {
+                    // Um pacote do winget só puxa dependências do winget.
+                    let dep = if nodes[i].planned.source == WINGET_SOURCE {
+                        cat.find_winget_by_id(&d.id)?
+                    } else {
+                        cat.find_by_id(&d.id)?
+                    };
+                    match dep {
                         Some(pkg) => {
                             let for_winget = parent_is_winget && pkg.id.eq_ignore_ascii_case(WINGET_PACKAGE_ID);
                             nodes[i].planned.job.after.push(pkg.id.clone());
@@ -493,10 +499,20 @@ pub async fn install(
         let cat = Catalog::open(&index)?;
         let ids: Vec<String> = resolved.iter().map(|(_, p)| p.id.clone()).collect();
         let present = detect_ids(&cat, &apps, &ids)?;
+        let certain = detect_ids_certain(&cat, &apps, &ids)?;
         for (input, mut pkg) in resolved {
             let managed = db.get(&pkg.id).is_some();
+            if let Some(m) = db.get(&pkg.id).filter(|m| !args.force && !m.source.eq_ignore_ascii_case(pkg.source())) {
+                failures.push((
+                    pkg.id.clone(),
+                    format!("instalado de {}, mas agora vem de {}", m.source, pkg.source()),
+                    Some(format!("ulpio install --force {} aceita a troca", pkg.id)),
+                ));
+                continue;
+            }
             let wanted = versions.get(&input);
-            let found = present
+            // Adotar o app errado faria o `update` e o `remove` mexerem nele: só com certeza.
+            let found = if managed { &present } else { &certain }
                 .get(&pkg.id.to_lowercase())
                 .cloned()
                 .or_else(|| managed.then(|| legacy_portable(paths, &pkg.id)).flatten());
@@ -523,6 +539,16 @@ pub async fn install(
                         pkg.id
                     ),
                     None,
+                ));
+            } else if let Some(m) = db.get(&pkg.id).filter(|m| !m.pinned && wanted.is_some_and(|v| *v != pkg.latest_version)) {
+                let m = ManagedPackage { pinned: true, auto_pinned: false, ..m.clone() };
+                db.upsert(m);
+                adopted = true;
+                skipped.push(format!(
+                    "{}: já instalado; {} nesta versão (ulpio unpin {} solta)",
+                    pkg.id,
+                    if args.dry_run { "seria fixado" } else { "fixado" },
+                    pkg.id
                 ));
             } else if managed {
                 skipped.push(format!("{}: já gerenciado pelo Ulpio", pkg.id));
@@ -618,7 +644,9 @@ impl OnInstalled for SaveToDb {
                 if let Some((pinned, auto_pinned)) = pins {
                     (m.pinned, m.auto_pinned) = (pinned, auto_pinned);
                 }
-                m.source = p.source.clone();
+                if !p.is_dep {
+                    m.source = p.source.clone();
+                }
                 m
             }
             None if p.is_dep => return Ok(()),

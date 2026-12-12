@@ -30,3 +30,20 @@ async fn no_connection_says_so_in_one_sentence() {
     assert!(e.starts_with("sem conexão com 127.0.0.1; confira a internet ("), "{e}");
     assert!(!e.contains("error sending request"), "{e}");
 }
+
+/// Conexão cortada no meio do corpo: a falha mais comum num download grande.
+#[tokio::test]
+async fn body_cut_in_the_middle_is_retried() {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/a", l.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        for body in ["metade", "corpo inteiro"] {
+            let (mut c, _) = l.accept().unwrap();
+            let _ = c.read(&mut [0; 2048]).unwrap();
+            write!(c, "HTTP/1.1 200 OK\r\ncontent-length: 13\r\nconnection: close\r\n\r\n{body}").unwrap();
+        }
+    });
+    assert_eq!(get_bytes(&reqwest::Client::new(), &url).await.unwrap(), b"corpo inteiro");
+    server.join().unwrap();
+}
