@@ -147,15 +147,14 @@ fn failure_during_the_swap_restores_everything() {
     t.install("tool", &[("tool.exe", b"v1"), ("tool.dll", b"d")]).unwrap();
     std::fs::write(t.app().join("dados.db"), "meus dados").unwrap();
     let before = t.bin();
-    // Um diretório no lugar do link novo faz a criação falhar no fim da troca.
     let zip = t.d.path().join("b.zip");
     let mut z = zip::ZipWriter::new(std::fs::File::create(&zip).unwrap());
     z.start_file("tool.exe", zip::write::SimpleFileOptions::default()).unwrap();
     z.write_all(b"v2").unwrap();
     z.finish().unwrap();
     let f = |alias: &str| PortableFile { rel_path: Some("tool.exe".into()), alias: alias.into() };
-    // O mesmo alias duas vezes: o segundo link não pode ser criado.
-    assert!(portable::install(&t.paths, ID, &[f("tool"), f("TOOL")], &zip, true).is_err());
+    // Nome longo demais para o NTFS: o segundo comando falha no fim da troca, com o primeiro já criado.
+    assert!(portable::install(&t.paths, ID, &[f("tool"), f(&"x".repeat(300))], &zip, true).is_err());
     assert_eq!(read(t.app().join("tool.exe")), "v1");
     assert_eq!(read(t.app().join("dados.db")), "meus dados");
     assert_eq!(t.bin(), before);
