@@ -243,6 +243,7 @@ pub struct InstallerSwitches {
     pub silent: Option<String>,
     pub silent_with_progress: Option<String>,
     pub custom: Option<String>,
+    pub upgrade: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -256,6 +257,9 @@ pub struct NestedFile {
 #[serde(rename_all = "PascalCase")]
 pub struct AppsAndFeaturesEntry {
     pub display_version: Option<String>,
+    /// Tipo da entrada registrada, quando difere do instalador (um exe que embrulha um MSI).
+    #[serde(default, deserialize_with = "lenient")]
+    pub installer_type: Option<InstallerType>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -280,6 +284,8 @@ pub struct Installer {
     #[serde(default, deserialize_with = "lenient")]
     pub elevation_requirement: Option<Elevation>,
     pub require_explicit_upgrade: Option<bool>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub upgrade_behavior: Option<String>,
     pub installer_success_codes: Option<Vec<i64>>,
     pub product_code: Option<String>,
     pub commands: Option<Vec<String>>,
@@ -307,6 +313,8 @@ pub struct Manifest {
     #[serde(default, deserialize_with = "lenient")]
     pub elevation_requirement: Option<Elevation>,
     pub require_explicit_upgrade: Option<bool>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub upgrade_behavior: Option<String>,
     pub installer_success_codes: Option<Vec<i64>>,
     pub product_code: Option<String>,
     pub commands: Option<Vec<String>>,
@@ -449,6 +457,12 @@ pub struct EffectiveInstaller {
     pub sha256: [u8; 32],
     pub silent: Option<String>,
     pub custom: Option<String>,
+    /// Argumentos a mais quando o instalador roda por cima de uma versão antiga.
+    pub upgrade: Option<String>,
+    /// `UpgradeBehavior: deny`: o instalador não atualiza por cima.
+    pub denies_upgrade: bool,
+    /// `AppsAndFeaturesEntries[].InstallerType`: o que o instalador registra no Windows.
+    pub registers: Vec<InstallerType>,
     pub elevation: Option<Elevation>,
     pub success_codes: Vec<i64>,
     pub commands: Vec<String>,
@@ -519,6 +533,20 @@ impl Manifest {
             sha256,
             silent: sw(|s| &s.silent),
             custom: sw(|s| &s.custom),
+            upgrade: sw(|s| &s.upgrade),
+            denies_upgrade: i
+                .upgrade_behavior
+                .as_ref()
+                .or(self.upgrade_behavior.as_ref())
+                .is_some_and(|b| b.eq_ignore_ascii_case("deny")),
+            registers: i
+                .apps_and_features_entries
+                .as_ref()
+                .or(self.apps_and_features_entries.as_ref())
+                .into_iter()
+                .flatten()
+                .filter_map(|e| e.installer_type.clone())
+                .collect(),
             elevation: i.elevation_requirement.or(self.elevation_requirement),
             success_codes: i
                 .installer_success_codes

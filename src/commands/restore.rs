@@ -187,6 +187,7 @@ pub async fn restore(
         ignore_hash: ignore_set(args.ignore_hash.as_deref(), &planned),
         done_verb: "instalados",
         hint_command: Some("restore"),
+        previous: Default::default(),
     };
     let hook = SaveToDb {
         db: Mutex::new(db),

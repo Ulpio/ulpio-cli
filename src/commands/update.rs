@@ -2,7 +2,7 @@
 //! reinstala por cima os pacotes desatualizados, no mesmo escopo da instalação existente.
 
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -130,6 +130,7 @@ pub async fn update(
     let winget = if sys.winget_available() { WingetAccess::Available } else { WingetAccess::Missing };
     let mut running: Option<Vec<PathBuf>> = None;
     let mut planned: Vec<Planned> = Vec::new();
+    let mut previous = HashMap::new();
     for (o, m) in outdated.into_iter().zip(manifests) {
         let id = o.pkg.id.clone();
         let m = match m {
@@ -165,7 +166,21 @@ pub async fn update(
                     skipped.push(format!("{id}: se atualiza sozinho"));
                     continue;
                 }
-                (build_job_for_scope(&m, &inst, Some(scope)).or_else(&fallback), inst.default_install_location)
+                if inst.denies_upgrade {
+                    let reason = format!("o instalador não atualiza por cima; rode ulpio remove {id} e ulpio install {id}");
+                    if o.named {
+                        failures.push((id, reason, None));
+                    } else {
+                        skipped.push(format!("{id}: {reason}"));
+                    }
+                    continue;
+                }
+                let mut job = build_job_for_scope(&m, &inst, Some(scope)).or_else(&fallback);
+                if let (Ok(InstallJob { action: JobAction::Run { raw_args, .. }, .. }), Some(extra)) = (&mut job, &inst.upgrade) {
+                    raw_args.push(' ');
+                    raw_args.push_str(extra.trim());
+                }
+                (job, inst.default_install_location)
             }
             // Na atualização em massa, falta de instalador compatível com a instalação é pulo, não falha.
             Err(SelectError::NoInstallerForScope(s)) if !o.named => {
@@ -204,6 +219,9 @@ pub async fn update(
             via_winget(&job),
             if job.elevated { "admin" } else { "user" }
         );
+        if let Some(v) = o.installed {
+            previous.insert(id.to_lowercase(), v);
+        }
         planned.push(Planned { input: o.input, name: o.pkg.name, job, line, is_dep: false });
     }
 
@@ -224,6 +242,7 @@ pub async fn update(
         ignore_hash: ignore_set(args.ignore_hash.as_deref(), &planned),
         done_verb: "atualizados",
         hint_command: Some("update"),
+        previous,
     };
     let problems = Problems { failures, skipped };
     let mass = args.pkgs.is_empty();

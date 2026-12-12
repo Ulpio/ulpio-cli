@@ -571,6 +571,7 @@ pub async fn install(
         ignore_hash: ignore_set(args.ignore_hash.as_deref(), &planned),
         done_verb: "instalados",
         hint_command: Some("install"),
+        previous: Default::default(),
     };
     let problems = Problems { failures, skipped };
     let hook = SaveToDb {

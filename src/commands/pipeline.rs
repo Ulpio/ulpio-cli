@@ -8,7 +8,7 @@ use anyhow::Result;
 
 use crate::catalog::index::Catalog;
 use crate::commands::install::SystemOps;
-use crate::detect::left_no_trace;
+use crate::detect::{detect_ids, left_no_trace};
 use crate::download::{DownloadEvent, DownloadFailure, DownloadOptions, spawn_downloads};
 use crate::elevate::{ElevationError, Executor};
 use crate::exec::arp::PortableArp;
@@ -44,6 +44,8 @@ pub struct Problems {
 }
 
 pub struct RunOptions {
+    /// Versão instalada de cada pacote (ID em minúsculas) que está sendo atualizado.
+    pub previous: HashMap<String, String>,
     pub yes: bool,
     pub dry_run: bool,
     /// Downloads simultâneos (`downloads` da configuração).
@@ -154,6 +156,34 @@ async fn unregistered(paths: &Paths, sys: &dyn SystemOps, before: &[ArpEntry], i
     }
 }
 
+/// Dos `ids` (atualizados por instaladores comuns), os que continuam na versão de antes, dando um
+/// tempo aos que registram a nova depois de sair.
+async fn unchanged(paths: &Paths, sys: &dyn SystemOps, previous: &HashMap<String, String>, ids: &[String]) -> Vec<String> {
+    let ids: Vec<String> = ids.iter().filter(|id| previous.contains_key(&id.to_lowercase())).cloned().collect();
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let deadline = Instant::now() + sys.registration_wait();
+    loop {
+        let same: Vec<String> = Catalog::open(&paths.index_db())
+            .and_then(|cat| detect_ids(&cat, &sys.installed_apps(), &ids))
+            .map(|now| {
+                ids.iter()
+                    .filter(|id| {
+                        let k = id.to_lowercase();
+                        now.get(&k).is_some_and(|d| d.version.as_ref() == previous.get(&k))
+                    })
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        if same.is_empty() || Instant::now() >= deadline {
+            return same;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn execute(
     paths: &Paths,
@@ -200,6 +230,8 @@ pub async fn execute(
     let mut installed_lines: Vec<String> = Vec::new();
     let mut installed_count = 0usize;
     let mut no_trace: Vec<String> = Vec::new();
+    let mut not_updated: Vec<String> = Vec::new();
+    let mut rebooting: Vec<String> = Vec::new();
     if !planned.is_empty() {
         let runs_installer = |p: &Planned| matches!(p.job.action, JobAction::Run { .. });
         let before = if planned.iter().any(runs_installer) { sys.installed_apps() } else { Vec::new() };
@@ -262,6 +294,7 @@ pub async fn execute(
                         line.push_str(" (auto-pin)");
                     }
                     if reboot {
+                        rebooting.push(id.clone());
                         line.push_str(" (reinicialização necessária)");
                     }
                     if hash_ignored {
@@ -276,6 +309,8 @@ pub async fn execute(
             }
         }
         no_trace = unregistered(paths, sys, &before, &ran).await;
+        ran.retain(|id| !rebooting.contains(id));
+        not_updated = unchanged(paths, sys, &opts.previous, &ran).await;
         // Falha ao gravar o estado não impede o resumo: vira uma linha de falha (exit 1).
         for e in tee.hook_errors.into_inner().unwrap() {
             failures.push(("packages.toml".into(), e, None));
@@ -298,6 +333,12 @@ pub async fn execute(
     for id in &no_trace {
         ui.line(&format!(
             "aviso: o instalador de {id} terminou sem erro, mas o app não apareceu em Apps & Features; confira se ele foi instalado"
+        ));
+    }
+    for id in &not_updated {
+        ui.line(&format!(
+            "aviso: o instalador de {id} terminou sem erro, mas o Windows ainda mostra a versão {}; feche o app e tente de novo, ou use ulpio pin {id}",
+            opts.previous[&id.to_lowercase()]
         ));
     }
     report_problems(ui, &failures[shown_failures..], if skipped_shown { &[] } else { &skipped });

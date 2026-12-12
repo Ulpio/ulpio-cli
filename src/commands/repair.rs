@@ -98,6 +98,7 @@ pub async fn repair(
         ignore_hash: ignore_set(None, &planned),
         done_verb: "instalados",
         hint_command: None,
+        previous: Default::default(),
     };
     let run = pipeline::execute(
         paths,

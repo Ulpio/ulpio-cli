@@ -707,6 +707,7 @@ fn planned_go() -> Vec<Planned> {
 
 fn run_opts(yes: bool, dry_run: bool) -> RunOptions {
     RunOptions {
+        previous: Default::default(),
         yes,
         dry_run,
         concurrency: 1,

@@ -694,3 +694,57 @@ async fn held_unmanaged_package_is_not_updated() {
         assert!(sys.exec.calls.lock().unwrap().is_empty(), "{t}");
     }
 }
+
+/// VC++ 2010: o instalador é um exe, mas a entrada no Windows é a do MSI que ele embrulha.
+#[tokio::test]
+async fn exe_that_registers_an_msi_is_updated() {
+    let e = env().await;
+    let mut p = go();
+    p.extra = "AppsAndFeaturesEntries:\n- DisplayName: Go\n  InstallerType: msi\n";
+    mount(&e, &p).await;
+    manage(&e, &[("GoLang.Go", false)]);
+    let installed = ArpEntry { msi: true, ..go_entry("1.21.0", Scope::Machine) };
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![installed]));
+    update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    assert!(ui.text().contains("Pronto: 1 atualizados"), "{}", ui.text());
+}
+
+/// O instalador saiu com 0, mas a versão não mudou: o resumo avisa em vez de só dizer "atualizado".
+#[tokio::test]
+async fn unchanged_version_is_reported() {
+    let e = env().await;
+    mount(&e, &go()).await;
+    manage(&e, &[("GoLang.Go", false)]);
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![go_entry("1.21.0", Scope::Machine)]));
+    update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert!(t.contains("aviso: o instalador de GoLang.Go terminou sem erro, mas o Windows ainda mostra a versão 1.21.0"), "{t}");
+}
+
+#[tokio::test]
+async fn package_that_denies_upgrades_is_not_installed_over() {
+    let e = env().await;
+    let mut p = no_download(go());
+    p.extra = "UpgradeBehavior: deny\n";
+    mount(&e, &p).await;
+    manage(&e, &[("GoLang.Go", false)]);
+    for (pkgs, code) in [(&[][..], 0), (&["GoLang.Go"][..], 1)] {
+        let (ui, sys) = (MemUi::yes(), sys_with(vec![go_entry("1.21.0", Scope::Machine)]));
+        assert_eq!(update(&e.paths, &e.src, args(pkgs), &NeverChooser, &ui, &sys).await.unwrap(), code, "{}", ui.text());
+        assert!(ui.text().contains("não atualiza por cima; rode ulpio remove GoLang.Go"), "{}", ui.text());
+    }
+}
+
+#[tokio::test]
+async fn upgrade_switches_are_added() {
+    let e = env().await;
+    let mut p = go();
+    p.kind = Kind::Inno;
+    p.extra = "InstallerSwitches:\n  Upgrade: /UPGRADE=1\n";
+    mount(&e, &p).await;
+    manage(&e, &[("GoLang.Go", false)]);
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![go_entry("1.21.0", Scope::User)]));
+    update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+    let a = sys.local_args.lock().unwrap().clone();
+    assert!(a.len() == 1 && a[0].ends_with(" /UPGRADE=1"), "{a:?} {}", ui.text());
+}
