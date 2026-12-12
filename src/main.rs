@@ -47,6 +47,7 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
         let lock = ulpio::lock::acquire(&paths, || eprintln!(":: aguardando outro ulpio terminar..."))?;
         // O cache e os logs não crescem para sempre: sai o que ninguém usa há um mês.
         ulpio::clean::clean(&paths, Some(ulpio::clean::KEEP), false);
+        ulpio::sync::migrate_base(&paths)?;
         Some(lock)
     } else {
         None

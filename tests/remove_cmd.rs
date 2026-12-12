@@ -147,7 +147,7 @@ async fn not_installed_but_managed_is_only_dropped_from_list() {
     let code = remove(&e.paths, &e.src, args(&["jqlang.jq"]), &NeverChooser, &ui, &sys, WAIT).await.unwrap();
     let t = ui.text();
     assert_eq!(code, 0, "{t}");
-    assert!(t.contains("  - jqlang.jq não estava instalado; removido da lista"), "{t}");
+    assert!(t.contains("  - jqlang.jq removido da lista; a instalação não foi encontrada no Windows"), "{t}");
     assert_eq!(sys.start_calls.load(Ordering::SeqCst), 0);
     assert!(sys.local_uninstalls.lock().unwrap().is_empty());
     assert!(sys.exec.uninstalls.lock().unwrap().is_empty());
@@ -260,7 +260,7 @@ async fn dry_run_changes_nothing() {
     assert_eq!(code, 0, "{t}");
     assert!(t.contains("  - jqlang.jq 1.7.1 [user]"), "{t}");
     assert!(t.contains("  - 7zip.7zip 26.06 [admin]"), "{t}");
-    assert!(t.contains("  - Git.Git (não instalado: só sai da lista)"), "{t}");
+    assert!(t.contains("  - Git.Git (instalação não encontrada: só sai da lista)"), "{t}");
     assert!(t.contains(":: 3 pacotes, 1 exigem admin (1 UAC)"), "{t}");
     assert!(!t.contains("removido"), "{t}");
     assert_eq!(sys.start_calls.load(Ordering::SeqCst), 0);

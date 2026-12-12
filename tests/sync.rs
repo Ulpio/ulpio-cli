@@ -233,3 +233,47 @@ fn export_to_sync_path_merges_but_explicit_file_does_not() {
     ulpio::commands::export::export(&paths, Some(file.clone()), &ui).unwrap();
     assert_eq!(ids_in(&file), ["SQLite.SQLite"]);
 }
+
+/// A segunda gravação não trata os pacotes dos outros PCs como "removidos aqui".
+#[test]
+fn packages_of_other_machines_survive_every_write() {
+    let (_d, paths, target) = sync_env();
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    std::fs::write(&target, "format = 1\n[[package]]\nid = \"Git.Git\"\nsource = \"winget\"\n").unwrap();
+    set_local(&paths, &["SQLite.SQLite"]);
+    write_sync(&paths, &MemUi::default());
+    set_local(&paths, &["SQLite.SQLite", "jqlang.jq"]);
+    write_sync(&paths, &MemUi::default());
+    assert_eq!(ids_in(&target), ["Git.Git", "jqlang.jq", "SQLite.SQLite"]);
+    set_local(&paths, &["SQLite.SQLite"]);
+    write_sync(&paths, &MemUi::default());
+    assert_eq!(ids_in(&target), ["Git.Git", "SQLite.SQLite"]);
+}
+
+/// A base gravada até a v0.5.0 mistura os pacotes dos outros PCs: não apaga nada.
+#[test]
+fn base_from_v0_5_0_is_ignored() {
+    let (_d, paths, target) = sync_env();
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    std::fs::write(&target, "format = 1\n[[package]]\nid = \"Git.Git\"\nsource = \"winget\"\n").unwrap();
+    std::fs::write(paths.sync_base_file(), format!("target = '{}'\nids = [\"Git.Git\"]\n", target.display())).unwrap();
+    set_local(&paths, &["SQLite.SQLite"]);
+    write_sync(&paths, &MemUi::default());
+    assert_eq!(ids_in(&target), ["Git.Git", "SQLite.SQLite"]);
+}
+
+/// Primeiro comando depois de atualizar da v0.5.0: um `remove` tira da lista o pacote daqui, e só ele.
+#[test]
+fn base_from_v0_5_0_is_migrated_before_a_remove() {
+    let (_d, paths, target) = sync_env();
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    let list = "format = 1\n[[package]]\nid = \"Git.Git\"\nsource = \"winget\"\n[[package]]\nid = \"jqlang.jq\"\nsource = \"winget\"\n";
+    std::fs::write(&target, list).unwrap();
+    set_local(&paths, &["jqlang.jq"]);
+    std::fs::write(paths.sync_base_file(), format!("target = '{}'\nids = [\"Git.Git\", \"jqlang.jq\"]\n", target.display())).unwrap();
+    ulpio::sync::migrate_base(&paths).unwrap();
+    ulpio::sync::migrate_base(&paths).unwrap(); // já convertida: não muda nada
+    set_local(&paths, &[]);
+    write_sync(&paths, &MemUi::default());
+    assert_eq!(ids_in(&target), ["Git.Git"]);
+}

@@ -47,6 +47,11 @@ impl Paths {
         self.root.join("apps")
     }
 
+    /// O que o Ulpio extraiu de cada portátil ([`crate::exec::portable_files`]).
+    pub fn portable_files_dir(&self) -> PathBuf {
+        self.root.join("portable")
+    }
+
     pub fn bin_dir(&self) -> PathBuf {
         self.root.join("bin")
     }
