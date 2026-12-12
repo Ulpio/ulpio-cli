@@ -155,12 +155,12 @@ async fn running_app_is_skipped() {
 #[tokio::test]
 async fn manifest_arp_version_counts_as_current() {
     let e = env().await;
-    let mut p = no_download(sqlite(portable_zip()));
+    let mut p = no_download(go());
     p.version = "2025.1";
     p.extra = "AppsAndFeaturesEntries:\n- DisplayVersion: \"25.1.0\"\n";
     mount(&e, &p).await;
-    manage(&e, &[("SQLite.SQLite", false)]);
-    let (ui, sys) = (MemUi::yes(), sys_with(vec![sqlite_entry(Some("25.1.0"))]));
+    manage(&e, &[("GoLang.Go", false)]);
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![go_entry("25.1.0", Scope::Machine)]));
     let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
     assert_eq!(code, 0, "{}", ui.text());
     assert!(ui.text().contains(":: Nada para atualizar"), "{}", ui.text());
@@ -178,17 +178,17 @@ fn set_index_arp(e: &Env, id: &str, min: &str, max: &str) {
 #[tokio::test]
 async fn older_arp_version_is_updated_even_if_raw_number_is_higher() {
     let e = env().await;
-    let mut p = sqlite(portable_zip());
+    let mut p = go();
     p.version = "3.45.10";
     p.extra = "AppsAndFeaturesEntries:\n- DisplayVersion: \"3.45.10150.0\"\n";
     mount(&e, &p).await;
-    set_index_arp(&e, "SQLite.SQLite", "3.45.10150.0", "3.45.10150.0");
-    manage(&e, &[("SQLite.SQLite", false)]);
-    let (ui, sys) = (MemUi::yes(), sys_with(vec![sqlite_entry(Some("3.45.7150.0"))]));
+    set_index_arp(&e, "GoLang.Go", "3.45.10150.0", "3.45.10150.0");
+    manage(&e, &[("GoLang.Go", false)]);
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![go_entry("3.45.7150.0", Scope::Machine)]));
     let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
     let t = ui.text();
     assert_eq!(code, 0, "{t}");
-    assert!(t.contains("SQLite.SQLite  3.45.7150.0 → 3.45.10"), "{t}");
+    assert!(t.contains("GoLang.Go  3.45.7150.0 → 3.45.10"), "{t}");
     assert!(t.contains("Pronto: 1 atualizados"), "{t}");
 }
 
@@ -197,13 +197,13 @@ async fn older_arp_version_is_updated_even_if_raw_number_is_higher() {
 #[tokio::test]
 async fn newer_arp_version_is_not_downgraded() {
     let e = env().await;
-    let mut p = no_download(sqlite(portable_zip()));
+    let mut p = no_download(go());
     p.version = "2025.1";
     p.extra = "AppsAndFeaturesEntries:\n- DisplayVersion: \"251.100.0\"\n";
     mount(&e, &p).await;
-    set_index_arp(&e, "SQLite.SQLite", "251.100.0", "251.100.0");
-    manage(&e, &[("SQLite.SQLite", false)]);
-    let (ui, sys) = (MemUi::yes(), sys_with(vec![sqlite_entry(Some("251.200.0"))]));
+    set_index_arp(&e, "GoLang.Go", "251.100.0", "251.100.0");
+    manage(&e, &[("GoLang.Go", false)]);
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![go_entry("251.200.0", Scope::Machine)]));
     let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
     assert_eq!(code, 0, "{}", ui.text());
     assert!(ui.text().contains(":: Nada para atualizar"), "{}", ui.text());
@@ -213,15 +213,36 @@ async fn newer_arp_version_is_not_downgraded() {
 #[tokio::test]
 async fn manifest_arp_version_newer_than_catalog_is_not_downgraded() {
     let e = env().await;
-    let mut p = no_download(sqlite(portable_zip()));
+    let mut p = no_download(go());
     p.version = "2025.1";
     p.extra = "AppsAndFeaturesEntries:\n- DisplayVersion: \"251.100.0\"\n";
     mount(&e, &p).await;
-    manage(&e, &[("SQLite.SQLite", false)]);
-    let (ui, sys) = (MemUi::yes(), sys_with(vec![sqlite_entry(Some("251.200.0"))]));
+    manage(&e, &[("GoLang.Go", false)]);
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![go_entry("251.200.0", Scope::Machine)]));
     let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
     assert_eq!(code, 0, "{}", ui.text());
     assert!(ui.text().contains(":: Nada para atualizar"), "{}", ui.text());
+}
+
+/// Um portátil registra a versão do pacote: a versão que o manifest declara para Apps e Recursos
+/// (a do MSI do mesmo app) não o deixa "em dia" nem o reinstala a cada `update`.
+#[tokio::test]
+async fn portable_is_compared_only_with_the_package_version() {
+    for (installed, updates) in [("2025.1", false), ("2024.3", true)] {
+        let e = env().await;
+        let mut p = sqlite(portable_zip());
+        p.version = "2025.1";
+        p.extra = "AppsAndFeaturesEntries:\n- DisplayVersion: \"251.100.0\"\n";
+        mount(&e, &p).await;
+        set_index_arp(&e, "SQLite.SQLite", "251.100.0", "251.100.0");
+        manage(&e, &[("SQLite.SQLite", false)]);
+        let (ui, sys) = (MemUi::yes(), sys_with(vec![sqlite_entry(Some(installed))]));
+        let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
+        let t = ui.text();
+        assert_eq!(code, 0, "{t}");
+        assert_eq!(t.contains("Pronto: 1 atualizados"), updates, "{t}");
+        assert_eq!(t.contains(":: Nada para atualizar"), !updates, "{t}");
+    }
 }
 
 #[tokio::test]
@@ -425,7 +446,11 @@ async fn legacy_portable_without_arp_entry_is_reinstalled() {
     let e = env().await;
     mount(&e, &sqlite(portable_zip())).await;
     manage(&e, &[("SQLite.SQLite", false)]);
-    std::fs::create_dir_all(e.paths.apps_dir().join("SQLite.SQLite")).unwrap();
+    let app = e.paths.apps_dir().join("SQLite.SQLite");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::create_dir_all(e.paths.bin_dir()).unwrap();
+    std::fs::write(app.join("sqlite3.exe"), "v0").unwrap();
+    std::fs::hard_link(app.join("sqlite3.exe"), e.paths.bin_dir().join("sqlite3.exe")).unwrap();
     let (ui, sys) = (MemUi::yes(), sys_with(vec![]));
     let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
     let t = ui.text();
@@ -445,7 +470,11 @@ async fn legacy_portable_respects_pin() {
     let e = env().await;
     mount(&e, &no_download(sqlite(portable_zip()))).await;
     manage(&e, &[("SQLite.SQLite", true)]);
-    std::fs::create_dir_all(e.paths.apps_dir().join("SQLite.SQLite")).unwrap();
+    let app = e.paths.apps_dir().join("SQLite.SQLite");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::create_dir_all(e.paths.bin_dir()).unwrap();
+    std::fs::write(app.join("sqlite3.exe"), "v0").unwrap();
+    std::fs::hard_link(app.join("sqlite3.exe"), e.paths.bin_dir().join("sqlite3.exe")).unwrap();
     let (ui, sys) = (MemUi::yes(), sys_with(vec![]));
     let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
     assert_eq!(code, 0, "{}", ui.text());

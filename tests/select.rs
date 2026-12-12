@@ -401,3 +401,25 @@ fn locale_rank_orders_like_winget() {
     assert_eq!(locale_rank(Some("pt-BR"), ""), 4);
     assert_eq!(locale_rank(Some("en-US"), ""), 3);
 }
+
+/// Alguns manifests trazem o `.exe` no nome do comando: o link seria `yq.exe.exe`.
+#[test]
+fn command_alias_drops_the_exe_suffix() {
+    let alias_of = |body: &str| {
+        let y = format!(
+            "PackageIdentifier: A.B\nPackageVersion: '1'\nInstallers:\n- Architecture: x64\n{body}  InstallerUrl: https://x/a\n  InstallerSha256: {}\n",
+            "0".repeat(64)
+        );
+        let m = parse_manifest(&y).unwrap();
+        let i = select_installer(&m, Arch::X64, None).unwrap();
+        match build_job(&m, &i).unwrap().action {
+            JobAction::Portable { files, .. } => files[0].alias.clone(),
+            a => panic!("{a:?}"),
+        }
+    };
+    assert_eq!(alias_of("  InstallerType: portable\n  Commands:\n  - yq.EXE\n"), "yq");
+    assert_eq!(
+        alias_of("  InstallerType: zip\n  NestedInstallerType: portable\n  NestedInstallerFiles:\n  - RelativeFilePath: yq_win.exe\n    PortableCommandAlias: yq.exe\n"),
+        "yq"
+    );
+}

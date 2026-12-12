@@ -125,7 +125,7 @@ pub fn read_entries(base: &RegKey, scope: Scope, wow32: bool) -> Vec<ArpEntry> {
             display_name,
             display_version: str_value(&k, "DisplayVersion"),
             publisher: str_value(&k, "Publisher"),
-            install_location: str_value(&k, "InstallLocation").map(PathBuf::from),
+            install_location: str_value(&k, "InstallLocation").map(|s| PathBuf::from(s.trim_matches('"'))),
             display_icon: str_value(&k, "DisplayIcon").map(|s| parse_icon(&s)),
             scope,
             ulpio_id: str_value(&k, "UlpioPackageId"),
@@ -179,8 +179,13 @@ fn is_locale(tok: &str) -> bool {
         && b.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
-/// `1.2.3`, `v2.1`, `go1.27.4`: prefixo opcional de letras, depois dígitos e pontos (com ao menos um ponto).
+/// `1.2.3`, `v2.1`, `go1.27.4`, `1.330.1-44697`: prefixo opcional de letras, depois dígitos e
+/// pontos (com ao menos um ponto) e, opcional, `-` ou `+` com o número do build.
 fn is_version(tok: &str) -> bool {
+    let tok = match tok.split_once(['-', '+']) {
+        Some((v, build)) if !build.is_empty() && build.bytes().all(|b| b.is_ascii_digit()) => v,
+        _ => tok,
+    };
     let rest = tok.trim_start_matches(|c: char| c.is_ascii_alphabetic());
     rest.starts_with(|c: char| c.is_ascii_digit())
         && rest.contains('.')

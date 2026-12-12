@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
+use crate::exec::portable_files;
 use crate::paths::{Paths, safe_segment};
 use crate::select::PortableFile;
 use crate::shim::{SHIM_EXT, read_shim, write_shim};
@@ -105,19 +106,23 @@ pub fn install(paths: &Paths, job_id: &str, files: &[PortableFile], src: &Path, 
         targets.push((alias, target));
     }
 
+    // A versão nova vai para uma pasta à parte e só troca de lugar com a antiga depois de
+    // extraída e conferida: um zip ruim ou um disco cheio não deixam o usuário sem o app.
+    let apps = paths.apps_dir();
+    std::fs::create_dir_all(&apps)?;
+    std::fs::create_dir_all(paths.bin_dir())?;
+    recover(&apps, id);
+    remove_leftovers(&apps, &paths.bin_dir(), id);
+
     let mut owned = Vec::new();
     collect_identities(&dest, &mut owned);
     for (alias, _) in &targets {
         check_alias_free(&paths.bin_dir().join(format!("{alias}.exe")), alias, &owned, &dest)?;
     }
+    let links = owned_links(paths, id);
 
-    // A versão nova vai para uma pasta à parte e só troca de lugar com a antiga depois de
-    // extraída e conferida: um zip ruim ou um disco cheio não deixam o usuário sem o app.
-    let apps = paths.apps_dir();
-    std::fs::create_dir_all(&apps)?;
-    remove_leftovers(&apps, id);
-    let staging = apps.join(format!(".new-{id}-{}", std::process::id()));
-    let staged = (|| -> Result<()> {
+    let staging = staging_dir(&apps, id);
+    let staged = (|| {
         std::fs::create_dir_all(&staging)?;
         if from_zip {
             extract_zip(src, &staging)?;
@@ -133,58 +138,137 @@ pub fn install(paths: &Paths, job_id: &str, files: &[PortableFile], src: &Path, 
                 bail!("arquivo não encontrado após a instalação: {}", target.display());
             }
         }
-        Ok(())
+        // O que o app gravou na própria pasta acompanha a versão nova.
+        let record = portable_files::snapshot(&staging)?;
+        let mine = portable_files::user_files(paths, id, &dest, &links)?;
+        portable_files::carry(&mine, &dest, &staging)?;
+        Ok(record)
     })();
-    if let Err(e) = staged {
-        let _ = std::fs::remove_dir_all(&staging);
-        return Err(e);
-    }
-    let old = apps.join(format!(".old-{id}-{}", std::process::id()));
-    if dest.exists()
-        && let Err(e) = std::fs::rename(&dest, &old)
-    {
-        let _ = std::fs::remove_dir_all(&staging);
-        return Err(e).with_context(|| format!("substituindo {} (algum arquivo dele está em uso?)", dest.display()));
-    }
-    if let Err(e) = std::fs::rename(&staging, &dest) {
-        let _ = std::fs::rename(&old, &dest);
-        let _ = std::fs::remove_dir_all(&staging);
-        return Err(e).with_context(|| format!("instalando em {}", dest.display()));
-    }
-    let _ = std::fs::remove_dir_all(&old);
-
-    std::fs::create_dir_all(paths.bin_dir())?;
-    for (alias, target) in &targets {
-        let link = paths.bin_dir().join(format!("{alias}.exe"));
-        let shim = link.with_extension(SHIM_EXT);
-        for old in [&link, &shim] {
-            if old.exists() {
-                std::fs::remove_file(old).with_context(|| format!("removendo {}", old.display()))?;
+    let record = match staged {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(e);
+        }
+    };
+    let alone = |target: &Path| {
+        let rel = target.strip_prefix(&dest).expect("alvo dentro do diretório do app");
+        !(from_zip && needs_shim(&staging.join(rel)))
+    };
+    let kinds: Vec<bool> = targets.iter().map(|(_, t)| alone(t)).collect();
+    swap(paths, id, &staging, &links, || {
+        for ((alias, target), alone) in targets.iter().zip(&kinds) {
+            let link = paths.bin_dir().join(format!("{alias}.exe"));
+            if *alone {
+                std::fs::hard_link(target, &link).with_context(|| format!("criando link {}", link.display()))?;
+            } else {
+                make_shim(&paths.bin_dir(), alias, &link, target)?;
             }
         }
-        if from_zip && needs_shim(target) {
-            make_shim(&paths.bin_dir(), alias, &link, target)?;
-        } else {
-            std::fs::hard_link(target, &link).with_context(|| format!("criando link {}", link.display()))?;
+        Ok(())
+    })?;
+    // Sem o registro, o próximo update decide pelas datas dos arquivos.
+    let _ = portable_files::save_record(paths, id, &record);
+    Ok(())
+}
+
+fn staging_dir(apps: &Path, id: &str) -> PathBuf {
+    apps.join(format!(".new-{id}-{}", std::process::id()))
+}
+
+/// Põe `staging` no lugar de `apps\<id>` e troca os comandos: tira `links` de `bin\` (renomear
+/// funciona até com o exe rodando, apagar não) e chama `relink` para criar os novos. Qualquer
+/// falha desfaz tudo e devolve a versão anterior.
+fn swap(paths: &Paths, id: &str, staging: &Path, links: &[PathBuf], relink: impl FnOnce() -> Result<()>) -> Result<()> {
+    let apps = paths.apps_dir();
+    let (bin, dest) = (paths.bin_dir(), apps.join(id));
+    let old = apps.join(format!(".old-{id}-{}", std::process::id()));
+    let mut aside: Vec<(&PathBuf, PathBuf)> = Vec::new();
+    let (mut had_old, mut swapped) = (false, false);
+    let record = portable_files::take_record(paths, id);
+    let result = (|| -> Result<()> {
+        for (n, l) in links.iter().enumerate() {
+            let to = bin.join(format!("{ASIDE_PREFIX}{}-{n}-{id}", std::process::id()));
+            std::fs::rename(l, &to).with_context(|| format!("substituindo {}", l.display()))?;
+            aside.push((l, to));
         }
+        if dest.exists() {
+            std::fs::rename(&dest, &old)
+                .with_context(|| format!("substituindo {} (algum arquivo dele está em uso?)", dest.display()))?;
+            had_old = true;
+        }
+        std::fs::rename(staging, &dest).with_context(|| format!("instalando em {}", dest.display()))?;
+        swapped = true;
+        relink()
+    })();
+    if let Err(e) = result {
+        if swapped {
+            for l in owned_links(paths, id) {
+                let _ = std::fs::remove_file(l);
+            }
+            let _ = std::fs::rename(&dest, staging);
+        }
+        if had_old {
+            let _ = std::fs::rename(&old, &dest);
+        }
+        let _ = std::fs::remove_dir_all(staging);
+        for (l, to) in aside {
+            let _ = std::fs::rename(to, l);
+        }
+        if let Some(r) = record {
+            let _ = portable_files::save_record(paths, id, &r);
+        }
+        return Err(e);
+    }
+    let _ = std::fs::remove_dir_all(&old);
+    for (_, to) in aside {
+        // Ainda rodando: sai na próxima instalação.
+        let _ = std::fs::remove_file(to);
     }
     Ok(())
 }
 
-/// Pastas `.new-<id>-*` e `.old-<id>-*` de uma instalação interrompida (queda, Ctrl-C duplo).
-fn remove_leftovers(apps: &Path, id: &str) {
-    let Ok(rd) = std::fs::read_dir(apps) else { return };
-    for e in rd.flatten() {
-        let name = e.file_name().to_string_lossy().to_lowercase();
-        let lid = id.to_lowercase();
-        let ours = [".new-", ".old-"].iter().any(|p| {
-            name.strip_prefix(p)
+/// Comandos antigos tirados de `bin\` durante uma troca (sem extensão `.exe`: não são comandos).
+const ASIDE_PREFIX: &str = ".ulpio-old-";
+
+/// Pastas `.new-<id>-<pid>` ou `.old-<id>-<pid>` de `apps\`.
+fn leftovers(apps: &Path, id: &str, prefix: &str) -> Vec<PathBuf> {
+    let Ok(rd) = std::fs::read_dir(apps) else { return Vec::new() };
+    let lid = id.to_lowercase();
+    rd.flatten()
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().to_lowercase();
+            name.strip_prefix(prefix)
                 .and_then(|r| r.strip_prefix(&lid))
                 .and_then(|r| r.strip_prefix('-'))
                 .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
-        });
-        if ours {
-            let _ = std::fs::remove_dir_all(e.path());
+        })
+        .map(|e| e.path())
+        .collect()
+}
+
+/// Queda no meio da troca: a versão antiga saiu do lugar e a nova não entrou. Volta a antiga, que
+/// tem os arquivos do usuário.
+fn recover(apps: &Path, id: &str) {
+    let dest = apps.join(id);
+    if !dest.exists()
+        && let Some(old) = leftovers(apps, id, ".old-").first()
+    {
+        let _ = std::fs::rename(old, &dest);
+    }
+}
+
+/// Sobras de uma instalação interrompida (queda, Ctrl-C duplo) ou de comandos que rodavam.
+fn remove_leftovers(apps: &Path, bin: &Path, id: &str) {
+    for prefix in [".new-", ".old-"] {
+        for p in leftovers(apps, id, prefix) {
+            let _ = std::fs::remove_dir_all(p);
+        }
+    }
+    let Ok(rd) = std::fs::read_dir(bin) else { return };
+    for e in rd.flatten() {
+        if e.file_name().to_string_lossy().starts_with(ASIDE_PREFIX) {
+            let _ = std::fs::remove_file(e.path());
         }
     }
 }
@@ -239,18 +323,28 @@ pub fn owned_links(paths: &Paths, id: &str) -> Vec<PathBuf> {
 }
 
 /// Remove `apps/{id}` e os links de `bin/` que apontam para arquivos dele; links de outros
-/// programas ficam intactos. Diretório ausente não é erro. O diretório sai primeiro: se o app
-/// estiver travado, os links continuam no lugar.
+/// programas ficam intactos. Diretório ausente não é erro. Os arquivos do usuário
+/// ([`portable_files::user_files`]) continuam em `apps/{id}`. App travado: nada muda.
 pub fn uninstall(paths: &Paths, id: &str) -> Result<()> {
     let id = safe_segment(id)?;
-    let dest = paths.apps_dir().join(id);
+    let apps = paths.apps_dir();
+    recover(&apps, id);
+    let dest = apps.join(id);
     if !dest.exists() {
         return Ok(());
     }
+    remove_leftovers(&apps, &paths.bin_dir(), id);
     let links = owned_links(paths, id);
-    std::fs::remove_dir_all(&dest).with_context(|| format!("removendo {}", dest.display()))?;
-    for p in links {
-        std::fs::remove_file(&p).with_context(|| format!("removendo {}", p.display()))?;
+    let mine = portable_files::user_files(paths, id, &dest, &links)?;
+    let staging = staging_dir(&apps, id);
+    let staged = std::fs::create_dir_all(&staging)
+        .map_err(anyhow::Error::from)
+        .and_then(|()| portable_files::carry(&mine, &dest, &staging));
+    if let Err(e) = staged {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e);
     }
+    swap(paths, id, &staging, &links, || Ok(()))?;
+    let _ = std::fs::remove_dir(&dest); // só se ficou vazia
     Ok(())
 }

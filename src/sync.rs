@@ -86,12 +86,13 @@ pub fn read_list_file(path: &std::path::Path) -> Result<String> {
     decode_text(bytes)
 }
 
-/// O que esta máquina gravou na lista sincronizada da última vez.
+/// Os pacotes desta máquina quando ela gravou a lista sincronizada pela última vez. Até a v0.5.0
+/// o campo era `ids` e tinha a lista inteira, com os pacotes dos outros PCs: é ignorado.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct SyncBase {
     target: std::path::PathBuf,
     #[serde(default)]
-    ids: Vec<String>,
+    local: Vec<String>,
 }
 
 /// IDs da base, se ela for deste `target` (trocar o sync-path zera a base).
@@ -100,7 +101,7 @@ fn load_base(paths: &Paths, target: &std::path::Path) -> std::collections::HashS
         .ok()
         .and_then(|t| toml::from_str::<SyncBase>(&t).ok())
         .filter(|b| b.target.as_os_str().eq_ignore_ascii_case(target.as_os_str()))
-        .map(|b| b.ids.iter().map(|i| i.to_lowercase()).collect())
+        .map(|b| b.local.iter().map(|i| i.to_lowercase()).collect())
         .unwrap_or_default()
 }
 
@@ -142,11 +143,12 @@ pub fn write_sync(paths: &Paths, ui: &dyn Ui) -> Option<usize> {
     };
     let base = load_base(paths, &target);
     let result = PackageDb::load(&paths.packages_file()).and_then(|db| {
+        let local: Vec<String> = db.packages.iter().map(|p| p.id.clone()).collect();
         let list = merge(export_of(&db), remote, &base);
         atomic_write(&target, &render(&list)?)?;
-        let ids: Vec<String> = list.packages.into_iter().map(|p| p.id).collect();
-        let n = ids.len();
-        let base = toml::to_string(&SyncBase { target: target.clone(), ids })?;
+        let n = list.packages.len();
+        // Só o que é desta máquina: um pacote de outro PC nunca foi "removido aqui".
+        let base = toml::to_string(&SyncBase { target: target.clone(), local })?;
         atomic_write(&paths.sync_base_file(), &base)?;
         Ok(n)
     });
