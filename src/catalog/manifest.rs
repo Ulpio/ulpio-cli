@@ -41,7 +41,7 @@ pub async fn fetch_version_entry(
     pkg: &CatalogPackage,
 ) -> Result<VersionEntry> {
     let url = pkg.version_data_url(&src.base_url);
-    let bytes = get_bytes(client, &url).await?;
+    let bytes = crate::net::get_bytes(client, &url).await?;
     // `packages.hash` do índice é o SHA256 do arquivo versionData bruto.
     let got = Sha256::digest(&bytes);
     if got.as_slice() != pkg.hash {
@@ -82,7 +82,7 @@ pub async fn fetch_manifest(
         return parse_bytes(&bytes);
     }
     let url = format!("{}/{}", src.base_url.trim_end_matches('/'), e.rel_path);
-    let bytes = get_bytes(client, &url).await?;
+    let bytes = crate::net::get_bytes(client, &url).await?;
     let got = Sha256::digest(&bytes);
     if got.as_slice() != e.sha256 {
         bail!("SHA256 do manifest diverge: esperado {}, obtido {}", hex::encode(e.sha256), hex::encode(got));
@@ -103,12 +103,6 @@ fn write_cache(cached: &Path, bytes: &[u8]) -> std::io::Result<()> {
         let _ = std::fs::remove_file(&tmp);
     }
     r
-}
-
-async fn get_bytes(client: &reqwest::Client, url: &str) -> Result<Vec<u8>> {
-    let r = client.get(url).send().await.with_context(|| format!("GET {url}"))?;
-    let r = r.error_for_status().with_context(|| format!("GET {url}"))?;
-    Ok(r.bytes().await?.to_vec())
 }
 
 /// `rP` vem da rede: só aceita caminhos relativos sem `..`, para não escapar do cache.

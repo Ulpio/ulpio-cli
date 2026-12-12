@@ -196,11 +196,11 @@ async fn concurrency_is_capped() {
 }
 
 #[tokio::test]
-async fn retries_once_then_fails() {
+async fn retries_then_fails() {
     let server = MockServer::start().await;
     Mock::given(method("GET")).and(path("/a.exe"))
         .respond_with(ResponseTemplate::new(500))
-        .expect(2).mount(&server).await;
+        .expect(3).mount(&server).await;
     let dir = tempdir().unwrap();
     let paths = Paths::with_root(dir.path().to_path_buf());
     let j = job("Acme.App", format!("{}/a.exe", server.uri()), b"good");
@@ -281,4 +281,16 @@ async fn cancelled_download_removes_its_part_file() {
     tokio::time::timeout(Duration::from_secs(5), finished.recv()).await.expect("as tarefas não terminaram");
     assert!(!part.exists());
     server.abort();
+}
+
+/// 404 não é passageiro: falha na primeira tentativa, sem esperar.
+#[tokio::test]
+async fn missing_file_is_not_retried() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET")).respond_with(ResponseTemplate::new(404)).expect(1).mount(&server).await;
+    let dir = tempdir().unwrap();
+    let paths = Paths::with_root(dir.path().to_path_buf());
+    let j = job("Acme.App", format!("{}/a.exe", server.uri()), b"good");
+    let events = collect(spawn_downloads(reqwest::Client::new(), &paths, vec![j], opts(2, &[])).events).await;
+    assert!(matches!(terminal(&events)[0], DownloadEvent::Failed { .. }));
 }

@@ -73,11 +73,10 @@ fn hold_unmanaged(paths: &Paths, name: &str, on: bool) -> Result<Option<String>>
         return Ok(Some(format!("  * {name}: liberado para atualizar")));
     }
     let index = paths.index_db();
-    let id = match index.exists().then(|| Catalog::open(&index)).transpose()? {
-        Some(cat) => cat.find_by_id(name)?.map(|p| p.id),
-        None => None,
-    };
-    let Some(id) = id else { return Ok(None) };
+    if !index.exists() {
+        anyhow::bail!("não é gerenciado pelo Ulpio, e o catálogo ainda não foi baixado para conferir o ID; rode `ulpio repair catalog`");
+    }
+    let Some(id) = Catalog::open(&index)?.find_by_id(name)?.map(|p| p.id) else { return Ok(None) };
     if cfg.is_held(&id) {
         return Ok(Some(format!("  * {id}: já estava fixado")));
     }
