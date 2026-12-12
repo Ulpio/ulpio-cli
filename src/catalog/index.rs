@@ -10,6 +10,7 @@ use rusqlite::{Connection, OpenFlags, Row, params};
 
 use super::CatalogSource;
 use crate::paths::Paths;
+use crate::taps::Recipe;
 
 /// Idade máxima padrão do índice antes de baixar de novo.
 pub const DEFAULT_INDEX_MAX_AGE: Duration = Duration::from_secs(6 * 60 * 60);
@@ -24,9 +25,18 @@ pub struct CatalogPackage {
     /// Menor e maior versão de Apps e Recursos (`DisplayVersion`) da última versão, quando o
     /// manifest declara (`arp_min_version`/`arp_max_version` do índice).
     pub arp_versions: Vec<String>,
+    /// A tap de onde o pacote vem (`usuário/repositório`); `None`: o catálogo do winget.
+    pub tap: Option<String>,
 }
 
+/// `source` dos pacotes do catálogo do winget em `packages.toml` e na lista exportada.
+pub const WINGET_SOURCE: &str = "winget";
+
 impl CatalogPackage {
+    pub fn source(&self) -> &str {
+        self.tap.as_deref().unwrap_or(WINGET_SOURCE)
+    }
+
     /// `{base}/packages/{id}/{4 primeiros bytes do hash em hex}/versionData.mszyml`.
     pub fn version_data_url(&self, base: &str) -> String {
         format!(
@@ -40,6 +50,13 @@ impl CatalogPackage {
 
 pub struct Catalog {
     conn: Connection,
+    /// Pacotes das taps, sem os IDs que o índice já tem.
+    taps: Vec<TapPackage>,
+}
+
+struct TapPackage {
+    pkg: CatalogPackage,
+    recipe: Recipe,
 }
 
 // Linhas com `hash` NULL ou com tamanho diferente de 32 bytes são ignoradas pelas consultas
@@ -62,7 +79,7 @@ fn row_to_pkg(r: &Row) -> rusqlite::Result<(i64, CatalogPackage)> {
     }
     Ok((
         r.get(0)?,
-        CatalogPackage { id: r.get(1)?, name: r.get(2)?, moniker: r.get(3)?, latest_version: r.get(4)?, hash, arp_versions },
+        CatalogPackage { id: r.get(1)?, name: r.get(2)?, moniker: r.get(3)?, latest_version: r.get(4)?, hash, arp_versions, tap: None },
     ))
 }
 
@@ -80,7 +97,49 @@ impl Catalog {
         if major.as_deref() != Some("2") {
             bail!("versão de índice não suportada (majorVersion={:?}, esperado 2)", major);
         }
-        Ok(Catalog { conn })
+        let mut cat = Catalog { conn, taps: Vec::new() };
+        if let Some(dir) = path.parent() {
+            cat.load_taps(&dir.join("taps"))?;
+        }
+        Ok(cat)
+    }
+
+    /// O índice do winget tem prioridade; entre taps, a adicionada primeiro.
+    fn load_taps(&mut self, dir: &Path) -> Result<()> {
+        for tap in crate::taps::load_dir(dir) {
+            let mut latest: HashMap<String, Recipe> = HashMap::new();
+            for r in tap.recipes {
+                let key = r.id.to_lowercase();
+                if latest.get(&key).is_none_or(|cur| crate::version::compare(&r.version, &cur.version).is_gt()) {
+                    latest.insert(key, r);
+                }
+            }
+            for r in latest.into_values() {
+                if self.find_by_id(&r.id)?.is_some() {
+                    continue;
+                }
+                let pkg = CatalogPackage {
+                    id: r.id.clone(),
+                    name: r.name.clone(),
+                    moniker: r.moniker.clone(),
+                    latest_version: r.version.clone(),
+                    hash: [0; 32],
+                    arp_versions: r.arp_versions.clone(),
+                    tap: Some(tap.name.clone()),
+                };
+                self.taps.push(TapPackage { pkg, recipe: r });
+            }
+        }
+        self.taps.sort_by(|a, b| a.pkg.id.cmp(&b.pkg.id));
+        Ok(())
+    }
+
+    /// `found` do índice ou, se ele não tem resposta, os IDs das taps que casam.
+    fn or_taps(&self, found: Vec<String>, matches: impl Fn(&Recipe) -> bool) -> Vec<String> {
+        if !found.is_empty() {
+            return found;
+        }
+        self.taps.iter().filter(|t| matches(&t.recipe)).map(|t| t.pkg.id.clone()).collect()
     }
 
     /// Pacotes no índice (com hash válido, os que o Ulpio usa).
@@ -102,7 +161,10 @@ impl Catalog {
         let sql = format!("SELECT {COLS} FROM packages p WHERE {HASH_OK} AND p.id = ?1 COLLATE NOCASE LIMIT 1");
         let mut st = self.conn.prepare(&sql)?;
         let mut rows = st.query_map(params![id], row_to_pkg)?;
-        Ok(rows.next().transpose()?.map(|(_, p)| p))
+        if let Some((_, p)) = rows.next().transpose()? {
+            return Ok(Some(p));
+        }
+        Ok(self.taps.iter().find(|t| t.pkg.id.eq_ignore_ascii_case(id)).map(|t| t.pkg.clone()))
     }
 
     /// Compara o moniker sem diferenciar maiúsculas e ignorando hífens nos dois lados.
@@ -113,7 +175,12 @@ impl Catalog {
              AND lower(replace(p.moniker, '-', '')) = ?1 ORDER BY p.id"
         );
         let mut st = self.conn.prepare(&sql)?;
-        let v = st.query_map(params![norm], row_to_pkg)?.map(|r| r.map(|(_, p)| p)).collect::<Result<_, _>>()?;
+        let mut v: Vec<CatalogPackage> =
+            st.query_map(params![norm], row_to_pkg)?.map(|r| r.map(|(_, p)| p)).collect::<Result<_, _>>()?;
+        if v.is_empty() {
+            let same = |t: &&TapPackage| t.pkg.moniker.as_deref().is_some_and(|m| m.replace('-', "").to_lowercase() == norm);
+            v.extend(self.taps.iter().filter(same).map(|t| t.pkg.clone()));
+        }
         Ok(v)
     }
 
@@ -123,8 +190,9 @@ impl Catalog {
             "SELECT p.id FROM pfns2 c JOIN packages p ON p.rowid = c.package WHERE c.pfn = ?1 AND {HASH_OK} ORDER BY p.id"
         );
         let mut st = self.conn.prepare_cached(&sql)?;
-        let v = st.query_map(params![pfn.to_lowercase()], |r| r.get::<_, String>(0))?.collect::<Result<_, _>>()?;
-        Ok(v)
+        let pfn = pfn.to_lowercase();
+        let v = st.query_map(params![pfn], |r| r.get::<_, String>(0))?.collect::<Result<_, _>>()?;
+        Ok(self.or_taps(v, |r| r.pfns.contains(&pfn)))
     }
 
     /// Ids dos pacotes cujo ProductCode (guardado em minúsculas no índice) é `code`.
@@ -133,8 +201,9 @@ impl Catalog {
             "SELECT p.id FROM productcodes2 c JOIN packages p ON p.rowid = c.package              WHERE c.productcode = ?1 AND {HASH_OK} ORDER BY p.id"
         );
         let mut st = self.conn.prepare_cached(&sql)?;
-        let v = st.query_map(params![code.to_lowercase()], |r| r.get::<_, String>(0))?.collect::<Result<_, _>>()?;
-        Ok(v)
+        let code = code.to_lowercase();
+        let v = st.query_map(params![code], |r| r.get::<_, String>(0))?.collect::<Result<_, _>>()?;
+        Ok(self.or_taps(v, |r| r.product_codes.contains(&code)))
     }
 
     /// Ids dos pacotes presentes em `norm_names2` e `norm_publishers2` com os valores dados.
@@ -144,7 +213,7 @@ impl Catalog {
         );
         let mut st = self.conn.prepare_cached(&sql)?;
         let v = st.query_map(params![norm_name, norm_publisher], |r| r.get::<_, String>(0))?.collect::<Result<_, _>>()?;
-        Ok(v)
+        Ok(self.or_taps(v, |r| r.apps.iter().any(|(n, p)| n == norm_name && p == norm_publisher)))
     }
 
     pub fn search(&self, term: &str, limit: usize) -> Result<Vec<CatalogPackage>> {
@@ -183,6 +252,14 @@ impl Catalog {
         for (rowid, n) in counts {
             if let Some(r) = st.query_map(params![rowid], row_to_pkg)?.next() {
                 all.push((n, r?.1));
+            }
+        }
+        for t in &self.taps {
+            let texts = [Some(&t.pkg.id), Some(&t.pkg.name), t.pkg.moniker.as_ref()];
+            let texts: Vec<String> = texts.into_iter().flatten().map(|s| s.to_lowercase()).collect();
+            let n = tokens.iter().filter(|tok| texts.iter().chain(&t.recipe.keywords).any(|s| s.contains(*tok))).count();
+            if n > 0 {
+                all.push((n, t.pkg.clone()));
             }
         }
         // Candidatos: qualquer token. Pacotes que casam todos os tokens ganham mais pontos (10 por
@@ -238,6 +315,17 @@ pub async fn ensure_index(
     src: &CatalogSource,
     max_age: Duration,
 ) -> Result<PathBuf> {
+    let db = ensure_winget_index(client, paths, src, max_age).await?;
+    crate::taps::refresh(client, paths, max_age).await;
+    Ok(db)
+}
+
+async fn ensure_winget_index(
+    client: &reqwest::Client,
+    paths: &Paths,
+    src: &CatalogSource,
+    max_age: Duration,
+) -> Result<PathBuf> {
     let db = paths.index_db();
     // Um índice que não abre (corrompido) não serve nem como reserva: baixa de novo.
     let existing = std::fs::metadata(&db).ok().filter(|_| Catalog::open(&db).is_ok());
@@ -276,13 +364,14 @@ pub async fn ensure_index(
 pub async fn refresh_index(client: &reqwest::Client, paths: &Paths, src: &CatalogSource) -> Result<PathBuf> {
     download_index(client, paths, src).await?;
     let _ = std::fs::remove_file(paths.catalog_dir().join("index.failed"));
+    crate::taps::refresh(client, paths, Duration::ZERO).await;
     Ok(paths.index_db())
 }
 
 /// Depois de uma falha ao atualizar o índice, quanto tempo esperar antes de tentar de novo.
 pub const REFRESH_BACKOFF: Duration = Duration::from_secs(30 * 60);
 
-fn is_recent(p: &Path, within: Duration) -> bool {
+pub(crate) fn is_recent(p: &Path, within: Duration) -> bool {
     std::fs::metadata(p)
         .and_then(|m| m.modified())
         .ok()

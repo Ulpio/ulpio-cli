@@ -16,6 +16,8 @@ pub struct VersionEntry {
     pub version: String,
     pub rel_path: String,
     pub sha256: [u8; 32],
+    /// Pacote de tap: o manifest já está aqui, sem nada a baixar.
+    pub yaml: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -36,15 +38,27 @@ struct RawEntry {
 /// Baixa e decodifica o `versionData` (sem cache; é pequeno) e devolve a entrada de `pkg.latest_version`.
 pub async fn fetch_version_entry(
     client: &reqwest::Client,
-    _paths: &Paths,
+    paths: &Paths,
     src: &CatalogSource,
     pkg: &CatalogPackage,
 ) -> Result<VersionEntry> {
+    if let Some(tap) = &pkg.tap {
+        let yaml = crate::taps::manifest_of(paths, tap, &pkg.id, &pkg.latest_version)?;
+        return Ok(VersionEntry { version: pkg.latest_version.clone(), rel_path: String::new(), sha256: [0; 32], yaml: Some(yaml) });
+    }
     find_entry(&fetch_version_data(client, src, pkg).await?, pkg)
 }
 
 /// Todas as versões do pacote no catálogo, da mais nova para a mais antiga.
-pub async fn fetch_versions(client: &reqwest::Client, src: &CatalogSource, pkg: &CatalogPackage) -> Result<Vec<String>> {
+pub async fn fetch_versions(
+    client: &reqwest::Client,
+    paths: &Paths,
+    src: &CatalogSource,
+    pkg: &CatalogPackage,
+) -> Result<Vec<String>> {
+    if let Some(tap) = &pkg.tap {
+        return crate::taps::versions_of(paths, tap, &pkg.id);
+    }
     Ok(newest_first(&parse_version_data(&fetch_version_data(client, src, pkg).await?)?))
 }
 
@@ -81,7 +95,7 @@ fn find_entry(yaml: &[u8], pkg: &CatalogPackage) -> Result<VersionEntry> {
         bail!("a versão {} não existe no catálogo; as mais novas: {}", pkg.latest_version, known.join(", "));
     };
     let e = vd.entries.into_iter().nth(i).expect("posição achada acima");
-    Ok(VersionEntry { version: e.v, rel_path: e.rp, sha256: parse_sha(&e.s256h).context("s256H inválido")? })
+    Ok(VersionEntry { version: e.v, rel_path: e.rp, sha256: parse_sha(&e.s256h).context("s256H inválido")?, yaml: None })
 }
 
 /// Baixa o manifest (`{base}/{rel_path}`), confere o SHA256 e guarda em `manifest_cache()/{rel_path}`.
@@ -93,6 +107,9 @@ pub async fn fetch_manifest(
     src: &CatalogSource,
     e: &VersionEntry,
 ) -> Result<Manifest> {
+    if let Some(yaml) = &e.yaml {
+        return parse_manifest(yaml);
+    }
     check_rel_path(&e.rel_path)?;
     let cached = paths.manifest_cache().join(&e.rel_path);
     if let Ok(bytes) = std::fs::read(&cached)
@@ -572,7 +589,7 @@ mod tests {
     use super::*;
 
     fn pkg(latest: &str) -> CatalogPackage {
-        CatalogPackage { id: "A.B".into(), name: "AB".into(), moniker: None, latest_version: latest.into(), hash: [0; 32], arp_versions: Vec::new() }
+        CatalogPackage { id: "A.B".into(), name: "AB".into(), moniker: None, latest_version: latest.into(), hash: [0; 32], arp_versions: Vec::new(), tap: None }
     }
 
     #[test]

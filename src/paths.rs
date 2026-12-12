@@ -31,6 +31,11 @@ impl Paths {
         self.root.join("catalog")
     }
 
+    /// As taps compiladas ([`crate::taps`]), ao lado do índice.
+    pub fn taps_dir(&self) -> PathBuf {
+        self.catalog_dir().join("taps")
+    }
+
     pub fn index_db(&self) -> PathBuf {
         self.catalog_dir().join("index.db")
     }

@@ -702,7 +702,7 @@ fn planned_go() -> Vec<Planned> {
         fallback_reason: None,
         after: Vec::new(),
     };
-    vec![Planned { input: "go".into(), name: "Go".into(), job, line: "  go → GoLang.Go (1.22.0) [user]".into(), is_dep: false }]
+    vec![Planned { input: "go".into(), name: "Go".into(), source: "winget".into(), job, line: "  go → GoLang.Go (1.22.0) [user]".into(), is_dep: false }]
 }
 
 fn run_opts(yes: bool, dry_run: bool) -> RunOptions {

@@ -200,6 +200,7 @@ pub(crate) async fn plan_one(
         .and_then(|inst| Ok((build_job(&manifest, &inst)?, inst.package_dependencies)));
     match chosen {
         Ok(planned) => Ok(planned),
+        Err(e) if pkg.tap.is_some() => Err(e.into()),
         Err(e) => match fallback_job(&manifest, &e, WingetMode::Install, manifest.scope) {
             Some(job) if winget != WingetAccess::Missing => match crate::exec::winget::args(&job) {
                 Some(_) if winget == WingetAccess::Bootstrap => {
@@ -291,7 +292,7 @@ pub(crate) async fn plan_with_dependencies(
         for ((input, pkg, parent), r) in level.into_iter().zip(results) {
             match r {
                 Ok((job, deps)) => {
-                    let line = match &parent {
+                    let mut line = match &parent {
                         Requester::Root => root_line(&input, &job),
                         Requester::WingetFor(p) => format!(
                             "  {} ({}){} [{}] (winget, para o fallback de {p})",
@@ -308,7 +309,11 @@ pub(crate) async fn plan_with_dependencies(
                             if job.elevated { "admin" } else { "user" }
                         ),
                     };
-                    let planned = Planned { input, name: pkg.name.clone(), job, line, is_dep: !matches!(parent, Requester::Root) };
+                    if let Some(tap) = &pkg.tap {
+                        line.push_str(&format!(" (tap {tap})"));
+                    }
+                    let source = pkg.source().to_string();
+                    let planned = Planned { input, name: pkg.name.clone(), source, job, line, is_dep: !matches!(parent, Requester::Root) };
                     nodes.push(Node { planned, deps, failed: None });
                 }
                 Err(e) => {
@@ -529,7 +534,7 @@ pub async fn install(
                 let hold = wanted.is_some_and(|v| *v != pkg.latest_version);
                 db.upsert(ManagedPackage {
                     id: pkg.id.clone(),
-                    source: "winget".into(),
+                    source: pkg.source().into(),
                     alias: (!input.eq_ignore_ascii_case(&pkg.id)).then(|| input.clone()),
                     pinned: auto || hold,
                     auto_pinned: auto && !hold,
@@ -613,6 +618,7 @@ impl OnInstalled for SaveToDb {
                 if let Some((pinned, auto_pinned)) = pins {
                     (m.pinned, m.auto_pinned) = (pinned, auto_pinned);
                 }
+                m.source = p.source.clone();
                 m
             }
             None if p.is_dep => return Ok(()),
@@ -620,7 +626,7 @@ impl OnInstalled for SaveToDb {
                 let (pinned, auto_pinned) = pins.unwrap_or((p.job.auto_pin, p.job.auto_pin));
                 ManagedPackage {
                     id: id.clone(),
-                    source: "winget".into(),
+                    source: p.source.clone(),
                     alias: (!p.input.eq_ignore_ascii_case(id)).then(|| p.input.clone()),
                     pinned,
                     auto_pinned,

@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::Result;
 
 use crate::catalog::CatalogSource;
-use crate::catalog::index::{Catalog, DEFAULT_INDEX_MAX_AGE, ensure_index};
+use crate::catalog::index::{Catalog, DEFAULT_INDEX_MAX_AGE, WINGET_SOURCE, ensure_index};
 use crate::commands::install::{SystemOps, http_client};
 use crate::config::Config;
 use crate::inventory;
@@ -131,7 +131,10 @@ pub async fn doctor(paths: &Paths, src: &CatalogSource, ui: &dyn Ui, sys: &dyn S
     if let (Some(db), Ok(cat)) = (&db, &cat) {
         for row in inventory::managed(cat, db, paths, sys)? {
             let id = &row.id;
-            if row.name.is_none() {
+            let tap = db.get(id).map(|p| p.source.as_str()).filter(|s| *s != WINGET_SOURCE);
+            if let (None, Some(tap)) = (&row.name, tap) {
+                r.warn(&format!("{id} vem da tap {tap}, que não está adicionada: não recebe atualizações"), &format!("ulpio tap add {tap}"));
+            } else if row.name.is_none() {
                 r.warn(&format!("{id} não está mais no catálogo: não recebe atualizações"), &format!("ulpio remove {id} tira da lista"));
             } else if !row.found {
                 r.warn(
