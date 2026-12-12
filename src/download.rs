@@ -48,6 +48,20 @@ pub enum DownloadEvent {
     Failed { package_id: String, reason: DownloadFailure },
 }
 
+/// Downloads em andamento.
+pub struct Downloads {
+    pub events: mpsc::Receiver<DownloadEvent>,
+    finished: mpsc::Receiver<()>,
+}
+
+impl Downloads {
+    /// Separa os eventos da espera: o segundo só recebe `None` quando todas as tarefas terminaram,
+    /// inclusive de apagar o `.part` dos downloads cancelados.
+    pub fn split(self) -> (mpsc::Receiver<DownloadEvent>, mpsc::Receiver<()>) {
+        (self.events, self.finished)
+    }
+}
+
 /// Inicia os downloads; exige um runtime tokio ativo. Cada job termina com exatamente
 /// um evento `Done` ou `Failed`; o canal fecha quando todos terminam. Jobs do winget não
 /// baixam nada (o winget baixa por conta própria): saem com `Done` e caminho vazio.
@@ -56,15 +70,19 @@ pub fn spawn_downloads(
     paths: &Paths,
     jobs: Vec<InstallJob>,
     opts: DownloadOptions,
-) -> mpsc::Receiver<DownloadEvent> {
-    let (tx, rx) = mpsc::channel(CHANNEL_CAPACITY);
+) -> Downloads {
+    let (tx, events) = mpsc::channel(CHANNEL_CAPACITY);
+    // Ninguém envia nada: o canal fecha quando a última tarefa solta o `alive`.
+    let (alive, finished) = mpsc::channel(1);
     let sem = Arc::new(Semaphore::new(opts.concurrency.max(1)));
     let ignore = Arc::new(opts.ignore_hash);
     let cache = paths.download_cache();
     for job in jobs {
         let (tx, sem, client, ignore, cache) =
             (tx.clone(), sem.clone(), client.clone(), ignore.clone(), cache.clone());
+        let alive = alive.clone();
         tokio::spawn(async move {
+            let _alive = alive;
             let id = job.package_id.clone();
             if matches!(job.action, JobAction::Winget { .. }) {
                 let _ = tx.send(DownloadEvent::Done { package_id: id, path: PathBuf::new(), hash_ignored: false }).await;
@@ -92,7 +110,7 @@ pub fn spawn_downloads(
             let _ = tx.send(ev).await;
         });
     }
-    rx
+    Downloads { events, finished }
 }
 
 fn net<E: std::fmt::Display>(e: E) -> DownloadFailure {
@@ -136,7 +154,12 @@ async fn run_job(
         if tx.is_closed() {
             return Err(DownloadFailure::Network("cancelado".into()));
         }
-        match fetch_to_part(client, job, &part_path, tx).await {
+        // Ctrl-C: larga o download na hora, mesmo com o servidor parado.
+        let fetched = tokio::select! {
+            r = fetch_to_part(client, job, &part_path, tx) => r,
+            _ = tx.closed() => Err(DownloadFailure::Network("cancelado".into())),
+        };
+        match fetched {
             Ok(actual) => {
                 let mismatch = actual != job.sha256;
                 if mismatch && !ignored {
@@ -184,9 +207,6 @@ async fn fetch_to_part(
     let mut stream = resp.bytes_stream();
     let (mut bytes, mut reported, mut last) = (0u64, 0u64, Instant::now());
     while let Some(chunk) = stream.next().await {
-        if tx.is_closed() {
-            return Err(DownloadFailure::Network("cancelado".into()));
-        }
         let chunk = chunk.map_err(|e| DownloadFailure::Network(format!("Falha durante o download: {e}")))?;
         hasher.update(&chunk);
         file.write_all(&chunk)
