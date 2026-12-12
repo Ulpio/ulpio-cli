@@ -91,7 +91,7 @@ async fn info_unmanaged_installed() {
     let mut sys = FakeSys::new(false);
     sys.installed = vec![entry("{9FEBB373-7C3F-4693-A296-BEBB83EDF4A4}", "Go Programming Language", Some("1.22.0"), Some("https://go.dev"), Scope::Machine)];
     let ui = MemUi::default();
-    let code = info(&e.paths, &e.src, "GoLang.Go", &NeverChooser, &ui, &sys).await.unwrap();
+    let code = info(&e.paths, &e.src, "GoLang.Go", false, &NeverChooser, &ui, &sys).await.unwrap();
     let t = ui.text();
     assert_eq!(code, 0, "{t}");
     assert!(t.contains("Gerenciado: não"), "{t}");
@@ -102,7 +102,7 @@ async fn info_unmanaged_installed() {
     let cfg = ulpio::config::Config { hold: vec!["golang.go".into()], ..Default::default() };
     cfg.save(&e.paths.config_file()).unwrap();
     let ui = MemUi::default();
-    info(&e.paths, &e.src, "GoLang.Go", &NeverChooser, &ui, &sys).await.unwrap();
+    info(&e.paths, &e.src, "GoLang.Go", false, &NeverChooser, &ui, &sys).await.unwrap();
     assert!(ui.text().contains("Fixado: sim"), "{}", ui.text());
 }
 
@@ -120,7 +120,7 @@ async fn list_and_info_show_legacy_portable_as_installed() {
     assert!(t.contains("SQLite.SQLite  versão desconhecida"), "{t}");
     assert!(!t.contains("não encontrado"), "{t}");
     let ui = MemUi::default();
-    info(&e.paths, &e.src, "SQLite.SQLite", &NeverChooser, &ui, &sys).await.unwrap();
+    info(&e.paths, &e.src, "SQLite.SQLite", false, &NeverChooser, &ui, &sys).await.unwrap();
     let t = ui.text();
     assert!(t.contains("Versão instalada: versão desconhecida"), "{t}");
 }
@@ -155,4 +155,13 @@ fn info_details_follow_the_user_language() {
     assert!(!pt.contains("Novidades"), "{pt}");
     let ja = show("ja-JP");
     assert!(ja.contains("Descrição: A tool[31m for x"), "{ja}");
+}
+
+#[tokio::test]
+async fn info_versions_lists_newest_first() {
+    let e = env().await;
+    fake::mount_versions(&e, &go(), &["1.9.0", "1.21.0"]).await;
+    let ui = MemUi::default();
+    info(&e.paths, &e.src, "GoLang.Go", true, &NeverChooser, &ui, &FakeSys::new(false)).await.unwrap();
+    assert_eq!(ui.text(), "1.22.0\n1.21.0\n1.9.0");
 }

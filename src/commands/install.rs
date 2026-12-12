@@ -15,7 +15,7 @@ use crate::catalog::index::{Catalog, CatalogPackage, DEFAULT_INDEX_MAX_AGE, ensu
 use crate::catalog::manifest::{PackageDependency, fetch_manifest, fetch_version_entry};
 use crate::commands::pipeline::{self, OnInstalled, Planned, Problems, RunOptions, via_winget};
 use crate::config::Config;
-use crate::detect::detect_ids;
+use crate::detect::{detect_ids, legacy_portable};
 use crate::elevate::{ElevationError, Executor, LocalExecutor};
 use crate::exec::winget::WINGET_PACKAGE_ID;
 use crate::exec::arp::{PortableArp, UNINSTALL_KEY, delete_portable_entry, write_portable_entry};
@@ -32,7 +32,7 @@ pub(crate) const MAX_DEP_DEPTH: usize = 4;
 
 #[derive(Debug, Clone, clap::Args)]
 pub struct InstallArgs {
-    /// Pacotes (ID, moniker, nome ou alias)
+    /// Pacotes (ID, moniker, nome ou alias); `pacote@versão` instala uma versão específica e a fixa
     #[arg(required = true, value_name = "PKGS")]
     pub pkgs: Vec<String>,
     /// Não pede confirmação nem escolha entre candidatos
@@ -44,6 +44,17 @@ pub struct InstallArgs {
     /// Mostra o plano e sai sem baixar nada
     #[arg(long)]
     pub dry_run: bool,
+    /// Instala de novo mesmo o que já está instalado
+    #[arg(long)]
+    pub force: bool,
+}
+
+/// `pacote@versão` → nome e versão. Nenhum ID do catálogo tem `@`.
+fn split_version(arg: &str) -> (String, Option<String>) {
+    match arg.trim().rsplit_once('@') {
+        Some((name, v)) if !name.trim().is_empty() && !v.trim().is_empty() => (name.trim().into(), Some(v.trim().into())),
+        _ => (arg.trim().into(), None),
+    }
 }
 
 /// Operações com efeito no sistema, abstraídas para os testes não tocarem no registro nem no UAC.
@@ -445,7 +456,8 @@ pub async fn install(
     let aliases_before = aliases.clone();
     let (resolved, unresolved) = {
         let cat = Catalog::open(&index)?;
-        let res = resolve_all(&cat, &aliases, &args.pkgs)?;
+        let names: Vec<String> = args.pkgs.iter().map(|a| split_version(a).0).collect();
+        let res = resolve_all(&cat, &aliases, &names)?;
         settle(res, chooser, &mut aliases)
     };
     if aliases != aliases_before {
@@ -457,28 +469,95 @@ pub async fn install(
     for (input, reason) in unresolved {
         failures.push((input, reason, None));
     }
-    let db = PackageDb::load(&paths.packages_file())?;
+    let versions: HashMap<String, String> =
+        args.pkgs.iter().map(|a| split_version(a)).filter_map(|(n, v)| Some((n, v?))).collect();
+    let mut db = PackageDb::load(&paths.packages_file())?;
     let mut skipped: Vec<String> = Vec::new();
     let mut to_plan = Vec::new();
-    for (input, pkg) in resolved {
-        if db.get(&pkg.id).is_some() {
-            skipped.push(format!("{}: já gerenciado pelo Ulpio", pkg.id));
-        } else {
-            to_plan.push((input, pkg));
+    let mut pins: HashMap<String, (bool, bool)> = HashMap::new();
+    let mut adopted = false;
+    // O que já está no PC não é instalado de novo: passa a ser gerenciado. E o que está na lista mas
+    // foi desinstalado por fora volta.
+    let apps = sys.installed_apps();
+    {
+        let cat = Catalog::open(&index)?;
+        let ids: Vec<String> = resolved.iter().map(|(_, p)| p.id.clone()).collect();
+        let present = detect_ids(&cat, &apps, &ids)?;
+        for (input, mut pkg) in resolved {
+            let managed = db.get(&pkg.id).is_some();
+            let wanted = versions.get(&input);
+            let found = present
+                .get(&pkg.id.to_lowercase())
+                .cloned()
+                .or_else(|| managed.then(|| legacy_portable(paths, &pkg.id)).flatten());
+            let Some(found) = found.filter(|_| !args.force) else {
+                if let Some(v) = wanted {
+                    if *v != pkg.latest_version {
+                        // Sem o pin, o próximo `ulpio update` desfaria a escolha.
+                        pins.insert(pkg.id.to_lowercase(), (true, false));
+                    }
+                    pkg.latest_version = v.clone();
+                }
+                to_plan.push((input, pkg));
+                continue;
+            };
+            let installed = found.version.as_deref();
+            if let Some(v) = wanted
+                && !installed.is_some_and(|i| crate::version::compare(i, v).is_eq())
+            {
+                failures.push((
+                    pkg.id.clone(),
+                    format!(
+                        "já instalado na versão {}; remova antes (ulpio remove {}) ou use --force para instalar por cima",
+                        installed.unwrap_or("desconhecida"),
+                        pkg.id
+                    ),
+                    None,
+                ));
+            } else if managed {
+                skipped.push(format!("{}: já gerenciado pelo Ulpio", pkg.id));
+            } else {
+                let arp: Vec<&str> = pkg.arp_versions.iter().map(String::as_str).collect();
+                let old = wanted.is_none()
+                    && installed.is_some_and(|i| crate::version::is_outdated(i, &pkg.latest_version, &arp) == Some(true));
+                let auto = crate::autopin::is_known_self_updating(&pkg.id);
+                let hold = wanted.is_some_and(|v| *v != pkg.latest_version);
+                db.upsert(ManagedPackage {
+                    id: pkg.id.clone(),
+                    source: "winget".into(),
+                    alias: (!input.eq_ignore_ascii_case(&pkg.id)).then(|| input.clone()),
+                    pinned: auto || hold,
+                    auto_pinned: auto && !hold,
+                });
+                adopted = true;
+                skipped.push(format!(
+                    "{}: já estava instalado{}; {} gerenciado pelo Ulpio{}",
+                    pkg.id,
+                    installed.map(|v| format!(" ({v})")).unwrap_or_default(),
+                    if args.dry_run { "passaria a ser" } else { "agora é" },
+                    if old { format!(" (há versão nova: ulpio update {})", pkg.id) } else { String::new() },
+                ));
+            }
         }
+    }
+    if adopted && !args.dry_run {
+        db.save(&paths.packages_file())
+            .with_context(|| format!("não foi possível gravar {}", paths.packages_file().display()))?;
     }
 
     let root_line = |input: &str, job: &InstallJob| {
         format!(
-            "  {input} → {} ({}){} [{}]",
+            "  {input} → {} ({}){} [{}]{}",
             job.package_id,
             job.version,
             via_winget(job),
-            if job.elevated { "admin" } else { "user" }
+            if job.elevated { "admin" } else { "user" },
+            if pins.contains_key(&job.package_id.to_lowercase()) { " (fixado nesta versão)" } else { "" }
         )
     };
     let planned =
-        plan_with_dependencies(&client, paths, src, &index, sys, ui, None, to_plan, root_line, &mut failures).await?;
+        plan_with_dependencies(&client, paths, src, &index, sys, ui, Some(&apps), to_plan, root_line, &mut failures)
+            .await?;
 
     let opts = RunOptions {
         yes: args.yes,
@@ -492,8 +571,8 @@ pub async fn install(
     let hook = SaveToDb {
         db: Mutex::new(db),
         file: paths.packages_file(),
-        changed: AtomicBool::new(false),
-        pins: HashMap::new(),
+        changed: AtomicBool::new(adopted && !args.dry_run),
+        pins,
     };
     let result = pipeline::execute(paths, &client, planned, problems, opts, ui, sys, &hook, started).await;
     if hook.changed.load(Ordering::SeqCst) {
@@ -509,7 +588,7 @@ pub(crate) struct SaveToDb {
     /// Marcado a cada pacote registrado: o comando reescreve a lista sincronizada no fim.
     pub changed: AtomicBool,
     /// ID minúsculo → `(pinned, auto_pinned)`: valores do arquivo do `restore`, que
-    /// substituem os do `job.auto_pin` e os já gravados. Vazio no `install`.
+    /// substituem os do `job.auto_pin` e os já gravados. No `install`, os de `pacote@versão`.
     pub pins: HashMap<String, (bool, bool)>,
 }
 

@@ -92,6 +92,9 @@ pub enum Command {
     Info {
         /// ID, moniker, nome ou alias
         pkg: String,
+        /// Lista as versões que o catálogo tem (para `ulpio install pacote@versão`)
+        #[arg(long)]
+        versions: bool,
     },
     /// Exporta a lista de pacotes (TOML) para um arquivo, `-` (tela) ou o sync-path
     Export {

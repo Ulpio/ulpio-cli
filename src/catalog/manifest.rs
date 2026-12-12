@@ -40,6 +40,21 @@ pub async fn fetch_version_entry(
     src: &CatalogSource,
     pkg: &CatalogPackage,
 ) -> Result<VersionEntry> {
+    find_entry(&fetch_version_data(client, src, pkg).await?, pkg)
+}
+
+/// Todas as versões do pacote no catálogo, da mais nova para a mais antiga.
+pub async fn fetch_versions(client: &reqwest::Client, src: &CatalogSource, pkg: &CatalogPackage) -> Result<Vec<String>> {
+    Ok(newest_first(&parse_version_data(&fetch_version_data(client, src, pkg).await?)?))
+}
+
+fn newest_first(vd: &VersionData) -> Vec<String> {
+    let mut v: Vec<String> = vd.entries.iter().map(|e| e.v.clone()).collect();
+    v.sort_by(|a, b| crate::version::compare(b, a));
+    v
+}
+
+async fn fetch_version_data(client: &reqwest::Client, src: &CatalogSource, pkg: &CatalogPackage) -> Result<Vec<u8>> {
     let url = pkg.version_data_url(&src.base_url);
     let bytes = crate::net::get_bytes(client, &url).await?;
     // `packages.hash` do índice é o SHA256 do arquivo versionData bruto.
@@ -51,17 +66,21 @@ pub async fn fetch_version_entry(
             hex::encode(got)
         );
     }
-    let yaml = mszip::decompress(&bytes).with_context(|| format!("decodificando {url}"))?;
-    find_entry(&yaml, pkg)
+    mszip::decompress(&bytes).with_context(|| format!("decodificando {url}"))
+}
+
+fn parse_version_data(yaml: &[u8]) -> Result<VersionData> {
+    serde_yaml::from_slice(yaml).context("versionData inválido")
 }
 
 fn find_entry(yaml: &[u8], pkg: &CatalogPackage) -> Result<VersionEntry> {
-    let vd: VersionData = serde_yaml::from_slice(yaml).context("versionData inválido")?;
-    let e = vd
-        .entries
-        .into_iter()
-        .find(|e| e.v == pkg.latest_version)
-        .with_context(|| format!("versão {} de {} ausente no versionData", pkg.latest_version, pkg.id))?;
+    let vd = parse_version_data(yaml)?;
+    let Some(i) = vd.entries.iter().position(|e| e.v.eq_ignore_ascii_case(&pkg.latest_version)) else {
+        let mut known = newest_first(&vd);
+        known.truncate(5);
+        bail!("a versão {} não existe no catálogo; as mais novas: {}", pkg.latest_version, known.join(", "));
+    };
+    let e = vd.entries.into_iter().nth(i).expect("posição achada acima");
     Ok(VersionEntry { version: e.v, rel_path: e.rp, sha256: parse_sha(&e.s256h).context("s256H inválido")? })
 }
 

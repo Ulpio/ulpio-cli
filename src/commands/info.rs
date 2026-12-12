@@ -4,7 +4,7 @@ use anyhow::Result;
 
 use crate::catalog::CatalogSource;
 use crate::catalog::index::{Catalog, CatalogPackage, DEFAULT_INDEX_MAX_AGE, ensure_index};
-use crate::catalog::manifest::{Manifest, fetch_manifest, fetch_version_entry};
+use crate::catalog::manifest::{Manifest, fetch_manifest, fetch_version_entry, fetch_versions};
 use crate::commands::install::{SystemOps, http_client};
 use crate::commands::update::UNKNOWN_VERSION;
 use crate::config::Config;
@@ -19,6 +19,7 @@ pub async fn info(
     paths: &Paths,
     src: &CatalogSource,
     name: &str,
+    versions: bool,
     chooser: &dyn Chooser,
     ui: &dyn Ui,
     sys: &dyn SystemOps,
@@ -41,6 +42,12 @@ pub async fn info(
     let Some((_, pkg)) = resolved.into_iter().next() else {
         return Ok(1);
     };
+    if versions {
+        for v in fetch_versions(&client, src, &pkg).await? {
+            ui.line(&v);
+        }
+        return Ok(0);
+    }
     let db = PackageDb::load(&paths.packages_file())?;
     let managed = db.get(&pkg.id);
     let detected = detect_ids(&cat, &sys.installed_apps(), std::slice::from_ref(&pkg.id))?;

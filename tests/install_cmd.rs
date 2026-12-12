@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 
 use fake::{
     Env, FakeExec, FakeSys, Kind, MemUi, Pkg, VCREDIST, VCREDIST_CODE, add_vcredist, env, go, lint, mount, portable_zip,
-    sqlite, vcredist,
+    mount_versions, sqlite, vcredist,
 };
 use ulpio::catalog::manifest::Scope;
 use ulpio::installed::ArpEntry;
@@ -21,7 +21,7 @@ use ulpio::select::{InstallJob, JobAction, Lane, WingetMode};
 use ulpio::state::{ManagedPackage, PackageDb};
 
 fn args(pkgs: &[&str]) -> InstallArgs {
-    InstallArgs { pkgs: pkgs.iter().map(|s| s.to_string()).collect(), yes: true, ignore_hash: None, dry_run: false }
+    InstallArgs { pkgs: pkgs.iter().map(|s| s.to_string()).collect(), yes: true, ignore_hash: None, dry_run: false, force: false }
 }
 
 #[tokio::test]
@@ -76,7 +76,8 @@ async fn already_managed_is_skipped() {
     let mut db = PackageDb::default();
     db.upsert(ManagedPackage { id: "SQLite.SQLite".into(), source: "winget".into(), alias: None, pinned: false, auto_pinned: false });
     db.save(&e.paths.packages_file()).unwrap();
-    let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
+    let (ui, mut sys) = (MemUi::yes(), FakeSys::new(false));
+    sys.installed = vec![sqlite_entry("3.45.0")];
     let code = install(&e.paths, &e.src, args(&["SQLite.SQLite"]), &NeverChooser, &ui, &sys).await.unwrap();
     assert_eq!(code, 0);
     let t = ui.text();
@@ -858,4 +859,121 @@ async fn portable_install_has_no_registration_warning() {
     let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
     install(&e.paths, &e.src, args(&["SQLite.SQLite"]), &NeverChooser, &ui, &sys).await.unwrap();
     assert!(!ui.text().contains("aviso: o instalador"), "{}", ui.text());
+}
+
+/// Entrada que o Ulpio grava para um portátil.
+fn sqlite_entry(ver: &str) -> ArpEntry {
+    ArpEntry {
+        key_name: "Ulpio_SQLite.SQLite".into(),
+        display_name: "SQLite".into(),
+        scope: Scope::User,
+        ulpio_id: Some("SQLite.SQLite".into()),
+        ..vcredist_entry(ver)
+    }
+}
+
+fn managed(id: &str, pinned: bool) -> ManagedPackage {
+    ManagedPackage { id: id.into(), source: "winget".into(), alias: Some("x".into()), pinned, auto_pinned: false }
+}
+
+/// Na lista, mas desinstalado por fora: o `install` o traz de volta, com alias e pin.
+#[tokio::test]
+async fn managed_but_missing_is_installed_again() {
+    let e = env().await;
+    mount(&e, &sqlite(portable_zip())).await;
+    PackageDb { packages: vec![managed("SQLite.SQLite", true)] }.save(&e.paths.packages_file()).unwrap();
+    let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
+    let code = install(&e.paths, &e.src, args(&["SQLite.SQLite"]), &NeverChooser, &ui, &sys).await.unwrap();
+    assert_eq!(code, 0, "{}", ui.text());
+    assert!(e.paths.bin_dir().join("sqlite3.exe").exists());
+    let db = PackageDb::load(&e.paths.packages_file()).unwrap();
+    assert_eq!(db.packages, vec![managed("SQLite.SQLite", true)]);
+}
+
+/// Já instalado por fora: passa a ser gerenciado, sem baixar nada.
+#[tokio::test]
+async fn already_installed_is_adopted() {
+    let e = env().await;
+    let mut p = sqlite(portable_zip());
+    p.expect_downloads = Some(0);
+    mount(&e, &p).await;
+    let (ui, mut sys) = (MemUi::yes(), FakeSys::new(false));
+    sys.installed = vec![sqlite_entry("3.40.0")];
+    let mut a = args(&["SQLite.SQLite"]);
+    a.dry_run = true;
+    install(&e.paths, &e.src, a, &NeverChooser, &ui, &sys).await.unwrap();
+    assert!(!e.paths.packages_file().exists(), "--dry-run não grava");
+
+    let ui = MemUi::yes();
+    let code = install(&e.paths, &e.src, args(&["SQLite.SQLite"]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("já estava instalado (3.40.0); agora é gerenciado") && t.contains("ulpio update SQLite.SQLite"), "{t}");
+    assert!(PackageDb::load(&e.paths.packages_file()).unwrap().get("SQLite.SQLite").is_some());
+}
+
+#[tokio::test]
+async fn force_reinstalls_what_is_present() {
+    let e = env().await;
+    let mut p = sqlite(portable_zip());
+    p.expect_downloads = Some(1);
+    mount(&e, &p).await;
+    let (ui, mut sys) = (MemUi::yes(), FakeSys::new(false));
+    sys.installed = vec![sqlite_entry("3.45.0")];
+    let mut a = args(&["SQLite.SQLite"]);
+    a.force = true;
+    let code = install(&e.paths, &e.src, a, &NeverChooser, &ui, &sys).await.unwrap();
+    assert_eq!(code, 0, "{}", ui.text());
+    assert!(ui.text().contains("1 instalados"), "{}", ui.text());
+}
+
+/// `pacote@versão`: instala aquela versão e a fixa, para o `update` não desfazer a escolha.
+#[tokio::test]
+async fn specific_version_is_installed_and_pinned() {
+    let e = env().await;
+    mount_versions(&e, &sqlite(portable_zip()), &["3.44.0", "3.43.1"]).await;
+    let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
+    let code = install(&e.paths, &e.src, args(&["sqlite@3.44.0"]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(t.contains("(3.44.0)") && t.contains("fixado nesta versão"), "{t}");
+    assert_eq!(sys.arp_calls.lock().unwrap()[0].version, "3.44.0");
+    let db = PackageDb::load(&e.paths.packages_file()).unwrap();
+    let p = db.get("SQLite.SQLite").unwrap();
+    assert!(p.pinned && !p.auto_pinned);
+    assert_eq!(p.alias.as_deref(), Some("sqlite"));
+}
+
+/// A última versão, mesmo pedida pelo número, não é fixada.
+#[tokio::test]
+async fn naming_the_latest_version_does_not_pin() {
+    let e = env().await;
+    mount(&e, &sqlite(portable_zip())).await;
+    let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
+    install(&e.paths, &e.src, args(&["sqlite@3.45.0"]), &NeverChooser, &ui, &sys).await.unwrap();
+    assert!(!PackageDb::load(&e.paths.packages_file()).unwrap().get("SQLite.SQLite").unwrap().pinned, "{}", ui.text());
+}
+
+#[tokio::test]
+async fn unknown_version_lists_the_newest_ones() {
+    let e = env().await;
+    mount_versions(&e, &sqlite(portable_zip()), &["3.9.0", "3.44.0"]).await;
+    let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
+    let code = install(&e.paths, &e.src, args(&["sqlite@9.9"]), &NeverChooser, &ui, &sys).await.unwrap();
+    assert_eq!(code, 1);
+    assert!(ui.text().contains("a versão 9.9 não existe no catálogo; as mais novas: 3.45.0, 3.44.0, 3.9.0"), "{}", ui.text());
+}
+
+/// Trocar a versão instalada exige decisão: instalar por cima pode falhar ou duplicar o app.
+#[tokio::test]
+async fn other_version_installed_is_refused_without_force() {
+    let e = env().await;
+    let mut p = sqlite(portable_zip());
+    p.expect_downloads = Some(0);
+    mount_versions(&e, &p, &["3.44.0"]).await;
+    let (ui, mut sys) = (MemUi::yes(), FakeSys::new(false));
+    sys.installed = vec![sqlite_entry("3.45.0")];
+    let code = install(&e.paths, &e.src, args(&["sqlite@3.44.0"]), &NeverChooser, &ui, &sys).await.unwrap();
+    assert_eq!(code, 1);
+    assert!(ui.text().contains("já instalado na versão 3.45.0") && ui.text().contains("--force"), "{}", ui.text());
 }
