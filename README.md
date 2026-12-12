@@ -31,3 +31,13 @@ O script baixa o `ulpio.exe` da última release, confere o SHA256, instala em `%
 | `ulpio repair catalog` | Baixa o índice do catálogo agora (ex.: depois de ficar sem rede; um índice corrompido também é baixado de novo sozinho) |
 
 Em `install`/`update`/`remove`/`restore`/`repair`: `-y/--yes` (sem confirmações) e `--dry-run` (só mostra o plano); em `install`/`update`/`restore`, `--ignore-hash [IDs...]` (tolera hash divergente do catálogo).
+
+## Testes
+
+Um comando roda o clippy, os testes do cargo e todos os aceites, estes num Windows Sandbox só, sem cliques (uns 25 minutos):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\test-all.ps1
+```
+
+Com `-Only catalogo,uac` rodam só esses aceites (os nomes estão em `tools\sandbox\accept-all.ps1`); `-SkipHost` pula o clippy e o cargo; `-Keep` deixa o Sandbox aberto no fim. O detalhe de cada aceite fica em `target\sandbox\out\accept-<nome>.txt`. Não feche a janela do Sandbox durante a rodada; perto do fim ele reinicia sozinho, com o UAC ligado, para o aceite `uac`.

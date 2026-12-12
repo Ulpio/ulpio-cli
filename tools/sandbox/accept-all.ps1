@@ -1,88 +1,108 @@
-# Dentro de um Sandbox NOVO (elevado, sem winget): aceite unico de P4 + P4.1 + criterio 10 da spec.
-#   C:\ulpio\accept-all.ps1   -> saida em C:\out\accept-all.txt
-# Nao cobre a fase B do P4 (bootstrap/auto-atualizacao contra o release real) nem UAC (o Sandbox ja roda elevado).
+# Dentro de um Sandbox NOVO: todos os aceites em sequencia, com o estado limpo entre eles.
+# Host: powershell -ExecutionPolicy Bypass -File tools\test-all.ps1 [-Only catalogo,uac]
+# Resumo em C:\out\accept-all.txt; o detalhe de cada um em C:\out\accept-<nome>.txt.
+# O `uac` e o ultimo: liga o UAC e reinicia o Sandbox. O LogonCommand roda este script de novo
+# depois do boot, e ele continua de C:\suite (que sobrevive a reinicializacao).
+param([string]$Only = '')
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
-[Console]::OutputEncoding = [Text.Encoding]::UTF8
-Start-Transcript -Path 'C:\out\accept-all.txt' -Force | Out-Null
-function Step($t) { Write-Host "`n===== $t =====" -ForegroundColor Cyan }
-function Timed($label, [scriptblock]$b) {
-  $t = Measure-Command { & $b | Out-Host }
-  Write-Host ("{0}: {1:n1}s exit={2}" -f $label, $t.TotalSeconds, $LASTEXITCODE)
+
+# nome, tempo maximo (min). A ordem importa: `fallback` precisa comecar sem winget e `update` usa o
+# winget que ele instala.
+$suite = @(
+  @('install-ps1', 5), @('catalogo', 5), @('fallback', 30), @('msix', 10), @('portable-shim', 10),
+  @('ctrl-c', 20), @('squirrel', 20), @('lista', 20), @('update', 40), @('nove', 40), @('release', 10),
+  @('uac', 15)
+)
+if ($Only) {
+  $want = @($Only -split '[,\s]+' | Where-Object { $_ })
+  $names = @($suite | ForEach-Object { $_[0] })
+  $unknown = @($want | Where-Object { $_ -notin $names })
+  if ($unknown) { "aceite desconhecido: $unknown (existem: $names)" | Tee-Object C:\out\progress.txt; exit 2 }
+  $suite = @($suite | Where-Object { $_[0] -in $want })
 }
 
-$u = 'C:\ulpio\ulpio.exe'
-$alias = "$env:LOCALAPPDATA\Microsoft\WindowsApps\winget.exe"
+$dir = 'C:\suite'
+$results = "$dir\results.csv"
+$progress = 'C:\out\progress.txt'
+$policy = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+$resumed = Test-Path "$dir\rebooted"
+$envKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
 
-Step '0. versao e estado inicial (sem winget)'
-& $u --version
-Write-Host ("winget no PATH: {0}" -f [bool](Get-Command winget -ErrorAction SilentlyContinue))
-Write-Host ("alias existe: {0}" -f (Test-Path $alias))
-
-Step '1. config update-scope ulpio (marca a 1a execucao como respondida)'
-& $u config update-scope ulpio | Out-Host
-
-# Fallback: zip com instalador Inno dentro (o Ulpio nao roda; o winget sim) e sem dependencias.
-# (drsaint.WixTool.Red exige o recurso NetFx3 do Windows, que o winget nao ativa no Sandbox;
-#  Greatis.DesktopSecretLock.Premium falhou no hash. ESBUnitConv: 1,3 MB, passou no accept-fallback.)
-$fb = 'ESBConsultancy.ESBUnitConv'
-
-Step 'P4.1-a. dry-run: deve mostrar "(winget, para o fallback de ...)"'
-Timed 'install --dry-run' { & $u install $fb jqlang.jq --dry-run }
-
-Step 'P4.1-b. install real: instala o winget e depois os pacotes (fallback real)'
-Timed 'install real' { & $u install $fb jqlang.jq -y }
-
-Step 'P4.1-c. verificacao pos-install'
-try { $v = & $alias --version 2>&1; Write-Host ("winget (alias) --version: {0}" -f $v) } catch { Write-Host "winget (alias) falhou: $_" }
-$cmd = Get-Command winget -ErrorAction SilentlyContinue
-if ($cmd) {
-  Write-Host ("Get-Command winget: {0}" -f $cmd.Source)
-  try { $v = & winget --version 2>&1; Write-Host ("winget --version: {0}" -f $v) } catch { Write-Host "winget falhou: $_" }
-} else { Write-Host 'Get-Command winget: NAO encontrado' }
-'Microsoft.DesktopAppInstaller', 'Microsoft.VCLibs.140.00.UWPDesktop', 'Microsoft.VCLibs.140.00', 'Microsoft.WindowsAppRuntime.1.8' |
-  ForEach-Object { Get-AppxPackage -Name $_ } | Select-Object Name, Version, PackageFamilyName | Format-Table -AutoSize | Out-Host
-& $u list | Out-Host
-
-Step 'P4.1-d. repair winget (esperado: ja funciona, exit 0)'
-Timed 'repair winget' { & $u repair winget }
-
-Step 'P4.1-e. repair winget --force -y (esperado: pronto, exit 0)'
-Timed 'repair winget --force' { & $u repair winget --force -y }
-try { $v = & $alias --version 2>&1; Write-Host ("winget (alias) --version apos --force: {0}" -f $v) } catch { Write-Host "winget (alias) falhou: $_" }
-
-Step 'P4-A1. MSIX + dependencia: Windows Terminal (depende de Microsoft.UI.Xaml.2.8)'
-'*WindowsTerminal*', '*UI.Xaml*' | ForEach-Object { Get-AppxPackage -Name $_ } | Select-Object Name, Version | Format-Table | Out-Host
-Timed 'install terminal' { & $u install microsoft.windowsterminal -y }
-'*WindowsTerminal*', '*UI.Xaml*' | ForEach-Object { Get-AppxPackage -Name $_ } | Select-Object Name, Version, PackageFamilyName | Format-Table | Out-Host
-& $u list | Out-Host
-& $u info microsoft.windowsterminal | Out-Host
-
-Step 'P4-A2. remove MSIX'
-Timed 'remove terminal' { & $u remove microsoft.windowsterminal -y }
-Write-Host ("Terminal ainda instalado: {0}" -f [bool](Get-AppxPackage Microsoft.WindowsTerminal))
-& $u list | Out-Host
-
-Step 'SPEC-10. criterio principal (9 pacotes)'
-# golang e claude-desktop sao ambiguos: com -y nao ha menu (no uso normal o usuario escolhe e o
-# Ulpio lembra), entao aqui vao os IDs exatos.
-$pkgs = 'discord','git','vscode','GoLang.Go','sqlite','zen-browser','Anthropic.Claude','claude-code','steam'
-Timed 'ulpio 9 pacotes' { & $u install @pkgs -y }
-if ($LASTEXITCODE -ne 0) {
-  Step 'SPEC-10b. repete com --ignore-hash (os ja instalados aparecem como ja gerenciados)'
-  Timed 'ulpio 9 pacotes --ignore-hash' { & $u install @pkgs --ignore-hash -y }
+if (-not $resumed) {
+  New-Item -ItemType Directory -Force $dir | Out-Null
+  Remove-Item C:\out\accept-*.txt, $progress -ErrorAction SilentlyContinue
+  $pathRaw = $envKey.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
 }
-& $u list | Out-Host
+function Say($t) { Write-Host $t; Add-Content $progress $t -Encoding utf8 }
 
-Step 'P4-A7. ulpio sem nada para atualizar'
-Timed 'ulpio update -y' { & $u update -y }
-Timed 'ulpio (2a vez)' { & $u }
-& $u list | Out-Host
+# Desinstala o que um aceite pode deixar para tras e zera o estado do ulpio.
+function Clear-State {
+  Get-Process ulpio, Discord, Update, claude, steam, steamwebhelper, Code, zen, 7zFM -ErrorAction SilentlyContinue |
+    Stop-Process -Force -ErrorAction SilentlyContinue
+  $local = $env:LOCALAPPDATA
+  $un = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
+  foreach ($a in 'Discord', 'AnthropicClaude') {
+    if (Test-Path "$local\$a\Update.exe") { Start-Process "$local\$a\Update.exe" -ArgumentList '--uninstall', '-s' -Wait }
+    Remove-Item "$local\$a", "$un\$a" -Recurse -Force -ErrorAction SilentlyContinue
+  }
+  Remove-Item "$local\SquirrelTemp" -Recurse -Force -ErrorAction SilentlyContinue
+  $git = 'C:\Program Files\Git\unins000.exe'
+  if (Test-Path $git) {
+    Start-Process $git -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
+    Start-Sleep 3
+  }
+  Remove-Item "$local\ulpio" -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Item "$un\Ulpio_*" -Recurse -Force -ErrorAction SilentlyContinue
+  if (-not $resumed) { $envKey.SetValue('Path', $pathRaw, [Microsoft.Win32.RegistryValueKind]::ExpandString) }
+}
 
-Step 'Copia estado e logs para C:\out'
-Copy-Item "$env:LOCALAPPDATA\ulpio\packages.toml", "$env:LOCALAPPDATA\ulpio\aliases.toml" C:\out -ErrorAction SilentlyContinue
-if (Test-Path "$env:LOCALAPPDATA\ulpio\logs") { Copy-Item "$env:LOCALAPPDATA\ulpio\logs" C:\out -Recurse -Force }
+function Invoke-Accept($name, $minutes) {
+  Clear-State
+  # Como um terminal novo: PATH relido do registro.
+  $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  $p = Start-Process powershell -PassThru -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "C:\ulpio\accept-$name.ps1"
+  $null = $p.Handle
+  $timeout = -not $p.WaitForExit($minutes * 60000)
+  if ($timeout) { taskkill /PID $p.Id /T /F | Out-Null }
+  $log = @(Get-Content "C:\out\accept-$name.txt" -Encoding utf8 -ErrorAction SilentlyContinue)
+  $ok = @($log | Where-Object { $_ -cmatch '^\s+OK\s' }).Count
+  $bad = @($log | Where-Object { $_ -cmatch '^\s+FALHA\s' } | ForEach-Object { $_.Trim() })
+  # Sem nenhum OK o script morreu antes de verificar algo: tambem e falha.
+  $result = if ($timeout) { 'TIMEOUT' } elseif ($p.ExitCode -ne 0 -or $bad.Count -or -not $ok) { 'FALHOU' } else { 'OK' }
+  [pscustomobject]@{
+    Aceite = $name; Resultado = $result; OK = $ok; Falhas = $bad.Count
+    Min = $sw.Elapsed.TotalMinutes.ToString('n1'); Detalhe = $bad -join ' / '
+  } | Export-Csv $results -Append -NoTypeInformation -Encoding utf8
+  Say ("{0,-14} {1,-8} {2} ok, {3} falhas, {4:n1} min" -f $name, $result, $ok, $bad.Count, $sw.Elapsed.TotalMinutes)
+  $bad | ForEach-Object { Say "    $_" }
+}
 
-Step 'FIM'
-Stop-Transcript | Out-Null
-Write-Host "`nTerminou. Pode avisar o Claude." -ForegroundColor Green
+foreach ($s in $suite) {
+  if ($s[0] -ne 'uac') {
+    if (-not $resumed) { Invoke-Accept $s[0] $s[1] }
+    continue
+  }
+  if (-not $resumed) {
+    Clear-State
+    Set-ItemProperty $policy EnableLUA 1 -Type DWord
+    # 0 = administradores elevam sem prompt: o caminho do runas e real, so nao ha clique.
+    Set-ItemProperty $policy ConsentPromptBehaviorAdmin 0 -Type DWord
+    New-Item "$dir\rebooted" -ItemType File | Out-Null
+    Say 'reiniciando o Sandbox com o UAC ligado...'
+    Restart-Computer -Force
+    Start-Sleep 600
+    Say 'uac            FALHOU   o Sandbox nao reiniciou'
+    exit 1
+  }
+  Invoke-Accept $s[0] $s[1]
+}
+
+$rows = @(Import-Csv $results)
+$failed = @($rows | Where-Object Resultado -ne 'OK')
+$summary = ($rows | Format-Table Aceite, Resultado, OK, Falhas, Min -AutoSize | Out-String -Width 200).Trim()
+$detail = $failed | ForEach-Object { "$($_.Aceite): $($_.Detalhe)" }
+@($summary, '') + $detail | Out-File C:\out\accept-all.txt -Encoding utf8
+Say "FIM: $($rows.Count - $failed.Count) de $($rows.Count) aceites OK"
+exit $failed.Count
