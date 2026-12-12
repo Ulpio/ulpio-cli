@@ -11,7 +11,7 @@ $ProgressPreference = 'SilentlyContinue'
 # winget que ele instala.
 $suite = @(
   @('install-ps1', 5), @('catalogo', 5), @('fallback', 30), @('msix', 10), @('portable-shim', 10),
-  @('ctrl-c', 20), @('squirrel', 20), @('lista', 20), @('update', 40), @('nove', 40), @('release', 10),
+  @('ctrl-c', 20), @('squirrel', 20), @('lista', 20), @('update', 20), @('nove', 40), @('release', 10),
   @('uac', 15)
 )
 if ($Only) {
@@ -31,7 +31,7 @@ $envKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
 
 if (-not $resumed) {
   New-Item -ItemType Directory -Force $dir | Out-Null
-  Remove-Item C:\out\accept-*.txt, $progress -ErrorAction SilentlyContinue
+  Remove-Item C:\out\accept-*.txt, C:\out\hang-*.txt, $progress -ErrorAction SilentlyContinue
   $pathRaw = $envKey.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
 }
 function Say($t) { Write-Host $t; Add-Content $progress $t -Encoding utf8 }
@@ -57,6 +57,22 @@ function Clear-State {
   if (-not $resumed) { $envKey.SetValue('Path', $pathRaw, [Microsoft.Win32.RegistryValueKind]::ExpandString) }
 }
 
+# Aceite que estourou o tempo: o que estava rodando, as conexoes do ulpio e os logs dele.
+function Save-Hang($name) {
+  $f = "C:\out\hang-$name.txt"
+  $all = Get-CimInstance Win32_Process
+  $all | Where-Object { $_.ProcessId -gt 8 } | Sort-Object CreationDate |
+    Select-Object CreationDate, ProcessId, ParentProcessId, Name, CommandLine | Format-Table -AutoSize |
+    Out-String -Width 400 | Out-File $f -Encoding utf8
+  $ids = @($all | Where-Object Name -eq 'ulpio.exe' | ForEach-Object ProcessId)
+  Get-NetTCPConnection -ErrorAction SilentlyContinue | Where-Object OwningProcess -in $ids |
+    Format-Table -AutoSize | Out-String -Width 200 | Out-File $f -Append -Encoding utf8
+  foreach ($l in Get-ChildItem "$env:LOCALAPPDATA\ulpio\logs", "$env:LOCALAPPDATA\ulpio\cache" -Recurse -File -ErrorAction SilentlyContinue) {
+    "--- $($l.FullName) $($l.Length) $($l.LastWriteTime.ToString('HH:mm:ss'))" | Out-File $f -Append -Encoding utf8
+    if ($l.Extension -in '.log', '.txt') { Get-Content $l.FullName -Tail 60 | Out-File $f -Append -Encoding utf8 }
+  }
+}
+
 function Invoke-Accept($name, $minutes) {
   Clear-State
   # Como um terminal novo: PATH relido do registro.
@@ -65,7 +81,7 @@ function Invoke-Accept($name, $minutes) {
   $p = Start-Process powershell -PassThru -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "C:\ulpio\accept-$name.ps1"
   $null = $p.Handle
   $timeout = -not $p.WaitForExit($minutes * 60000)
-  if ($timeout) { taskkill /PID $p.Id /T /F | Out-Null }
+  if ($timeout) { Save-Hang $name; taskkill /PID $p.Id /T /F | Out-Null }
   $log = @(Get-Content "C:\out\accept-$name.txt" -Encoding utf8 -ErrorAction SilentlyContinue)
   $ok = @($log | Where-Object { $_ -cmatch '^\s+OK\s' }).Count
   $bad = @($log | Where-Object { $_ -cmatch '^\s+FALHA\s' } | ForEach-Object { $_.Trim() })

@@ -213,12 +213,13 @@ pub async fn execute(
         } else {
             sys.start_elevated(&paths.root).await
         };
-        let rx = spawn_downloads(
+        let (rx, mut downloads_finished) = spawn_downloads(
             client.clone(),
             paths,
             jobs.clone(),
             DownloadOptions { concurrency: opts.concurrency, ignore_hash: opts.ignore_hash },
-        );
+        )
+        .split();
         let mut pending: HashMap<String, VecDeque<usize>> = HashMap::new();
         for (i, j) in jobs.iter().enumerate() {
             pending.entry(j.package_id.clone()).or_default().push_back(i);
@@ -240,6 +241,8 @@ pub async fn execute(
             let cancel = crate::cancel::subscribe();
             scheduler::run_cancellable(jobs, rx, local, elevated, SchedulerConfig::default(), &tee, cancel).await
         };
+        // Depois de um Ctrl-C, os downloads ainda estão apagando o `.part`: sair já o deixaria no cache.
+        let _ = tokio::time::timeout(Duration::from_secs(5), downloads_finished.recv()).await;
         ui.finish();
         for w in tee.arp_warnings.lock().unwrap().iter() {
             ui.line(w);
