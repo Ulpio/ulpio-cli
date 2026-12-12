@@ -44,7 +44,10 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
     let _lock = if changes_state(&command) {
         rt.spawn(ulpio::cancel::handle_ctrl_c());
         let paths = Paths::from_env()?;
-        Some(ulpio::lock::acquire(&paths, || eprintln!(":: aguardando outro ulpio terminar..."))?)
+        let lock = ulpio::lock::acquire(&paths, || eprintln!(":: aguardando outro ulpio terminar..."))?;
+        // O cache e os logs não crescem para sempre: sai o que ninguém usa há um mês.
+        ulpio::clean::clean(&paths, Some(ulpio::clean::KEEP), false);
+        Some(lock)
     } else {
         None
     };
@@ -60,6 +63,10 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
         Command::Config { key, value } => {
             let paths = Paths::from_env()?;
             ulpio::commands::config::run_config(&paths, key, value, &RealUi::new())
+        }
+        Command::Clean { dry_run } => {
+            let paths = Paths::from_env()?;
+            ulpio::commands::clean::clean(&paths, dry_run, &RealUi::new())
         }
         Command::List => {
             let paths = Paths::from_env()?;
@@ -130,6 +137,7 @@ fn changes_state(c: &Command) -> bool {
         Command::Remove(a) => !a.dry_run,
         Command::Restore(a) => !a.dry_run,
         Command::Repair(a) => !a.dry_run,
+        Command::Clean { dry_run } => !dry_run,
         Command::Pin { .. } | Command::Unpin { .. } => true,
         Command::Config { value, .. } => value.is_some(),
         // Sem arquivo, grava a lista sincronizada (merge com a base).

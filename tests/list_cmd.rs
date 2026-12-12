@@ -97,6 +97,13 @@ async fn info_unmanaged_installed() {
     assert!(t.contains("Gerenciado: não"), "{t}");
     assert!(t.contains("Versão instalada: 1.22.0"), "{t}");
     assert!(t.contains("Fixado: não"), "{t}");
+
+    // `ulpio pin` de um não gerenciado (hold) aparece no info.
+    let cfg = ulpio::config::Config { hold: vec!["golang.go".into()], ..Default::default() };
+    cfg.save(&e.paths.config_file()).unwrap();
+    let ui = MemUi::default();
+    info(&e.paths, &e.src, "GoLang.Go", &NeverChooser, &ui, &sys).await.unwrap();
+    assert!(ui.text().contains("Fixado: sim"), "{}", ui.text());
 }
 
 /// Portátil do P1 (sem entrada no registro): `apps\<id>` existe, versão desconhecida.

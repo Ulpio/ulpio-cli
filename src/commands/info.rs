@@ -6,6 +6,7 @@ use crate::catalog::CatalogSource;
 use crate::catalog::index::{Catalog, DEFAULT_INDEX_MAX_AGE, ensure_index};
 use crate::commands::install::{SystemOps, http_client};
 use crate::commands::update::UNKNOWN_VERSION;
+use crate::config::Config;
 use crate::detect::{detect_ids, legacy_portable};
 use crate::paths::Paths;
 use crate::resolve::{Chooser, resolve_all, settle};
@@ -50,6 +51,8 @@ pub async fn info(
     let pinned = match managed {
         Some(m) if m.pinned && m.auto_pinned => "sim (auto)",
         Some(m) if m.pinned => "sim",
+        // Fixado sem ser gerenciado (`hold` no config.toml).
+        None if Config::load(&paths.config_file())?.is_held(&pkg.id) => "sim",
         _ => "não",
     };
     ui.line(&format!("ID: {}", pkg.id));
