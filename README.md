@@ -22,6 +22,9 @@ O script baixa o `ulpio.exe` da última release, confere o SHA256, instala em `%
 | `ulpio search <termo>` | Procura no catálogo e marca os pacotes gerenciados |
 | `ulpio info <pacote>` | Detalhes: versões instalada e disponível, pin, descrição, editor, site e licença; `--versions` lista as versões do catálogo |
 | `ulpio list` | Lista os pacotes gerenciados com a versão realmente instalada |
+| `ulpio outdated` | Mostra o que tem versão nova, sem atualizar nada |
+| `ulpio doctor` | Confere a instalação do Ulpio (pastas, PATH, catálogo, lista, comandos) e diz como corrigir cada problema |
+| `ulpio completions <shell>` | Gera o script que completa comandos com Tab (`powershell`, `bash`, `zsh`, `fish`, `elvish`) |
 | `ulpio pin <pacotes...>` / `ulpio unpin <pacotes...>` | Impede (ou volta a permitir) que o `update` mexa no pacote; com `update-scope all`, também aceita o ID de um app que o Ulpio não gerencia |
 | `ulpio export [arquivo]` | Exporta a lista de pacotes (TOML); `-` imprime na tela; sem arquivo, usa o sync-path |
 | `ulpio restore [arquivo\|url]` | Instala o que falta de uma lista exportada; sem valor, usa o sync-path |
@@ -31,6 +34,18 @@ O script baixa o `ulpio.exe` da última release, confere o SHA256, instala em `%
 | `ulpio repair catalog` | Baixa o índice do catálogo agora (ex.: depois de ficar sem rede; um índice corrompido também é baixado de novo sozinho) |
 
 Em `install`/`update`/`remove`/`restore`/`repair`: `-y/--yes` (sem confirmações) e `--dry-run` (só mostra o plano); em `install`/`update`/`restore`, `--ignore-hash [IDs...]` (tolera hash divergente do catálogo).
+
+`list`, `outdated`, `search` e `info` aceitam `--json`, para scripts:
+
+```powershell
+ulpio outdated --json | ConvertFrom-Json | ForEach-Object id
+```
+
+Para completar comandos com Tab no PowerShell, acrescente ao seu `$PROFILE`:
+
+```powershell
+ulpio completions powershell | Out-String | Invoke-Expression
+```
 
 ## Testes
 

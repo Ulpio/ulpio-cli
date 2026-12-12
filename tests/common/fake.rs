@@ -250,6 +250,9 @@ impl FakeSys {
 
 #[async_trait]
 impl SystemOps for FakeSys {
+    fn is_on_path(&self, _: &Path) -> anyhow::Result<bool> {
+        Ok(true)
+    }
     fn ensure_on_path(&self, dir: &Path) -> anyhow::Result<bool> {
         self.path_calls.lock().unwrap().push(dir.to_path_buf());
         Ok(true)

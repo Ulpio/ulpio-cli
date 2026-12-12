@@ -39,6 +39,15 @@ pub fn ensure_user_path_contains(dir: &Path) -> Result<bool> {
     Ok(true)
 }
 
+/// `dir` está no PATH do usuário ou no deste processo (que inclui o da máquina).
+pub fn is_on_path(dir: &Path) -> Result<bool> {
+    let key = RegKey::predef(HKEY_CURRENT_USER).open_subkey("Environment").context("abrindo HKCU\\Environment")?;
+    let (user, _) = existing_path(key.get_raw_value("Path"))?;
+    let process = std::env::var("PATH").unwrap_or_default();
+    let dir = dir.to_string_lossy();
+    Ok([user, process].iter().any(|p| path_with_dir(p, &dir).is_none()))
+}
+
 fn broadcast_environment_change() {
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{

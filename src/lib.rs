@@ -16,6 +16,7 @@ pub mod installed;
 pub mod msix;
 pub mod selfupdate;
 pub mod inuse;
+pub mod inventory;
 pub mod detect;
 pub mod elevate;
 pub mod scheduler;

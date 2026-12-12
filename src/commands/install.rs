@@ -61,6 +61,8 @@ fn split_version(arg: &str) -> (String, Option<String>) {
 #[async_trait]
 pub trait SystemOps: Send + Sync {
     fn ensure_on_path(&self, dir: &Path) -> Result<bool>;
+    /// `dir` já está no PATH.
+    fn is_on_path(&self, dir: &Path) -> Result<bool>;
     /// Grava a entrada de um app portátil em Apps & Features (HKCU).
     fn register_portable(&self, rec: &PortableArp) -> Result<()>;
     /// Apaga a entrada `Ulpio_<id>` de Apps & Features (HKCU); ausente não é erro.
@@ -93,6 +95,9 @@ pub struct RealSystem;
 
 #[async_trait]
 impl SystemOps for RealSystem {
+    fn is_on_path(&self, dir: &Path) -> Result<bool> {
+        crate::exec::env_path::is_on_path(dir)
+    }
     fn ensure_on_path(&self, dir: &Path) -> Result<bool> {
         crate::exec::env_path::ensure_user_path_contains(dir)
     }

@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
 
 use crate::commands::install::InstallArgs;
 use crate::commands::remove::RemoveArgs;
@@ -53,6 +53,15 @@ impl Cli {
     }
 }
 
+/// A linha de comando sem os subcomandos internos: o clap_complete os incluiria no Tab.
+pub fn visible() -> clap::Command {
+    let all = Cli::command();
+    clap::Command::new("ulpio")
+        .version(env!("CARGO_PKG_VERSION"))
+        .args(all.get_arguments().cloned())
+        .subcommands(all.get_subcommands().filter(|c| !c.is_hide_set()).cloned())
+}
+
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Instala um ou mais pacotes
@@ -82,11 +91,32 @@ pub enum Command {
         pkgs: Vec<String>,
     },
     /// Lista os pacotes gerenciados com a versão instalada
-    List,
+    List {
+        /// Saída em JSON, para scripts
+        #[arg(long)]
+        json: bool,
+    },
+    /// Mostra o que tem versão nova, sem atualizar nada
+    Outdated {
+        /// Saída em JSON, para scripts
+        #[arg(long)]
+        json: bool,
+    },
+    /// Confere a instalação do Ulpio e diz como corrigir os problemas
+    Doctor,
+    /// Gera o script que completa comandos com Tab no shell
+    Completions {
+        /// Shell de destino
+        #[arg(value_enum)]
+        shell: clap_complete::Shell,
+    },
     /// Procura pacotes no catálogo (marca os gerenciados)
     Search {
         #[arg(required = true)]
         terms: Vec<String>,
+        /// Saída em JSON, para scripts
+        #[arg(long)]
+        json: bool,
     },
     /// Mostra detalhes de um pacote
     Info {
@@ -95,6 +125,9 @@ pub enum Command {
         /// Lista as versões que o catálogo tem (para `ulpio install pacote@versão`)
         #[arg(long)]
         versions: bool,
+        /// Saída em JSON, para scripts
+        #[arg(long)]
+        json: bool,
     },
     /// Exporta a lista de pacotes (TOML) para um arquivo, `-` (tela) ou o sync-path
     Export {

@@ -22,7 +22,7 @@ async fn lists_matches_aligned_and_marks_managed() {
     mount(&e, &sqlite(portable_zip())).await;
     manage(&e, &["SQLite.SQLite"]);
     let ui = MemUi::default();
-    let code = search(&e.paths, &e.src, &["sqlite".to_string()], &ui).await.unwrap();
+    let code = search(&e.paths, &e.src, &["sqlite".to_string()], false, &ui).await.unwrap();
     let t = ui.text();
     assert_eq!(code, 0, "{t}");
     let line = t.lines().find(|l| l.starts_with("SQLite.SQLite")).unwrap_or_else(|| panic!("{t}"));
@@ -35,7 +35,7 @@ async fn unmanaged_match_has_no_marker() {
     let e = env().await;
     mount(&e, &sqlite(portable_zip())).await;
     let ui = MemUi::default();
-    let code = search(&e.paths, &e.src, &["sqlite".to_string()], &ui).await.unwrap();
+    let code = search(&e.paths, &e.src, &["sqlite".to_string()], false, &ui).await.unwrap();
     let t = ui.text();
     assert_eq!(code, 0, "{t}");
     assert!(!t.contains("[gerenciado]"), "{t}");
@@ -46,7 +46,7 @@ async fn nothing_found_exits_1() {
     let e = env().await;
     mount(&e, &sqlite(portable_zip())).await;
     let ui = MemUi::default();
-    let code = search(&e.paths, &e.src, &["zzzz".to_string()], &ui).await.unwrap();
+    let code = search(&e.paths, &e.src, &["zzzz".to_string()], false, &ui).await.unwrap();
     assert_eq!(code, 1);
     assert!(ui.text().contains("Nada encontrado para 'zzzz'"), "{}", ui.text());
 }
@@ -65,7 +65,7 @@ async fn search_says_when_results_are_cut() {
     }
     drop(conn);
     let ui = MemUi::default();
-    let code = search(&e.paths, &e.src, &["bulkpkg".to_string()], &ui).await.unwrap();
+    let code = search(&e.paths, &e.src, &["bulkpkg".to_string()], false, &ui).await.unwrap();
     let t = ui.text();
     assert_eq!(code, 0, "{t}");
     assert_eq!(t.lines().filter(|l| l.starts_with("Bulk.P")).count(), 30, "{t}");
@@ -74,6 +74,20 @@ async fn search_says_when_results_are_cut() {
     // Exatamente 30 resultados: sem aviso.
     let ui = MemUi::default();
     rusqlite::Connection::open(e.paths.index_db()).unwrap().execute("DELETE FROM packages WHERE id = 'Bulk.P30'", []).unwrap();
-    search(&e.paths, &e.src, &["bulkpkg".to_string()], &ui).await.unwrap();
+    search(&e.paths, &e.src, &["bulkpkg".to_string()], false, &ui).await.unwrap();
     assert!(!ui.text().contains("mais de 30"), "{}", ui.text());
+}
+
+#[tokio::test]
+async fn search_as_json() {
+    let e = env().await;
+    mount(&e, &sqlite(portable_zip())).await;
+    let ui = MemUi::default();
+    let code = search(&e.paths, &e.src, &["sqlite".to_string()], true, &ui).await.unwrap();
+    let j: serde_json::Value = serde_json::from_str(&ui.text()).unwrap();
+    assert_eq!(code, 0);
+    assert!(j.as_array().unwrap().iter().any(|p| p["id"] == "SQLite.SQLite" && p["latest_version"] == "3.45.0"), "{j}");
+    let ui = MemUi::default();
+    assert_eq!(search(&e.paths, &e.src, &["zzzz".to_string()], true, &ui).await.unwrap(), 1);
+    assert_eq!(ui.text(), "[]");
 }
