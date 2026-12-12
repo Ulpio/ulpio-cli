@@ -66,6 +66,11 @@ pub trait SystemOps: Send + Sync {
     fn running_executables(&self) -> Vec<PathBuf>;
     /// Entradas de Apps & Features (chaves Uninstall de HKLM e HKCU).
     fn installed_apps(&self) -> Vec<ArpEntry>;
+    /// Quanto esperar um instalador que já terminou registrar o app (alguns deixam isso para um
+    /// processo filho).
+    fn registration_wait(&self) -> Duration {
+        Duration::from_secs(5)
+    }
     /// Frameworks MSIX instalados (fora de `installed_apps`): só para conferir dependências.
     fn msix_frameworks(&self) -> Vec<ArpEntry>;
     /// Executor que instala no próprio processo.

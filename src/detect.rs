@@ -121,6 +121,26 @@ pub fn detect_ids(cat: &Catalog, entries: &[ArpEntry], ids: &[String]) -> Result
     Ok(out)
 }
 
+/// Dos pacotes `ids`, recém-instalados com sucesso segundo o instalador, os que não deixaram
+/// rastro em Apps & Features entre `before` e `after`: instaladores que saem com 0 sem instalar
+/// (o Squirrel faz isso). Só acusa com certeza: se surgiu ou mudou alguma entrada que não é de
+/// nenhum dos `ids`, ela pode ser de um deles com nome que o catálogo não conhece, e a lista sai
+/// vazia.
+pub fn left_no_trace(cat: &Catalog, before: &[ArpEntry], after: &[ArpEntry], ids: &[String]) -> Result<Vec<String>> {
+    let detected = detect_ids(cat, after, ids)?;
+    let missing: Vec<String> = ids.iter().filter(|id| !detected.contains_key(&id.to_lowercase())).cloned().collect();
+    if missing.is_empty() {
+        return Ok(missing);
+    }
+    for e in after {
+        let known = before.iter().any(|b| b.key() == e.key() && b.display_version == e.display_version);
+        if !known && !candidates(cat, e)?.iter().any(|c| ids.iter().any(|id| id.eq_ignore_ascii_case(c))) {
+            return Ok(vec![]);
+        }
+    }
+    Ok(missing)
+}
+
 /// Todas as entradas com exatamente um candidato (menos os portáteis do winget, que são dele).
 pub fn detect_all(cat: &Catalog, entries: &[ArpEntry]) -> Result<HashMap<String, Detected>> {
     let mut out = HashMap::new();

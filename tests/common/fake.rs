@@ -291,6 +291,9 @@ impl SystemOps for FakeSys {
             .cloned()
             .collect()
     }
+    fn registration_wait(&self) -> Duration {
+        Duration::ZERO
+    }
     fn msix_frameworks(&self) -> Vec<ArpEntry> {
         self.frameworks.clone()
     }

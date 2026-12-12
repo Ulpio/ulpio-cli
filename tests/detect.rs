@@ -1,7 +1,7 @@
 mod common;
 
 use ulpio::catalog::manifest::Scope;
-use ulpio::detect::{candidates, detect_all, detect_ids};
+use ulpio::detect::{candidates, detect_all, detect_ids, left_no_trace};
 use ulpio::installed::ArpEntry;
 
 fn entry(key: &str, name: &str, ver: Option<&str>, publisher: Option<&str>, scope: Scope) -> ArpEntry {
@@ -172,4 +172,28 @@ fn ambiguous_name_match_without_a_clear_winner_is_not_detected() {
     // Sem versão, ou empatado (10.1.x casa 2 componentes com os dois): não detecta.
     assert!(detect_ids(&cat, &[sdk_entry(None)], &ids).unwrap().is_empty());
     assert!(detect_ids(&cat, &[sdk_entry(Some("10.1.99999.1"))], &ids).unwrap().is_empty());
+}
+
+/// Discord e Claude juntos: um instalador sai com 0 sem instalar nada.
+#[test]
+fn installer_that_left_no_trace_is_reported() {
+    let d = tempfile::tempdir().unwrap();
+    let cat = common::fixture_catalog(d.path());
+    let ids: Vec<String> = vec!["GoLang.Go".into(), "Microsoft.VisualStudioCode".into()];
+    let old = entry("{velho}", "Outro App", Some("1.0"), Some("Alguém"), Scope::User);
+    let go = entry(GO_KEY, "Go Programming Language", Some("1.22.0"), None, Scope::Machine);
+    let before = [old.clone()];
+
+    let missing = |after: &[ArpEntry]| left_no_trace(&cat, &before, after, &ids).unwrap();
+    assert_eq!(missing(&[old.clone(), go.clone()]), ["Microsoft.VisualStudioCode"]);
+    assert_eq!(missing(&before).len(), 2);
+
+    let code = entry("{abc}", "Visual Studio Code", Some("1.90.0"), Some("Microsoft Corporation"), Scope::User);
+    assert!(missing(&[old.clone(), go.clone(), code]).is_empty());
+
+    // Entrada nova, ou com versão nova, que o catálogo não reconhece: pode ser o VS Code. Não acusa.
+    let unknown = entry("{novo}", "Code 2027", Some("1.90.0"), None, Scope::User);
+    assert!(missing(&[old.clone(), go.clone(), unknown]).is_empty());
+    let changed = ArpEntry { display_version: Some("2.0".into()), ..old };
+    assert!(missing(&[changed, go]).is_empty());
 }
