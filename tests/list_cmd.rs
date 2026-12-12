@@ -138,3 +138,21 @@ async fn list_unknown_version_wording() {
     assert!(t.contains("SQLite.SQLite  versão desconhecida"), "{t}");
     assert!(!t.contains('?'), "{t}");
 }
+
+/// Detalhes do manifest no idioma do usuário, com o idioma padrão de reserva campo a campo.
+#[test]
+fn info_details_follow_the_user_language() {
+    let yaml = "PackageIdentifier: A.B\nPackageVersion: '1.0'\nPackageLocale: en-US\nPublisher: ACME\nShortDescription: \"A tool\\e[31m\\n  for x\"\nPublisherUrl: https://acme\nLicense: MIT\nLocalization:\n- PackageLocale: zh-CN\n  ShortDescription: zh\n- PackageLocale: pt-PT\n  ShortDescription: Uma ferramenta\n";
+    let m = ulpio::catalog::manifest::parse_manifest(yaml).unwrap();
+    let show = |locale: &str| {
+        let ui = MemUi::default();
+        ulpio::commands::info::show_details(&m, locale, &ui);
+        ui.text()
+    };
+    let pt = show("pt-BR");
+    assert!(pt.contains("Descrição: Uma ferramenta"), "{pt}");
+    assert!(pt.contains("Editor: ACME") && pt.contains("Site: https://acme") && pt.contains("Licença: MIT"), "{pt}");
+    assert!(!pt.contains("Novidades"), "{pt}");
+    let ja = show("ja-JP");
+    assert!(ja.contains("Descrição: A tool[31m for x"), "{ja}");
+}
