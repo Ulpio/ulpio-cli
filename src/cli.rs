@@ -65,6 +65,12 @@ pub enum Command {
     Restore(RestoreArgs),
     /// Repara o winget (instala ou reinstala) ou o catálogo (baixa o índice de novo)
     Repair(RepairArgs),
+    /// Apaga os instaladores baixados e os logs
+    Clean {
+        /// Mostra quanto seria liberado, sem apagar nada
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Fixa pacotes: `ulpio update` não os atualiza
     Pin {
         #[arg(required = true)]
