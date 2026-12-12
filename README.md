@@ -20,7 +20,7 @@ O script baixa o `ulpio.exe` da última release, confere o SHA256, instala em `%
 | `ulpio install <pacotes...>` | Instala um ou mais pacotes (ID, moniker, nome ou alias) |
 | `ulpio remove <pacotes...>` | Desinstala em silêncio e tira da lista |
 | `ulpio search <termo>` | Procura no catálogo e marca os pacotes gerenciados |
-| `ulpio info <pacote>` | Detalhes: ID, versões instalada e disponível, pin |
+| `ulpio info <pacote>` | Detalhes: versões instalada e disponível, pin, descrição, editor, site e licença |
 | `ulpio list` | Lista os pacotes gerenciados com a versão realmente instalada |
 | `ulpio pin <pacotes...>` / `ulpio unpin <pacotes...>` | Impede (ou volta a permitir) que o `update` mexa no pacote; com `update-scope all`, também aceita o ID de um app que o Ulpio não gerencia |
 | `ulpio export [arquivo]` | Exporta a lista de pacotes (TOML); `-` imprime na tela; sem arquivo, usa o sync-path |
