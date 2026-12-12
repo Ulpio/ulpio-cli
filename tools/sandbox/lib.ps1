@@ -5,6 +5,7 @@
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
+. C:\ulpio\no-quickedit.ps1
 $u = 'C:\ulpio\ulpio.exe'
 $root = Join-Path $env:LOCALAPPDATA 'ulpio'
 $bin = Join-Path $root 'bin'

@@ -3,6 +3,7 @@
 # Saida em C:\out\accept-install-ps1.txt. Uso: C:\ulpio\run.ps1 accept-install-ps1.ps1 (host).
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
+. C:\ulpio\no-quickedit.ps1
 Start-Transcript -Path 'C:\out\accept-install-ps1.txt' -Force | Out-Null
 function Step($t) { Write-Host "`n===== $t =====" }
 $fails = 0

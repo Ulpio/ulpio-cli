@@ -33,6 +33,7 @@ Remove-Item $done, $progress, (Join-Path $out 'run.error.txt') -ErrorAction Sile
 $wrapper = @"
 `$ErrorActionPreference = 'Continue'
 Set-Location C:\ulpio
+. C:\ulpio\no-quickedit.ps1
 try { & C:\ulpio\$Script $ScriptArgs; `$code = `$LASTEXITCODE } catch { `$_ | Out-File C:\out\run.error.txt; `$code = -1 }
 "exit=`$code" | Out-File C:\out\run.done -Encoding ascii
 "@
@@ -57,10 +58,19 @@ Start-Process wsb -ArgumentList 'connect', '--id', $id
 $deadline = (Get-Date).AddMinutes($TimeoutMin)
 # O accept-all grava uma linha por aceite em progress.txt: mostra conforme chegam.
 $shown = 0
+$nextConnect = Get-Date
 do {
   $finished = (Test-Path $done) -or (Get-Date) -ge $deadline
   $lines = @(Get-Content $progress -Encoding utf8 -ErrorAction SilentlyContinue)
   for (; $shown -lt $lines.Count; $shown++) { Write-Host "   $($lines[$shown])" }
+  # A janela do Sandbox as vezes cai quando ele reinicia (accept-uac). Sem ela nao ha logon e o
+  # script nao continua: conecta de novo.
+  if (-not $finished -and ($lines -match '^reiniciando') -and (Get-Date) -ge $nextConnect -and
+      -not (Get-Process WindowsSandboxRemoteSession -ErrorAction SilentlyContinue)) {
+    Write-Host '   a janela do Sandbox caiu; conectando de novo'
+    Start-Process wsb -ArgumentList 'connect', '--id', $id
+    $nextConnect = (Get-Date).AddSeconds(60)
+  }
   if (-not $finished) { Start-Sleep 5 }
 } until ($finished)
 
