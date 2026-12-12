@@ -134,6 +134,20 @@ pub fn detect_ids(cat: &Catalog, entries: &[ArpEntry], ids: &[String]) -> Result
     Ok(out)
 }
 
+/// Como [`detect_ids`], só com as entradas que não podem ser de nenhum outro pacote. O Brave e o
+/// Brave Beta têm o mesmo ProductCode no catálogo: com um instalado, não se sabe se é o pedido.
+pub fn detect_ids_certain(cat: &Catalog, entries: &[ArpEntry], ids: &[String]) -> Result<HashMap<String, Detected>> {
+    let mut out = HashMap::new();
+    for e in entries {
+        if let [c] = candidates(cat, e)?.as_slice()
+            && let Some(id) = ids.iter().find(|i| i.eq_ignore_ascii_case(c))
+        {
+            offer(&mut out, id, e);
+        }
+    }
+    Ok(out)
+}
+
 /// Dos pacotes `ids`, recém-instalados com sucesso segundo o instalador, os que não deixaram
 /// rastro em Apps & Features entre `before` e `after`: instaladores que saem com 0 sem instalar
 /// (o Squirrel faz isso). Só acusa com certeza: se surgiu ou mudou alguma entrada que não é de

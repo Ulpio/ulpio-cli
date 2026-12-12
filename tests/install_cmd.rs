@@ -978,3 +978,33 @@ async fn other_version_installed_is_refused_without_force() {
     assert_eq!(code, 1);
     assert!(ui.text().contains("já instalado na versão 3.45.0") && ui.text().contains("--force"), "{}", ui.text());
 }
+
+/// Dois pacotes do catálogo têm o ProductCode do Discord: não dá para saber qual está instalado, e
+/// adotar o errado faria o `remove` desinstalar um app que o usuário não citou.
+#[tokio::test]
+async fn ambiguous_app_is_not_adopted() {
+    let e = env().await;
+    let (ui, mut sys) = (MemUi::yes(), FakeSys::new(false));
+    sys.installed = vec![ArpEntry { key_name: "Discord".into(), display_name: "Discord".into(), ulpio_id: None, ..sqlite_entry("1.0") }];
+    install(&e.paths, &e.src, args(&["Discord.Discord"]), &NeverChooser, &ui, &sys).await.unwrap();
+    assert!(!ui.text().contains("já estava instalado"), "{}", ui.text());
+    assert!(PackageDb::load(&e.paths.packages_file()).unwrap().get("Discord.Discord").is_none());
+}
+
+/// `pacote@versão` já instalado e gerenciado nessa versão: fica fixado, como a ajuda promete.
+#[tokio::test]
+async fn managed_package_at_the_wanted_version_is_pinned() {
+    let e = env().await;
+    let mut db = PackageDb::default();
+    db.upsert(ManagedPackage { id: "SQLite.SQLite".into(), source: "winget".into(), alias: None, pinned: false, auto_pinned: false });
+    db.save(&e.paths.packages_file()).unwrap();
+    let (ui, mut sys) = (MemUi::yes(), FakeSys::new(false));
+    sys.installed = vec![sqlite_entry("3.40.0")];
+    let pinned = || PackageDb::load(&e.paths.packages_file()).unwrap().get("SQLite.SQLite").unwrap().pinned;
+    let mut a = args(&["SQLite.SQLite@3.40.0"]);
+    a.dry_run = true;
+    install(&e.paths, &e.src, a, &NeverChooser, &ui, &sys).await.unwrap();
+    assert!(!pinned());
+    let code = install(&e.paths, &e.src, args(&["SQLite.SQLite@3.40.0"]), &NeverChooser, &ui, &sys).await.unwrap();
+    assert!(code == 0 && pinned(), "{}", ui.text());
+}

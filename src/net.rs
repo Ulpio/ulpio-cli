@@ -19,7 +19,8 @@ pub fn transient_status(s: StatusCode) -> bool {
 pub fn transient(e: &reqwest::Error) -> bool {
     match e.status() {
         Some(s) => transient_status(s),
-        None => !(e.is_builder() || e.is_redirect() || e.is_decode()),
+        // `is_decode` inclui a conexão cortada no meio do corpo: aqui ninguém decodifica JSON.
+        None => !(e.is_builder() || e.is_redirect()),
     }
 }
 
