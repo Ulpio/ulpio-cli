@@ -26,7 +26,8 @@ Copy-Item "$PSScriptRoot\..\install.ps1" $bin -Force
 if (-not (Test-Path (Join-Path $bin $Script))) { throw "script $Script nao existe em tools\sandbox" }
 
 $done = Join-Path $out 'run.done'
-Remove-Item $done -ErrorAction SilentlyContinue
+$progress = Join-Path $out 'progress.txt'
+Remove-Item $done, $progress, (Join-Path $out 'run.error.txt') -ErrorAction SilentlyContinue
 
 # Wrapper que roda o script e grava o exit code no marcador.
 $wrapper = @"
@@ -54,7 +55,14 @@ Write-Host ":: Sandbox $id iniciado; rodando $Script $ScriptArgs"
 Start-Process wsb -ArgumentList 'connect', '--id', $id
 
 $deadline = (Get-Date).AddMinutes($TimeoutMin)
-while (-not (Test-Path $done) -and (Get-Date) -lt $deadline) { Start-Sleep 10 }
+# O accept-all grava uma linha por aceite em progress.txt: mostra conforme chegam.
+$shown = 0
+do {
+  $finished = (Test-Path $done) -or (Get-Date) -ge $deadline
+  $lines = @(Get-Content $progress -Encoding utf8 -ErrorAction SilentlyContinue)
+  for (; $shown -lt $lines.Count; $shown++) { Write-Host "   $($lines[$shown])" }
+  if (-not $finished) { Start-Sleep 5 }
+} until ($finished)
 
 if (Test-Path $done) {
   $result = (Get-Content $done -Raw).Trim()
@@ -65,3 +73,4 @@ if (Test-Path $done) {
 }
 if (-not $Keep) { wsb stop --id $id | Out-Null; Write-Host ':: Sandbox encerrado' }
 if ($result -ne 'exit=0') { exit 1 }
+exit 0
