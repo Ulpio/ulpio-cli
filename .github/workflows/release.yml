@@ -36,4 +36,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
-        run: gh release create $env:TAG target/release/ulpio.exe ulpio.exe.sha256 tools/install.ps1 --generate-notes
+        run: |
+          $file = "docs/releases/$env:TAG.md"
+          $notes = @(if (Test-Path $file) { '--notes-file', $file } else { '--generate-notes' })
+          gh release create $env:TAG target/release/ulpio.exe ulpio.exe.sha256 tools/install.ps1 --title $env:TAG @notes
