@@ -64,7 +64,7 @@ async fn hash_mismatch_never_leaves_file() {
     let dir = tempdir().unwrap();
     let paths = Paths::with_root(dir.path().to_path_buf());
     let j = job("Acme.App", format!("{}/a.exe", server.uri()), b"good");
-    let events = collect(spawn_downloads(reqwest::Client::new(), &paths, vec![j], opts(2, &[]))).await;
+    let events = collect(spawn_downloads(reqwest::Client::new(), &paths, vec![j], opts(2, &[])).events).await;
     let t = terminal(&events);
     assert_eq!(t.len(), 1);
     match t[0] {
@@ -88,7 +88,7 @@ async fn ignore_hash_keeps_file_and_flags_it() {
     let dir = tempdir().unwrap();
     let paths = Paths::with_root(dir.path().to_path_buf());
     let j = job("Acme.App", format!("{}/a.exe", server.uri()), b"good");
-    let events = collect(spawn_downloads(reqwest::Client::new(), &paths, vec![j], opts(2, &["acme.app"]))).await;
+    let events = collect(spawn_downloads(reqwest::Client::new(), &paths, vec![j], opts(2, &["acme.app"])).events).await;
     let t = terminal(&events);
     assert_eq!(t.len(), 1);
     match t[0] {
@@ -112,7 +112,7 @@ async fn cached_valid_file_skips_network() {
     std::fs::create_dir_all(fp.parent().unwrap()).unwrap();
     std::fs::write(&fp, b"good").unwrap();
     let j = job("Acme.App", format!("{}/a.exe", server.uri()), b"good");
-    let events = collect(spawn_downloads(reqwest::Client::new(), &paths, vec![j], opts(2, &[]))).await;
+    let events = collect(spawn_downloads(reqwest::Client::new(), &paths, vec![j], opts(2, &[])).events).await;
     let t = terminal(&events);
     assert_eq!(t.len(), 1);
     assert!(matches!(t[0], DownloadEvent::Done { hash_ignored: false, .. }));
@@ -132,7 +132,7 @@ async fn corrupted_cache_is_redownloaded() {
     std::fs::write(&fp, b"corrupt").unwrap();
     std::fs::write(fp.with_extension("exe.part"), b"stale").unwrap();
     let j = job("Acme.App", format!("{}/a.exe", server.uri()), b"good");
-    let events = collect(spawn_downloads(reqwest::Client::new(), &paths, vec![j], opts(2, &[]))).await;
+    let events = collect(spawn_downloads(reqwest::Client::new(), &paths, vec![j], opts(2, &[])).events).await;
     assert!(matches!(terminal(&events)[0], DownloadEvent::Done { hash_ignored: false, .. }));
     assert_eq!(std::fs::read(&fp).unwrap(), b"good");
     server.verify().await;
@@ -150,7 +150,7 @@ async fn corrupted_cache_with_ignore_is_redownloaded_then_accepted() {
     std::fs::create_dir_all(fp.parent().unwrap()).unwrap();
     std::fs::write(&fp, b"corrupt").unwrap();
     let j = job("Acme.App", format!("{}/a.exe", server.uri()), b"good");
-    let events = collect(spawn_downloads(reqwest::Client::new(), &paths, vec![j], opts(2, &["acme.app"]))).await;
+    let events = collect(spawn_downloads(reqwest::Client::new(), &paths, vec![j], opts(2, &["acme.app"])).events).await;
     assert!(matches!(terminal(&events)[0], DownloadEvent::Done { hash_ignored: true, .. }));
     assert_eq!(std::fs::read(&fp).unwrap(), b"fresh");
     server.verify().await;
@@ -188,7 +188,7 @@ async fn concurrency_is_capped() {
     let jobs: Vec<_> = (0..5)
         .map(|i| job(&format!("Acme.P{i}"), format!("{}/f{i}.exe", server.uri()), b"data"))
         .collect();
-    let events = collect(spawn_downloads(reqwest::Client::new(), &paths, jobs, opts(2, &[]))).await;
+    let events = collect(spawn_downloads(reqwest::Client::new(), &paths, jobs, opts(2, &[])).events).await;
     let t = terminal(&events);
     assert_eq!(t.len(), 5);
     assert!(t.iter().all(|e| matches!(e, DownloadEvent::Done { .. })));
@@ -204,7 +204,7 @@ async fn retries_once_then_fails() {
     let dir = tempdir().unwrap();
     let paths = Paths::with_root(dir.path().to_path_buf());
     let j = job("Acme.App", format!("{}/a.exe", server.uri()), b"good");
-    let events = collect(spawn_downloads(reqwest::Client::new(), &paths, vec![j], opts(2, &[]))).await;
+    let events = collect(spawn_downloads(reqwest::Client::new(), &paths, vec![j], opts(2, &[])).events).await;
     let t = terminal(&events);
     assert_eq!(t.len(), 1);
     match t[0] {
@@ -224,7 +224,7 @@ async fn invalid_path_segments_are_rejected() {
     let mut j2 = job("Acme.App", "http://127.0.0.1:1/a.exe".into(), b"x");
     j2.file_ext = "exe/../../x".into();
     j.version = "1.0".into();
-    let events = collect(spawn_downloads(reqwest::Client::new(), &paths, vec![j, j2], opts(2, &[]))).await;
+    let events = collect(spawn_downloads(reqwest::Client::new(), &paths, vec![j, j2], opts(2, &[])).events).await;
     let t = terminal(&events);
     assert_eq!(t.len(), 2);
     assert!(t.iter().all(|e| matches!(e, DownloadEvent::Failed { reason: DownloadFailure::InvalidPath(_), .. })));
@@ -244,10 +244,41 @@ async fn winget_jobs_are_done_without_network() {
     let mut j = job("Acme.App", format!("{}/a.exe", server.uri()), b"x");
     j.action = JobAction::Winget { mode: WingetMode::Install, scope: None };
     (j.url, j.sha256, j.file_ext) = (String::new(), [0; 32], String::new());
-    let events = collect(spawn_downloads(reqwest::Client::new(), &paths, vec![j], opts(2, &["acme.app"]))).await;
+    let events = collect(spawn_downloads(reqwest::Client::new(), &paths, vec![j], opts(2, &["acme.app"])).events).await;
     assert_eq!(
         events,
         vec![DownloadEvent::Done { package_id: "Acme.App".into(), path: std::path::PathBuf::new(), hash_ignored: false }]
     );
     assert!(!paths.download_cache().join("Acme.App").exists());
+}
+
+/// Ctrl-C: quem ouvia os eventos sai com o download parado no meio. O `.part` não pode sobrar.
+#[tokio::test]
+async fn cancelled_download_removes_its_part_file() {
+    use tokio::io::AsyncWriteExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/a.exe", listener.local_addr().unwrap());
+    // Manda o começo do arquivo e não manda mais nada.
+    let server = tokio::spawn(async move {
+        let (mut s, _) = listener.accept().await.unwrap();
+        s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\nabc").await.unwrap();
+        std::future::pending::<()>().await;
+    });
+    let dir = tempdir().unwrap();
+    let paths = Paths::with_root(dir.path().to_path_buf());
+    let part = final_path(&paths, "Acme.App").with_extension("exe.part");
+    let (events, mut finished) =
+        spawn_downloads(reqwest::Client::new(), &paths, vec![job("Acme.App", url, b"x")], opts(2, &[])).split();
+    for _ in 0..100 {
+        if part.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(part.exists());
+
+    drop(events);
+    tokio::time::timeout(Duration::from_secs(5), finished.recv()).await.expect("as tarefas não terminaram");
+    assert!(!part.exists());
+    server.abort();
 }
