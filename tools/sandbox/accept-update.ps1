@@ -28,6 +28,7 @@ Invoke-Ulpio pin 7zip.7zip
 Check 'pin de nao gerenciado' ($code -eq 0 -and $out -match '7zip\.7zip: fixado')
 Invoke-Ulpio update -y
 Check 'update exit 0' ($code -eq 0)
+Check 'sem aviso de app nao registrado' ($out -notmatch 'aviso: o instalador de')
 Check 'Git atualizado' ($out -match '\+ Git\.Git')
 Check '7-Zip pulado por pin' ($out -match '7zip\.7zip: fixado')
 Show-Apps

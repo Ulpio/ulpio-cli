@@ -13,6 +13,7 @@ if ($code -ne 0 -and $out -match '(?i)hash|sha256') {
   Invoke-Ulpio install @pkgs --ignore-hash -y
 }
 Check 'exit 0' ($code -eq 0)
+Check 'sem aviso de app nao registrado' ($out -notmatch 'aviso: o instalador de')
 
 Step '2. list'
 Invoke-Ulpio list

@@ -838,3 +838,24 @@ async fn installed_app_installer_without_winget_is_not_reinstalled() {
 fn go_pwa() -> Pkg {
     Pkg { id: "GoLang.Go", version: "1.22.0", kind: Kind::Pwa, body: b"pwa".to_vec(), declared: None, expect_downloads: Some(0), deps: false, extra: "" }
 }
+
+/// O instalador saiu com 0, mas nada apareceu em Apps & Features: avisa, sem virar falha.
+#[tokio::test]
+async fn warns_when_the_installer_registered_nothing() {
+    let e = env().await;
+    mount(&e, &go()).await;
+    let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
+    let code = install(&e.paths, &e.src, args(&["GoLang.Go"]), &NeverChooser, &ui, &sys).await.unwrap();
+    assert_eq!(code, 0, "{}", ui.text());
+    assert!(ui.text().contains("aviso: o instalador de GoLang.Go terminou sem erro, mas o app não apareceu"), "{}", ui.text());
+}
+
+/// Portáteis são registrados pelo próprio Ulpio: sem aviso.
+#[tokio::test]
+async fn portable_install_has_no_registration_warning() {
+    let e = env().await;
+    mount(&e, &sqlite(portable_zip())).await;
+    let (ui, sys) = (MemUi::yes(), FakeSys::new(false));
+    install(&e.paths, &e.src, args(&["SQLite.SQLite"]), &NeverChooser, &ui, &sys).await.unwrap();
+    assert!(!ui.text().contains("aviso: o instalador"), "{}", ui.text());
+}

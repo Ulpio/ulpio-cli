@@ -13,6 +13,7 @@ Step '1. sync-path + install'
 Invoke-Ulpio config sync-path $lista
 Invoke-Ulpio install jq git discord -y
 Check 'install exit 0' ($code -eq 0)
+Check 'sem aviso de app nao registrado' ($out -notmatch 'aviso: o instalador de')
 Invoke-Ulpio unpin discord
 Write-Host "  lista: $((Get-Ids) -join ', ')"
 Check 'lista com os 3, em ordem' (((Get-Ids) -join ',') -eq 'Discord.Discord,Git.Git,jqlang.jq')
@@ -51,6 +52,7 @@ Remove-Item $root -Recurse -Force
 Invoke-Ulpio config update-scope ulpio
 Invoke-Ulpio restore $lista -y
 Check 'restore exit 0' ($code -eq 0)
+Check 'sem aviso de app nao registrado' ($out -notmatch 'aviso: o instalador de')
 Invoke-Ulpio list
 foreach ($id in 'Discord.Discord', 'jqlang.jq', 'SQLite.SQLite') {
   Check "$id restaurado" ($out -match "(?m)^$([regex]::Escape($id))  \d")

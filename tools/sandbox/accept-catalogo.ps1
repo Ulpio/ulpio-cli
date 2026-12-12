@@ -38,4 +38,14 @@ Step '5. pin de ID desconhecido'
 Invoke-Ulpio pin Nao.Existe.Mesmo
 Check 'exit 1' ($code -eq 1)
 
+Step '6. clean e info'
+New-Item -ItemType Directory -Force "$root\cache\A.B\1.0" | Out-Null
+Set-Content "$root\cache\A.B\1.0\installer.exe" ('x' * 5000)
+Invoke-Ulpio clean --dry-run
+Check '--dry-run nao apaga' ($code -eq 0 -and (Test-Path "$root\cache\A.B\1.0\installer.exe"))
+Invoke-Ulpio clean
+Check 'clean apaga' ($code -eq 0 -and -not (Test-Path "$root\cache\A.B"))
+Invoke-Ulpio info Git.Git
+Check 'info mostra site e licenca' ($out -match 'Site: https://' -and $out -match 'Licen.a: ')
+
 Stop-Accept

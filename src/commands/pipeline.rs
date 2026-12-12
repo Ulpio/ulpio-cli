@@ -2,15 +2,18 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 
+use crate::catalog::index::Catalog;
 use crate::commands::install::SystemOps;
+use crate::detect::left_no_trace;
 use crate::download::{DownloadEvent, DownloadFailure, DownloadOptions, spawn_downloads};
 use crate::elevate::{ElevationError, Executor};
 use crate::exec::arp::PortableArp;
 use crate::paths::{Paths, safe_segment};
+use crate::installed::ArpEntry;
 use crate::scheduler::{self, JobResult, ProgressSink, SchedulerConfig, Stage};
 use crate::select::{InstallJob, JobAction};
 use crate::ui::Ui;
@@ -132,6 +135,25 @@ fn stage_name(s: Stage) -> &'static str {
     }
 }
 
+/// Dos `ids` instalados por instaladores comuns, os que não registraram nada no Windows (ver
+/// [`left_no_trace`]), dando um tempo aos que registram depois de sair. Sem catálogo, nenhum.
+async fn unregistered(paths: &Paths, sys: &dyn SystemOps, before: &[ArpEntry], ids: &[String]) -> Vec<String> {
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let deadline = Instant::now() + sys.registration_wait();
+    loop {
+        // O catálogo é reaberto a cada volta: a conexão SQLite não pode atravessar o `await`.
+        let missing = Catalog::open(&paths.index_db())
+            .and_then(|cat| left_no_trace(&cat, before, &sys.installed_apps(), ids))
+            .unwrap_or_default();
+        if missing.is_empty() || Instant::now() >= deadline {
+            return missing;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn execute(
     paths: &Paths,
@@ -177,7 +199,11 @@ pub async fn execute(
 
     let mut installed_lines: Vec<String> = Vec::new();
     let mut installed_count = 0usize;
+    let mut no_trace: Vec<String> = Vec::new();
     if !planned.is_empty() {
+        let runs_installer = |p: &Planned| matches!(p.job.action, JobAction::Run { .. });
+        let before = if planned.iter().any(runs_installer) { sys.installed_apps() } else { Vec::new() };
+        let mut ran: Vec<String> = Vec::new();
         let jobs: Vec<InstallJob> = planned.iter().map(|p| p.job.clone()).collect();
         let local: Arc<dyn Executor> = sys.local_executor(paths);
         let elevated: Result<Arc<dyn Executor>, ElevationError> = if !jobs.iter().any(|j| j.elevated) {
@@ -224,6 +250,9 @@ pub async fn execute(
             match r {
                 JobResult::Installed { id, reboot, hash_ignored } => {
                     installed_count += 1;
+                    if runs_installer(p) {
+                        ran.push(id.clone());
+                    }
                     portable_installed |= matches!(p.job.action, JobAction::Portable { .. });
                     let mut line = format!("  + {id} {}{}", p.job.version, via_winget(&p.job));
                     if p.job.auto_pin {
@@ -243,6 +272,7 @@ pub async fn execute(
                 }
             }
         }
+        no_trace = unregistered(paths, sys, &before, &ran).await;
         // Falha ao gravar o estado não impede o resumo: vira uma linha de falha (exit 1).
         for e in tee.hook_errors.into_inner().unwrap() {
             failures.push(("packages.toml".into(), e, None));
@@ -261,6 +291,11 @@ pub async fn execute(
 
     for l in &installed_lines {
         ui.line(l);
+    }
+    for id in &no_trace {
+        ui.line(&format!(
+            "aviso: o instalador de {id} terminou sem erro, mas o app não apareceu em Apps & Features; confira se ele foi instalado"
+        ));
     }
     report_problems(ui, &failures[shown_failures..], if skipped_shown { &[] } else { &skipped });
     ui.line(&format!(
