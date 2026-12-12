@@ -105,6 +105,23 @@ fn load_base(paths: &Paths, target: &std::path::Path) -> std::collections::HashS
         .unwrap_or_default()
 }
 
+/// Converte a base gravada até a v0.5.0 (campo `ids`: a lista inteira) para a atual. Roda antes
+/// do comando, com a lista local ainda intacta: um `remove` logo em seguida sabe o que era daqui.
+pub fn migrate_base(paths: &Paths) -> Result<()> {
+    #[derive(Deserialize)]
+    struct Old {
+        target: std::path::PathBuf,
+        ids: Vec<String>,
+    }
+    let file = paths.sync_base_file();
+    let Some(old) = std::fs::read_to_string(&file).ok().and_then(|t| toml::from_str::<Old>(&t).ok()) else {
+        return Ok(());
+    };
+    let db = PackageDb::load(&paths.packages_file())?;
+    let local = old.ids.into_iter().filter(|id| db.packages.iter().any(|p| p.id.eq_ignore_ascii_case(id))).collect();
+    atomic_write(&file, &toml::to_string(&SyncBase { target: old.target, local })?)
+}
+
 /// Lista a gravar: a desta máquina mais os pacotes da lista atual que esta máquina nunca viu
 /// (adicionados em outro PC, ou ainda não restaurados aqui). Um pacote só sai da lista se esta
 /// máquina já o tinha gravado lá e depois o removeu.

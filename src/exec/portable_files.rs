@@ -76,9 +76,11 @@ fn load_record(paths: &Paths, id: &str) -> Option<Record> {
 }
 
 /// Sem registro (instalado pela v0.5.0 ou anterior): o instante em que a instalação terminou. O
-/// `.shim` é gravado logo depois da extração; sem ele, vale a criação do exe. Sem comando nenhum
-/// não há pacote instalado ali (sobrou de um `remove`): tudo é do usuário.
-fn install_end(links: &[PathBuf]) -> u64 {
+/// `.shim` é gravado logo depois da extração; sem ele, vale a criação do exe e dos arquivos
+/// criados em sequência a partir dele ([`end_of_burst`]). Sem comando nenhum não há pacote
+/// instalado ali (sobrou de um `remove`): tudo é do usuário.
+fn install_end(links: &[PathBuf], files: &[(PathBuf, std::fs::Metadata)]) -> u64 {
+    let created: Vec<(u64, u64)> = files.iter().map(|(_, md)| (md.creation_time(), md.file_size())).collect();
     links
         .iter()
         .filter_map(|l| {
@@ -88,11 +90,27 @@ fn install_end(links: &[PathBuf]) -> u64 {
             } else if l.with_extension(SHIM_EXT).exists() {
                 None // o próprio ulpio.exe
             } else {
-                Some(md.creation_time() + 5 * SECOND)
+                Some(end_of_burst(md.creation_time(), &created))
             }
         })
         .max()
         .unwrap_or(0)
+}
+
+/// Fim da extração que criou um arquivo em `start`. `created`: criação e tamanho de cada arquivo.
+/// O próximo conta como parte dela se veio até 5 s depois do anterior, mais o tempo de gravar o
+/// anterior a 10 MB/s (nessa taxa, um byte leva uma unidade de 100 ns).
+fn end_of_burst(start: u64, created: &[(u64, u64)]) -> u64 {
+    let mut created: Vec<_> = created.iter().copied().filter(|(at, _)| *at >= start).collect();
+    created.sort_unstable();
+    let mut end = start + 5 * SECOND;
+    for (at, size) in created {
+        if at > end {
+            break;
+        }
+        end = end.max(at + 5 * SECOND + size);
+    }
+    end
 }
 
 /// Arquivos do usuário em `dir` (= `apps\<id>`), relativos a ele: os que o pacote não trouxe e os
@@ -103,7 +121,7 @@ pub fn user_files(paths: &Paths, id: &str, dir: &Path, links: &[PathBuf]) -> Res
     }
     let files = walk(dir).with_context(|| format!("lendo {}", dir.display()))?;
     let record = load_record(paths, id);
-    let end = if record.is_some() { 0 } else { install_end(links) };
+    let end = if record.is_some() { 0 } else { install_end(links, &files) };
     Ok(files
         .into_iter()
         .filter(|(rel, md)| match &record {
@@ -139,4 +157,19 @@ pub fn carry(files: &[PathBuf], from: &Path, to: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn burst_follows_a_slow_extraction_and_stops_at_a_pause() {
+        let s = SECOND;
+        // Exe, um arquivo de 100 MB que leva 9 s, outro logo depois, e um criado 1 min mais tarde.
+        let files = [(100 * s, 1000), (101 * s, 100_000_000), (110 * s, 10), (170 * s, 10)];
+        let end = end_of_burst(100 * s, &files);
+        assert!(end > 110 * s && end < 170 * s, "{}", end / s);
+        assert_eq!(end_of_burst(100 * s, &[]), 105 * s);
+    }
 }
