@@ -64,6 +64,9 @@ function Save-Hang($name) {
   $all | Where-Object { $_.ProcessId -gt 8 } | Sort-Object CreationDate |
     Select-Object CreationDate, ProcessId, ParentProcessId, Name, CommandLine | Format-Table -AutoSize |
     Out-String -Width 400 | Out-File $f -Encoding utf8
+  # Titulo com 'Selecionar' = console parado por um clique (veja no-quickedit.ps1).
+  Get-Process | Where-Object MainWindowTitle | Format-Table Id, ProcessName, MainWindowTitle -AutoSize |
+    Out-String -Width 200 | Out-File $f -Append -Encoding utf8
   $ids = @($all | Where-Object Name -eq 'ulpio.exe' | ForEach-Object ProcessId)
   Get-NetTCPConnection -ErrorAction SilentlyContinue | Where-Object OwningProcess -in $ids |
     Format-Table -AutoSize | Out-String -Width 200 | Out-File $f -Append -Encoding utf8

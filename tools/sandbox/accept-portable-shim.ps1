@@ -3,6 +3,7 @@
 # sumir no remove. Saida em C:\out\accept-portable-shim.txt. Host: tools\sandbox\run.ps1 accept-portable-shim.ps1
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
+. C:\ulpio\no-quickedit.ps1
 Start-Transcript -Path 'C:\out\accept-portable-shim.txt' -Force | Out-Null
 function Step($t) { Write-Host "`n===== $t =====" }
 $fails = 0

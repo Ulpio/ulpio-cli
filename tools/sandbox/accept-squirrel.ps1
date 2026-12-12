@@ -4,6 +4,7 @@
 # exit 0, as duas entradas em Apps & Features com a propria versao e as duas no `ulpio list`.
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
+. C:\ulpio\no-quickedit.ps1
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 Start-Transcript -Path 'C:\out\accept-squirrel.txt' -Force | Out-Null
 $u = 'C:\ulpio\ulpio.exe'

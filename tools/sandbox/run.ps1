@@ -33,6 +33,7 @@ Remove-Item $done, $progress, (Join-Path $out 'run.error.txt') -ErrorAction Sile
 $wrapper = @"
 `$ErrorActionPreference = 'Continue'
 Set-Location C:\ulpio
+. C:\ulpio\no-quickedit.ps1
 try { & C:\ulpio\$Script $ScriptArgs; `$code = `$LASTEXITCODE } catch { `$_ | Out-File C:\out\run.error.txt; `$code = -1 }
 "exit=`$code" | Out-File C:\out\run.done -Encoding ascii
 "@
