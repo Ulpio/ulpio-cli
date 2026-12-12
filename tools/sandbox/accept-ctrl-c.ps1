@@ -10,7 +10,10 @@ function Check($label, $ok) {
   if ($ok) { Write-Host "  OK   $label" } else { Write-Host "  FALHA $label"; $script:fails++ }
 }
 
-Add-Type -TypeDefinition @'
+# O Ctrl-C sai de um exe a parte: para envia-lo e preciso soltar o proprio console, e este script
+# perderia a janela dele.
+$sender = Join-Path $env:TEMP 'send-ctrl-c.exe'
+Add-Type -OutputType ConsoleApplication -OutputAssembly $sender -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class CtrlC {
@@ -18,20 +21,23 @@ public static class CtrlC {
   [DllImport("kernel32.dll", SetLastError = true)] static extern bool FreeConsole();
   [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetConsoleCtrlHandler(IntPtr h, bool add);
   [DllImport("kernel32.dll", SetLastError = true)] static extern bool GenerateConsoleCtrlEvent(uint ev, uint group);
-  // Envia Ctrl-C ao console do processo pid (este processo ignora o proprio Ctrl-C).
-  public static string Send(uint pid) {
+  // args: pid, vezes. Sai com 0 ou com o codigo do erro do Windows.
+  public static int Main(string[] a) {
     FreeConsole();
-    if (!AttachConsole(pid)) return "AttachConsole falhou: " + Marshal.GetLastWin32Error();
+    if (!AttachConsole(uint.Parse(a[0]))) return Marshal.GetLastWin32Error();
     SetConsoleCtrlHandler(IntPtr.Zero, true);
-    bool ok = GenerateConsoleCtrlEvent(0, 0);
-    System.Threading.Thread.Sleep(500);
-    FreeConsole();
-    // Ignorar o Ctrl-C e herdado pelos filhos: o proximo ulpio iniciado daqui o ignoraria.
-    SetConsoleCtrlHandler(IntPtr.Zero, false);
-    return ok ? "ok" : "GenerateConsoleCtrlEvent falhou: " + Marshal.GetLastWin32Error();
+    for (int i = 0; i < int.Parse(a[1]); i++) {
+      if (!GenerateConsoleCtrlEvent(0, 0)) return Marshal.GetLastWin32Error();
+      System.Threading.Thread.Sleep(500);
+    }
+    return 0;
   }
 }
 '@
+function Send-CtrlC($procId, $times) {
+  $s = Start-Process $sender -ArgumentList $procId, $times -PassThru -Wait -WindowStyle Hidden
+  Check "Ctrl-C enviado ($times x, exit $($s.ExitCode))" ($s.ExitCode -eq 0)
+}
 
 $u = 'C:\ulpio\ulpio.exe'
 $root = Join-Path $env:LOCALAPPDATA 'ulpio'
@@ -59,7 +65,8 @@ while ($sw.Elapsed.TotalSeconds -lt 600 -and -not ((Test-Path $file) -and (Get-C
 }
 Write-Host "  primeiro pacote gravado em $([int]$sw.Elapsed.TotalSeconds)s"
 $ulpio = Get-Ulpio $p
-Write-Host "  ulpio pid=$($ulpio.Id) -> $([CtrlC]::Send([uint32]$p.Id))"
+Write-Host "  ulpio pid=$($ulpio.Id)"
+Send-CtrlC $p.Id 1
 $t0 = $sw.Elapsed.TotalSeconds
 if (-not $ulpio.WaitForExit(180000)) {
   Write-Host "  ulpio NAO saiu em 180s; processos:"
@@ -102,8 +109,7 @@ while ($sw.Elapsed.TotalSeconds -lt 120 -and -not (Get-ChildItem (Join-Path $roo
 }
 Write-Host "  download em andamento em $([int]$sw.Elapsed.TotalSeconds)s"
 $ulpio = Get-Ulpio $p
-[CtrlC]::Send([uint32]$p.Id) | Out-Host
-[CtrlC]::Send([uint32]$p.Id) | Out-Host
+Send-CtrlC $p.Id 2
 $exited = $ulpio.WaitForExit(10000)
 Check 'saiu em ate 10s' $exited
 Get-Content 'C:\out\ctrlc-2.log' | Out-Host

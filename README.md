@@ -20,7 +20,7 @@ O script baixa o `ulpio.exe` da última release, confere o SHA256, instala em `%
 | `ulpio install <pacotes...>` | Instala um ou mais pacotes (ID, moniker, nome ou alias) |
 | `ulpio remove <pacotes...>` | Desinstala em silêncio e tira da lista |
 | `ulpio search <termo>` | Procura no catálogo e marca os pacotes gerenciados |
-| `ulpio info <pacote>` | Detalhes: ID, versões instalada e disponível, pin |
+| `ulpio info <pacote>` | Detalhes: versões instalada e disponível, pin, descrição, editor, site e licença |
 | `ulpio list` | Lista os pacotes gerenciados com a versão realmente instalada |
 | `ulpio pin <pacotes...>` / `ulpio unpin <pacotes...>` | Impede (ou volta a permitir) que o `update` mexa no pacote; com `update-scope all`, também aceita o ID de um app que o Ulpio não gerencia |
 | `ulpio export [arquivo]` | Exporta a lista de pacotes (TOML); `-` imprime na tela; sem arquivo, usa o sync-path |
@@ -31,3 +31,13 @@ O script baixa o `ulpio.exe` da última release, confere o SHA256, instala em `%
 | `ulpio repair catalog` | Baixa o índice do catálogo agora (ex.: depois de ficar sem rede; um índice corrompido também é baixado de novo sozinho) |
 
 Em `install`/`update`/`remove`/`restore`/`repair`: `-y/--yes` (sem confirmações) e `--dry-run` (só mostra o plano); em `install`/`update`/`restore`, `--ignore-hash [IDs...]` (tolera hash divergente do catálogo).
+
+## Testes
+
+Um comando roda o clippy, os testes do cargo e todos os aceites, estes num Windows Sandbox só, sem cliques (uns 25 minutos):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\test-all.ps1
+```
+
+Com `-Only catalogo,uac` rodam só esses aceites (os nomes estão em `tools\sandbox\accept-all.ps1`); `-SkipHost` pula o clippy e o cargo; `-Keep` deixa o Sandbox aberto no fim. O detalhe de cada aceite fica em `target\sandbox\out\accept-<nome>.txt`. Não feche a janela do Sandbox durante a rodada; perto do fim ele reinicia sozinho, com o UAC ligado, para o aceite `uac`.

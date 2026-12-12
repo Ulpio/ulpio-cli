@@ -48,9 +48,9 @@ foreach ($r in 1..3) {
   $dv = (Get-ItemProperty "$uninst\Discord" -ErrorAction SilentlyContinue).DisplayVersion
   $cv = (Get-ItemProperty "$uninst\AnthropicClaude" -ErrorAction SilentlyContinue).DisplayVersion
   if ($dv -and $dv -eq $cv) { Write-Host '  ! as duas entradas com a mesma versao (corrompido)' -ForegroundColor Red; $good = $false }
-  if ($good) { $ok++; Write-Host '  OK' -ForegroundColor Green } else { Write-Host '  FALHOU' -ForegroundColor Red }
+  if ($good) { $ok++; Write-Host "  OK   rodada $r" -ForegroundColor Green } else { Write-Host "  FALHA rodada $r" -ForegroundColor Red }
 }
 Clean
 Write-Host "`n:: $ok de 3 rodadas OK" -ForegroundColor Cyan
 Stop-Transcript | Out-Null
-Write-Host "`nTerminou. Pode avisar o Claude." -ForegroundColor Green
+exit (3 - $ok)

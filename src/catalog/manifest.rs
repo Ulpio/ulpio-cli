@@ -303,6 +303,33 @@ pub struct Manifest {
     pub installers: Vec<Installer>,
     #[serde(default, deserialize_with = "lenient")]
     pub dependencies: Option<Dependencies>,
+    /// Textos no idioma padrão do manifest.
+    #[serde(flatten)]
+    pub texts: Texts,
+    /// Os mesmos textos traduzidos (`Localization`); pode faltar qualquer campo.
+    #[serde(default, deserialize_with = "lenient")]
+    pub localization: Option<Vec<Texts>>,
+}
+
+/// Textos de apresentação do pacote num idioma (só para `ulpio info`): um campo com formato
+/// inesperado vira `None` em vez de invalidar o manifest.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct Texts {
+    #[serde(default, deserialize_with = "lenient")]
+    pub package_locale: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub publisher: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub short_description: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub package_url: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub publisher_url: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub license: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub release_notes_url: Option<String>,
 }
 
 /// `Dependencies` do manifest: só `PackageDependencies` interessa ao Ulpio.
@@ -362,6 +389,23 @@ fn merge_dependencies<'a>(lists: impl IntoIterator<Item = &'a Option<Dependencie
 }
 
 impl Manifest {
+    /// Um texto no idioma do usuário (`pt-BR`) ou no mesmo idioma de outro país; sem tradução,
+    /// o do idioma padrão do manifest.
+    pub fn text(&self, user: &str, field: impl Fn(&Texts) -> Option<&String>) -> Option<String> {
+        let lang = |l: &str| l.split('-').next().unwrap_or_default().to_ascii_lowercase();
+        let all = || std::iter::once(&self.texts).chain(self.localization.iter().flatten());
+        let find = |matches: &dyn Fn(&str) -> bool| {
+            all().filter(|t| t.package_locale.as_deref().is_some_and(matches)).find_map(&field)
+        };
+        find(&|l| l.eq_ignore_ascii_case(user))
+            .or_else(|| find(&|l| lang(l) == lang(user)))
+            .or_else(|| field(&self.texts))
+            .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+            // O texto vem do catálogo: nada de sequências de escape no terminal.
+            .map(|s| s.chars().filter(|c| !c.is_control()).collect::<String>())
+            .filter(|s| !s.is_empty())
+    }
+
     /// Todos os `AppsAndFeaturesEntries[].DisplayVersion` não vazios (raiz e instaladores).
     pub fn arp_display_versions(&self) -> Vec<String> {
         let root = self.apps_and_features_entries.iter().flatten();
