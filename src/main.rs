@@ -49,6 +49,7 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
         // O cache e os logs não crescem para sempre: sai o que ninguém usa há um mês.
         ulpio::clean::clean(&paths, Some(ulpio::clean::KEEP), false);
         ulpio::sync::migrate_base(&paths)?;
+        ulpio::exec::portable::recover_all(&paths);
         Some(lock)
     } else {
         None

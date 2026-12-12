@@ -27,13 +27,13 @@ Check 'e a 0.5.0' ($out -match '0\.5\.0')
 New-Item -ItemType Directory -Force 'C:\sync' | Out-Null
 [IO.File]::WriteAllText($sync, "format = 1`n[[package]]`nid = `"Git.Git`"`nsource = `"winget`"`n")
 Invoke-Ulpio config sync-path $sync
-Invoke-Ulpio install @ids -y
+Invoke-Ulpio install @ids jqlang.jq -y
 Check 'portateis instalados' ($code -eq 0)
 $before = @{}; foreach ($id in $ids) { $before[$id] = Get-Names $id; Write-Host "  $id $($before[$id].Count) arquivos" }
 Check 'Git do outro PC na lista' ((Get-Content $sync -Raw) -match 'Git\.Git')
 
+# Um unico comando na v0.5.0: o segundo ja tiraria o Git da lista (o defeito que a v0.5.1 corrige).
 Step '1a. primeiro comando da versao nova e um remove: so o pacote deste PC sai da lista'
-Invoke-Ulpio install jqlang.jq -y
 Check 'jq na lista' ((Get-Content $sync -Raw) -match 'jqlang')
 $u = $new
 Invoke-Ulpio remove jqlang.jq -y

@@ -43,7 +43,8 @@ function Send-CtrlC($procId, $times) {
 $u = 'C:\ulpio\ulpio.exe'
 $root = Join-Path $env:LOCALAPPDATA 'ulpio'
 & $u config update-scope ulpio | Out-Host
-$pkgs = 'jqlang.jq', 'Gyan.FFmpeg.Shared', 'Git.Git'
+# O LibreOffice (uns 350 MB) ainda esta baixando quando o primeiro pacote termina, mesmo com rede rapida.
+$pkgs = 'jqlang.jq', 'Gyan.FFmpeg.Shared', 'Git.Git', 'TheDocumentFoundation.LibreOffice'
 
 function Start-Ulpio($log) {
   Start-Process cmd -ArgumentList '/c', "$u install $($pkgs -join ' ') -y > $log 2>&1" -PassThru
@@ -102,6 +103,7 @@ Step '2. ulpio list ve os instalados'
 Check 'list exit 0' ($LASTEXITCODE -eq 0)
 
 Step '3. dois Ctrl-C: sai na hora'
+Remove-Item (Join-Path $root 'cache') -Recurse -Force -ErrorAction SilentlyContinue
 $p = Start-Ulpio 'C:\out\ctrlc-2.log'
 $sw = [Diagnostics.Stopwatch]::StartNew()
 # Espera a fase de instalacao comecar (download em andamento).

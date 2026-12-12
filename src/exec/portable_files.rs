@@ -51,6 +51,56 @@ fn walk(dir: &Path) -> std::io::Result<Vec<(PathBuf, std::fs::Metadata)>> {
     Ok(out)
 }
 
+/// Links simbólicos e junções sob `dir`, relativos a ele, sem entrar neles. Um zip não cria
+/// nenhum: são todos do usuário (dados em outro disco, dotfiles).
+pub fn user_links(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    fn go(base: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+        for e in std::fs::read_dir(dir)? {
+            let e = e?;
+            let kind = e.file_type()?;
+            if kind.is_symlink() {
+                out.push(e.path().strip_prefix(base).expect("sob a base").to_path_buf());
+            } else if kind.is_dir() {
+                go(base, &e.path(), out)?;
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    if dir.is_dir() {
+        go(dir, dir, &mut out)?;
+    }
+    Ok(out)
+}
+
+/// Existe em `p` algo (mesmo um link quebrado)?
+pub fn link_exists(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok()
+}
+
+/// Passa um link do usuário de `from` para `to`. Renomear vale para qualquer tipo de link, sem
+/// admin. Se o pacote novo traz algo com esse nome, vira `<nome>.novo`, como em [`carry`].
+pub fn move_link(rel: &Path, from: &Path, to: &Path) -> Result<()> {
+    let (src, dst) = (from.join(rel), to.join(rel));
+    if link_exists(&dst) {
+        let mut aside = dst.clone().into_os_string();
+        aside.push(format!(".{NEW_SUFFIX}"));
+        let aside = PathBuf::from(aside);
+        if !link_exists(&aside) {
+            std::fs::rename(&dst, &aside)
+        } else if dst.is_dir() {
+            std::fs::remove_dir_all(&dst)
+        } else {
+            std::fs::remove_file(&dst)
+        }
+        .with_context(|| format!("guardando {}", dst.display()))?;
+    }
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::rename(&src, &dst).with_context(|| format!("mantendo {}", src.display()))
+}
+
 /// O que há em `dir` logo depois da extração.
 pub fn snapshot(dir: &Path) -> std::io::Result<Record> {
     Ok(walk(dir)?.into_iter().map(|(rel, md)| (key(&rel), (md.file_size(), md.last_write_time()))).collect())
@@ -64,11 +114,8 @@ pub fn save_record(paths: &Paths, id: &str, r: &Record) -> Result<()> {
     crate::state::atomic_write(&record_file(paths, id), &serde_json::to_string(r)?)
 }
 
-/// Lê e apaga o registro: numa queda durante a troca, ele não pode valer para os arquivos novos.
-pub fn take_record(paths: &Paths, id: &str) -> Option<Record> {
-    let r = load_record(paths, id);
+pub fn forget_record(paths: &Paths, id: &str) {
     let _ = std::fs::remove_file(record_file(paths, id));
-    r
 }
 
 fn load_record(paths: &Paths, id: &str) -> Option<Record> {
