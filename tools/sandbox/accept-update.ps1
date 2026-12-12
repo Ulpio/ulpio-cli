@@ -23,7 +23,13 @@ Check 'Git e 7-Zip antigos instalados' ($git0 -and $zip0)
 
 Step '1. escopo all com o 7-Zip fixado (nao gerenciado): so o Git atualiza'
 Invoke-Ulpio config update-scope all
-Invoke-Ulpio repair catalog
+# O DNS do Sandbox as vezes falha por um instante; sem catalogo o pin nao tem como conferir o ID.
+for ($i = 0; $i -lt 5; $i++) {
+  Invoke-Ulpio repair catalog
+  if ($code -eq 0) { break }
+  Start-Sleep 5
+}
+Check 'catalogo baixado' ($code -eq 0)
 Invoke-Ulpio pin 7zip.7zip
 Check 'pin de nao gerenciado' ($code -eq 0 -and $out -match '7zip\.7zip: fixado')
 Invoke-Ulpio update -y
@@ -50,6 +56,11 @@ Start-Sleep 2
 
 Step '3. fechado: atualiza sem duplicar'
 Invoke-Ulpio update -y
+if ($code -ne 0 -and $out -match 'dns error') {
+  Write-Host '  AVISO o DNS do Sandbox falhou; repetindo'
+  Start-Sleep 10
+  Invoke-Ulpio update -y
+}
 Check 'exit 0' ($code -eq 0)
 Show-Apps
 $z = @(Get-Apps '^7-Zip')
