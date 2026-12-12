@@ -59,6 +59,16 @@ ulpio install Fulano.Ferramenta
 
 O guia, com as regras de segurança e como publicar a sua, está em [docs/taps.md](docs/taps.md).
 
+## Desinstalar o Ulpio
+
+Os apps portáteis ficam dentro da pasta do Ulpio: remova-os antes com `ulpio remove`. Os demais continuam no PC. Depois:
+
+```powershell
+Remove-Item "$env:LOCALAPPDATA\ulpio" -Recurse
+```
+
+Por fim, tire `%LOCALAPPDATA%\ulpio\bin` do `Path` do usuário, em Configurações > Sistema > Sobre > Configurações avançadas do sistema > Variáveis de Ambiente.
+
 ## Testes
 
 Um comando roda o clippy, os testes do cargo e todos os aceites, estes num Windows Sandbox só, sem cliques (uns 25 minutos):
