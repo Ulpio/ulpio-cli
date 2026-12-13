@@ -1,4 +1,7 @@
 //! Auto-atualização: `ulpio update` também troca o próprio `ulpio.exe` pelo último release do GitHub.
+//!
+//! A troca vem antes dos pacotes, e quem os atualiza já é a versão nova: uma correção no `update`
+//! vale para a execução que a baixou.
 
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
@@ -8,6 +11,9 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
+use crate::commands::restore::list_client;
+use crate::paths::Paths;
+use crate::ui::Ui;
 use crate::version::compare;
 
 pub const RELEASES_API: &str = "https://api.github.com/repos/Ulpio/ulpio-cli/releases/latest";
@@ -121,6 +127,65 @@ async fn download_and_swap(client: &reqwest::Client, release: &Release, exe: &Pa
         return Err(e).with_context(|| format!("instalando {}", exe.display()));
     }
     Ok(())
+}
+
+const CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Presente no processo que [`rerun`] abre: ele não procura versão nova outra vez. Sem isso, um
+/// release com a tag diferente da versão do exe faria o ulpio se atualizar sem parar.
+const UPDATED_VAR: &str = "ULPIO_SELF_UPDATED";
+
+/// Diz se este processo veio de [`rerun`] e apaga a marca, para os instaladores não a herdarem.
+/// Chame no começo do `main`.
+pub fn take_updated_mark() -> bool {
+    let marked = std::env::var_os(UPDATED_VAR).is_some();
+    if marked {
+        // SAFETY: o `main` chama antes de criar qualquer thread.
+        unsafe { std::env::remove_var(UPDATED_VAR) };
+    }
+    marked
+}
+
+/// Atualiza o ulpio.exe (só a cópia instalada em `bin\`) e devolve o caminho dele se foi trocado.
+/// Com `dry_run`, só avisa que há versão nova. Falha vira aviso: os pacotes não dependem disso.
+pub async fn before_update(paths: &Paths, dry_run: bool, ui: &dyn Ui) -> Option<PathBuf> {
+    let exe = paths.self_exe_in_bin()?;
+    match check_and_update(&exe, dry_run, ui).await {
+        // Sem o prefixo `\\?\` do caminho canônico, que o processo novo herdaria como o dele.
+        Ok(updated) => updated.then(|| paths.bin_dir().join(exe.file_name().unwrap_or_default())),
+        Err(e) => {
+            ui.line(&format!("aviso: não foi possível verificar/atualizar o ulpio: {e:#}"));
+            None
+        }
+    }
+}
+
+async fn check_and_update(exe: &Path, dry_run: bool, ui: &dyn Ui) -> Result<bool> {
+    let client = list_client()?;
+    let release = tokio::time::timeout(CHECK_TIMEOUT, fetch_latest(&client, &releases_url()))
+        .await
+        .map_err(|_| anyhow::anyhow!("tempo esgotado consultando os releases"))??;
+    let current = env!("CARGO_PKG_VERSION");
+    if dry_run {
+        if compare(&release.version, current) == Ordering::Greater {
+            ui.line(&format!(":: ulpio {current} → {} disponível", release.version));
+        }
+        return Ok(false);
+    }
+    let updated = self_update(&client, &release, current, exe).await?;
+    if let Some(new) = &updated {
+        ui.line(&format!(":: ulpio atualizado: {current} → {new}"));
+    }
+    Ok(updated.is_some())
+}
+
+/// Roda de novo o comando atual com o `exe` já trocado e devolve o código de saída dele. Solte
+/// antes a trava de estado: quem altera os pacotes é o processo novo.
+pub fn rerun(exe: &Path) -> Result<i32> {
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(std::env::args_os().skip(1)).env(UPDATED_VAR, "1");
+    crate::shim::run_waiting(cmd)
+        .with_context(|| format!("o ulpio foi atualizado, mas não foi possível abrir {}; rode o comando de novo", exe.display()))
 }
 
 /// Apaga o `<exe>.old` que sobrou de uma auto-atualização e os `<exe>.old.<id>` que o

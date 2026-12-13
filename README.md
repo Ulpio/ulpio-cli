@@ -16,7 +16,7 @@ O script baixa o `ulpio.exe` da última release, confere o SHA256, instala em `%
 
 | Comando | O que faz |
 |---|---|
-| `ulpio` / `ulpio update [pacotes...]` | Atualiza os pacotes desatualizados (todos no escopo configurado, ou só os citados) e o próprio Ulpio |
+| `ulpio` / `ulpio update [pacotes...]` | Atualiza os pacotes desatualizados (todos no escopo configurado, ou só os citados). Sem citar pacotes, atualiza antes o próprio Ulpio, e a versão nova faz o resto |
 | `ulpio install <pacotes...>` | Instala um ou mais pacotes (ID, moniker, nome ou alias). `pacote@versão` instala uma versão específica e a fixa; o que já está no PC só passa a ser gerenciado (`--force` instala de novo) |
 | `ulpio remove <pacotes...>` | Desinstala em silêncio e tira da lista |
 | `ulpio search <termo>` | Procura no catálogo e marca os pacotes gerenciados |
@@ -71,7 +71,7 @@ Por fim, tire `%LOCALAPPDATA%\ulpio\bin` do `Path` do usuário, em Configuraçõ
 
 ## Testes
 
-Um comando roda o clippy, os testes do cargo e todos os aceites, estes num Windows Sandbox só, sem cliques (uns 25 minutos):
+Um comando roda o clippy, os testes do cargo e todos os aceites, estes num Windows Sandbox só, sem cliques (uns 50 minutos):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\test-all.ps1

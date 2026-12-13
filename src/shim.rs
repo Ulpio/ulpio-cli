@@ -40,20 +40,26 @@ extern "system" fn swallow_ctrl(_: u32) -> windows::core::BOOL {
     windows::core::BOOL(1)
 }
 
-/// Roda `target` com `tail` como argumentos crus, herdando console e diretório, e devolve o
-/// código de saída dele (1 se não conseguiu iniciar).
-pub fn run_shim(target: &Path, tail: &str) -> i32 {
-    use std::os::windows::process::CommandExt;
+/// Roda `cmd` no mesmo console e devolve o código de saída. Daqui em diante o Ctrl-C fica por
+/// conta do filho: este processo só espera.
+pub fn run_waiting(mut cmd: std::process::Command) -> std::io::Result<i32> {
     // Uma rotina própria (não `NULL`): ignorar com `NULL` seria herdado pelo filho.
     unsafe {
         let _ = windows::Win32::System::Console::SetConsoleCtrlHandler(Some(swallow_ctrl), true);
     }
+    Ok(cmd.status()?.code().unwrap_or(1))
+}
+
+/// Roda `target` com `tail` como argumentos crus, herdando console e diretório, e devolve o
+/// código de saída dele (1 se não conseguiu iniciar).
+pub fn run_shim(target: &Path, tail: &str) -> i32 {
+    use std::os::windows::process::CommandExt;
     let mut cmd = std::process::Command::new(target);
     if !tail.is_empty() {
         cmd.raw_arg(tail);
     }
-    match cmd.status() {
-        Ok(s) => s.code().unwrap_or(1),
+    match run_waiting(cmd) {
+        Ok(code) => code,
         Err(e) => {
             eprintln!("ulpio: não foi possível executar {}: {e}", target.display());
             1

@@ -19,8 +19,9 @@ fn main() {
     if let Some(code) = ulpio::shim::run_if_shim() {
         std::process::exit(code);
     }
+    let just_updated = ulpio::selfupdate::take_updated_mark();
     let cli = Cli::parse();
-    let code = match run(cli) {
+    let code = match run(cli, just_updated) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("erro: {e:#}");
@@ -32,7 +33,7 @@ fn main() {
     std::process::exit(code);
 }
 
-fn run(cli: Cli) -> anyhow::Result<i32> {
+fn run(cli: Cli, just_updated: bool) -> anyhow::Result<i32> {
     let rt = tokio::runtime::Runtime::new()?;
     let command = cli.into_command();
     if !matches!(command, Command::Elevated { .. })
@@ -46,6 +47,13 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
         rt.spawn(ulpio::cancel::handle_ctrl_c());
         let paths = Paths::from_env()?;
         let lock = ulpio::lock::acquire(&paths, || eprintln!(":: aguardando outro ulpio terminar..."))?;
+        // Antes de tudo: até as migrações e recuperações abaixo ficam para a versão nova.
+        if updates_ulpio(&command, just_updated)
+            && let Some(exe) = rt.block_on(ulpio::selfupdate::before_update(&paths, false, &RealUi::new()))
+        {
+            drop(lock);
+            return ulpio::selfupdate::rerun(&exe);
+        }
         // O cache e os logs não crescem para sempre: sai o que ninguém usa há um mês.
         ulpio::clean::clean(&paths, Some(ulpio::clean::KEEP), false);
         ulpio::sync::migrate_base(&paths)?;
@@ -144,9 +152,17 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
             let chooser: Box<dyn Chooser> =
                 if args.yes { Box::new(NeverChooser) } else { Box::new(TerminalChooser) };
             let ui = RealUi::new();
+            if args.dry_run && args.pkgs.is_empty() {
+                rt.block_on(ulpio::selfupdate::before_update(&paths, true, &ui));
+            }
             rt.block_on(update(&paths, &src, args, chooser.as_ref(), &ui, &RealSystem))
         }
     }
+}
+
+/// O `update` de tudo também atualiza o próprio ulpio; o que cita pacotes mexe só neles.
+fn updates_ulpio(c: &Command, just_updated: bool) -> bool {
+    !just_updated && matches!(c, Command::Update(a) if a.pkgs.is_empty())
 }
 
 /// Comandos que gravam `packages.toml`, `config.toml`, aliases ou instalam/removem algo.
