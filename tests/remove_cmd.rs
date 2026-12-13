@@ -386,3 +386,34 @@ async fn second_installation_does_not_stall_remove() {
     assert!(t.contains("outra instalação") && t.contains("7-Zip"), "{t}");
     assert_eq!(managed_ids(&e), ["7zip.7zip"]);
 }
+
+/// O menu do `install` mostra 10 candidatos; o `remove` procura o instalado além deles, e um nome
+/// que aponta para um pacote ausente não esconde a variante que está no PC.
+#[tokio::test]
+async fn name_finds_the_installed_variant() {
+    let e = setup().await;
+    {
+        let conn = rusqlite::Connection::open(e.paths.index_db()).unwrap();
+        let add = |i: i64, id: &str, name: &str| {
+            conn.execute(
+                "INSERT INTO packages(rowid,id,name,moniker,latest_version,hash) VALUES (?1,?2,?3,NULL,'1.0',zeroblob(32))",
+                rusqlite::params![i, id, name],
+            )
+            .unwrap();
+        };
+        for v in 1..=20 {
+            add(600 + v, &format!("Acme.Snake.3.{v}"), &format!("Snake 3.{v}"));
+        }
+        add(700, "Acme.Fox", "Acme Fox (en-US)");
+        add(701, "Acme.Fox.pt-BR", "Acme Fox (pt-BR)");
+    }
+    manage(&e, &["Acme.Snake.3.2", "Acme.Fox.pt-BR"]);
+    for (name, id) in [("snake", "Acme.Snake.3.2"), ("fox", "Acme.Fox.pt-BR")] {
+        let (ui, sys) = (MemUi::yes(), sys_with(vec![]));
+        // Sem escolha possível (`-y`): a mensagem aponta o pacote instalado.
+        let code = remove(&e.paths, &e.src, args(&[name]), &NeverChooser, &ui, &sys, WAIT).await.unwrap();
+        let t = ui.text();
+        assert_eq!(code, 1, "{t}");
+        assert!(t.contains(&format!("quis dizer {id}?")), "{name}: {t}");
+    }
+}

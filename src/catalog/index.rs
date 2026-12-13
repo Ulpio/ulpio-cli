@@ -10,6 +10,7 @@ use rusqlite::{Connection, OpenFlags, Row, params};
 
 use super::CatalogSource;
 use crate::paths::Paths;
+use crate::version::compare;
 use crate::taps::Recipe;
 
 /// Idade máxima padrão do índice antes de baixar de novo.
@@ -292,31 +293,41 @@ impl Catalog {
         // token), e um token que é exatamente um segmento do id/nome/moniker ganha bônus; assim
         // `claude-desktop` ainda acha `Anthropic.Claude` mesmo havendo pacotes com ambos os tokens.
         let chosen = std::mem::take(&mut all);
-        let norm = |s: &str| s.to_lowercase().replace('-', "");
-        let whole = norm(term.trim());
+        let whole = squash(term);
         let first = &tokens[0];
-        let mut scored: Vec<(i64, CatalogPackage)> = chosen
+        let scored: Vec<(i64, CatalogPackage)> = chosen
             .into_iter()
             .map(|(n, p)| {
                 let mut score = 10 * n as i64;
-                if p.id.split('.').any(|seg| norm(seg) == whole) {
-                    score += 100;
-                }
-                if norm(&p.name) == whole {
+                let segs: Vec<String> = p.id.split('.').map(squash).collect();
+                let name = squash(&p.name);
+                let moniker = p.moniker.as_deref().map(squash);
+                // O pacote principal (`Mozilla.Firefox`) antes das variantes (`Mozilla.Firefox.af`),
+                // e o nome do app antes do nome do editor.
+                score += match segs.iter().rposition(|s| *s == whole) {
+                    Some(i) if i + 1 == segs.len() => 110,
+                    Some(i) if i > 0 => 100,
+                    Some(_) => 40,
+                    None => 0,
+                };
+                if name == whole {
                     score += 80;
                 }
-                if p.moniker.as_deref().is_some_and(|m| norm(m) == whole) {
+                if moniker.as_ref() == Some(&whole) {
                     score += 60;
                 }
                 if tokens.len() > 1 {
-                    let exact = tokens.iter().any(|t| {
-                        p.id.split('.').any(|seg| norm(seg) == *t)
-                            || norm(&p.name) == *t
-                            || p.moniker.as_deref().is_some_and(|m| norm(m) == *t)
-                    });
-                    if exact {
+                    if name.contains(&whole) {
+                        score += 50;
+                    }
+                    // Só a primeira palavra: "desktop", "studio" e "windows" no fim são nomes de
+                    // dezenas de apps sem relação com a busca.
+                    if segs[1..].contains(first) || name == *first || moniker.as_ref() == Some(first) {
                         score += 30;
                     }
+                }
+                if is_translation(&p.id) {
+                    score -= 5;
                 }
                 if p.name.to_lowercase().starts_with(first.as_str()) {
                     score += 5;
@@ -324,13 +335,113 @@ impl Catalog {
                 (score, p)
             })
             .collect();
-        scored.sort_by(|a, b| {
-            b.0.cmp(&a.0)
-                .then_with(|| a.1.name.len().cmp(&b.1.name.len()))
-                .then_with(|| a.1.id.cmp(&b.1.id))
+        // Na mesma pontuação, `Python.Python.3.14`, `3.13`... ficam juntos, do mais novo para o mais
+        // antigo; a família entra na posição do seu nome mais curto.
+        let mut shortest: HashMap<(i64, String), usize> = HashMap::new();
+        for (score, p) in &scored {
+            let len = shortest.entry((*score, family(&p.id).0.to_lowercase())).or_insert(usize::MAX);
+            *len = (*len).min(p.name.len());
+        }
+        let mut keyed: Vec<_> = scored
+            .into_iter()
+            .map(|(score, p)| {
+                let (base, version) = family(&p.id);
+                let (base, version) = (base.to_lowercase(), version.to_string());
+                let key = (score, base);
+                (shortest[&key], key.0, key.1, version, p)
+            })
+            .collect();
+        keyed.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then_with(|| a.0.cmp(&b.0))
+                .then_with(|| a.2.cmp(&b.2))
+                .then_with(|| b.3.is_empty().cmp(&a.3.is_empty()))
+                .then_with(|| compare(&b.3, &a.3))
+                .then_with(|| a.4.id.cmp(&b.4.id))
         });
-        Ok(scored.into_iter().take(limit).map(|(_, p)| p).collect())
+        Ok(keyed.into_iter().take(limit).map(|k| k.4).collect())
     }
+
+    /// Pacotes do winget cujo nome, moniker ou fim do ID difere de `term` por um erro de digitação
+    /// (uma ou duas letras). Serve só para sugerir: nunca escolha um deles sem perguntar.
+    pub fn suggest(&self, term: &str, limit: usize) -> Result<Vec<CatalogPackage>> {
+        let term: Vec<char> = squash(term).chars().collect();
+        let max = match term.len() {
+            0..=3 => return Ok(vec![]),
+            4..=7 => 1,
+            _ => 2,
+        };
+        let mut st = self.conn.prepare_cached(&format!("SELECT {COLS} FROM packages p WHERE {HASH_OK}"))?;
+        let mut near: Vec<(usize, CatalogPackage)> = Vec::new();
+        for r in st.query_map([], row_to_pkg)? {
+            let p = r?.1;
+            let texts = [p.moniker.as_deref(), Some(p.name.as_str()), p.id.rsplit('.').next()];
+            let best = texts
+                .into_iter()
+                .flatten()
+                .map(|s| squash(s).chars().collect::<Vec<char>>())
+                .filter(|s| s.len().abs_diff(term.len()) <= max)
+                .map(|s| typos(&s, &term))
+                .min();
+            if let Some(d) = best.filter(|d| *d <= max) {
+                near.push((d, p));
+            }
+        }
+        // Quem tem moniker costuma ser o app mais conhecido com aquele nome.
+        near.sort_by(|(da, a), (db, b)| {
+            (da, a.moniker.is_none(), a.name.len(), &a.id).cmp(&(db, b.moniker.is_none(), b.name.len(), &b.id))
+        });
+        Ok(near.into_iter().take(limit).map(|(_, p)| p).collect())
+    }
+}
+
+/// Minúsculas e sem separadores: "Visual Studio Code" e `VisualStudioCode` ficam iguais.
+fn squash(s: &str) -> String {
+    s.chars().filter(|c| !matches!(c, '-' | '_' | '.') && !c.is_whitespace()).flat_map(char::to_lowercase).collect()
+}
+
+/// Separa a versão no fim do ID: `Python.Python.3.14` -> (`Python.Python`, `3.14`).
+fn family(id: &str) -> (&str, &str) {
+    let numeric = |s: &str| s.starts_with(|c: char| c.is_ascii_digit()) && s.chars().all(|c| c.is_ascii_digit() || c == '_');
+    let mut base = id;
+    while let Some((head, last)) = base.rsplit_once('.')
+        && numeric(last)
+    {
+        base = head;
+    }
+    (base, id[base.len()..].trim_start_matches('.'))
+}
+
+/// `Mozilla.Firefox.af`, `Mozilla.Firefox.pt-BR`: o último trecho do ID é um idioma.
+fn is_translation(id: &str) -> bool {
+    let mut segs = id.split('.');
+    let Some(last) = segs.next_back() else { return false };
+    let (lang, region) = last.split_once('-').map_or((last, None), |(l, r)| (l, Some(r)));
+    segs.count() >= 2
+        && matches!(lang.len(), 2 | 3)
+        && lang.bytes().all(|b| b.is_ascii_lowercase())
+        && match region {
+            Some(r) => matches!(r.len(), 2 | 4) && r.bytes().all(|b| b.is_ascii_alphabetic()),
+            None => lang.len() == 2,
+        }
+}
+
+/// Distância de edição em que trocar duas letras vizinhas de lugar conta como um erro só.
+fn typos(a: &[char], b: &[char]) -> usize {
+    let mut before: Vec<usize> = Vec::new();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut cur = vec![i];
+        for j in 1..=b.len() {
+            let mut d = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + usize::from(a[i - 1] != b[j - 1]));
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                d = d.min(before[j - 2] + 1);
+            }
+            cur.push(d);
+        }
+        before = std::mem::replace(&mut prev, cur);
+    }
+    prev[b.len()]
 }
 
 /// Garante um `index.db` local atualizado. Retorna o caminho do índice.

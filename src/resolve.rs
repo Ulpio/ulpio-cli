@@ -20,10 +20,22 @@ pub enum Via {
 pub enum Resolution {
     Found { input: String, pkg: CatalogPackage, via: Via },
     Ambiguous { input: String, candidates: Vec<CatalogPackage> },
-    NotFound { input: String },
+    /// `similar`: nomes parecidos, para o caso de um erro de digitação.
+    NotFound { input: String, similar: Vec<CatalogPackage> },
 }
 
 const MAX_CANDIDATES: usize = 10;
+/// Quantos IDs cabem na mensagem de um nome que não deu em um pacote só.
+pub const MAX_SUGGESTIONS: usize = 3;
+
+fn join_ids(pkgs: &[CatalogPackage]) -> String {
+    pkgs.iter().map(|p| p.id.as_str()).collect::<Vec<_>>().join(", ")
+}
+
+/// "; quis dizer A, B?", ou nada se não há sugestão.
+pub fn did_you_mean(similar: &[CatalogPackage]) -> String {
+    if similar.is_empty() { String::new() } else { format!("; quis dizer {}?", join_ids(similar)) }
+}
 
 fn found(input: &str, pkg: CatalogPackage, via: Via) -> Resolution {
     Resolution::Found { input: input.to_string(), pkg, via }
@@ -73,7 +85,7 @@ pub fn resolve_one(cat: &Catalog, aliases: &AliasDb, input: &str) -> Result<Reso
     // Um único resultado aproximado ("terminal" -> Windows Terminal) também passa pelo menu:
     // instalar ou remover outro pacote por um erro de digitação não pode ser silencioso.
     Ok(match cands.len() {
-        0 => Resolution::NotFound { input: input.to_string() },
+        0 => Resolution::NotFound { input: input.to_string(), similar: cat.suggest(input, MAX_SUGGESTIONS)? },
         _ => {
             cands.truncate(MAX_CANDIDATES);
             Resolution::Ambiguous { input: input.to_string(), candidates: cands }
@@ -162,7 +174,9 @@ pub fn settle(
     for r in res {
         match r {
             Resolution::Found { .. } => settled.push(r),
-            Resolution::NotFound { input } => failed.push((input, "não encontrado no catálogo".to_string())),
+            Resolution::NotFound { input, similar } => {
+                failed.push((input, format!("não encontrado no catálogo{}", did_you_mean(&similar))));
+            }
             Resolution::Ambiguous { input, candidates } => {
                 match chooser.choose(&input, &candidates).filter(|&i| i < candidates.len()) {
                     Some(i) => {
@@ -174,7 +188,14 @@ pub fn settle(
                         let why = format!("nome não exato; quis dizer {}? use o ID", candidates[0].id);
                         failed.push((input, why));
                     }
-                    None => failed.push((input, "nome ambíguo; use o ID exato".to_string())),
+                    None => {
+                        let shown = &candidates[..candidates.len().min(MAX_SUGGESTIONS)];
+                        let mut why = format!("nome ambíguo; use o ID exato: {}", join_ids(shown));
+                        if candidates.len() > shown.len() {
+                            why.push_str(&format!(", ... (ulpio search {input} mostra mais)"));
+                        }
+                        failed.push((input, why));
+                    }
                 }
             }
         }

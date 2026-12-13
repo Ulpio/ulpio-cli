@@ -10,7 +10,7 @@ use anyhow::Result;
 use futures_util::StreamExt;
 
 use crate::catalog::CatalogSource;
-use crate::catalog::index::{Catalog, DEFAULT_INDEX_MAX_AGE, ensure_index};
+use crate::catalog::index::{Catalog, CatalogPackage, DEFAULT_INDEX_MAX_AGE, ensure_index};
 use crate::catalog::manifest::{InstallerType, Manifest, Scope, fetch_manifest, fetch_version_entry};
 use crate::commands::install::{MANIFEST_FETCH_LIMIT, SystemOps, http_client};
 use crate::commands::update::UNKNOWN_VERSION;
@@ -22,7 +22,7 @@ use crate::exec::uninstall::{UninstallAction, UninstallJob, needs_installer_type
 use crate::installed::{ArpEntry, ArpKey};
 use crate::inuse::app_in_use;
 use crate::paths::{Paths, safe_segment};
-use crate::resolve::{Chooser, Resolution, resolve_all, settle};
+use crate::resolve::{Chooser, Resolution, Via, resolve_all, settle};
 use crate::select::{Tech, host_arch, select_installer_for};
 use crate::state::{AliasDb, PackageDb};
 use crate::ui::Ui;
@@ -256,8 +256,14 @@ fn resolve_targets(
     Ok(out)
 }
 
+/// Quantos resultados da busca são conferidos contra o que está instalado: bem mais que os do
+/// menu do `install`, porque o instalado pode ser uma versão antiga ou uma tradução.
+const REMOVE_CANDIDATES: usize = 500;
+
 /// Só instalado ou gerenciado pode ser removido: o menu de um nome ambíguo fica limitado a
-/// esses candidatos e, sem nenhum, o nome vira falha direta (`NotFound` também).
+/// esses candidatos e, sem nenhum, o nome vira falha direta (`NotFound` também). Um nome que
+/// aponta para um pacote ausente (`firefox`, com só o `Mozilla.Firefox.pt-BR` no PC) também
+/// procura entre os instalados.
 fn keep_installed_candidates(
     cat: &Catalog,
     db: &PackageDb,
@@ -266,17 +272,30 @@ fn keep_installed_candidates(
 ) -> Result<(Vec<Resolution>, Failures)> {
     let mut kept = Vec::new();
     let mut unknown: Failures = Vec::new();
+    let installed_among = |candidates: Vec<CatalogPackage>| -> Result<Vec<CatalogPackage>> {
+        let ids: Vec<String> = candidates.iter().map(|c| c.id.clone()).collect();
+        let installed = detect_ids(cat, entries, &ids)?;
+        let present = |c: &CatalogPackage| db.get(&c.id).is_some() || installed.contains_key(&c.id.to_lowercase());
+        Ok(candidates.into_iter().filter(present).collect())
+    };
     for r in res {
         let unmanaged = |input: String| (input, "não está instalado nem é gerenciado pelo Ulpio".to_string());
         match r {
-            Resolution::NotFound { input } => unknown.push(unmanaged(input)),
-            Resolution::Ambiguous { input, candidates } => {
-                let ids: Vec<String> = candidates.iter().map(|c| c.id.clone()).collect();
-                let installed = detect_ids(cat, entries, &ids)?;
-                let candidates: Vec<_> = candidates
-                    .into_iter()
-                    .filter(|c| db.get(&c.id).is_some() || installed.contains_key(&c.id.to_lowercase()))
-                    .collect();
+            Resolution::NotFound { input, .. } => unknown.push(unmanaged(input)),
+            Resolution::Found { input, pkg, via: via @ (Via::Moniker | Via::ExactName) } => {
+                let candidates = if installed_among(vec![pkg.clone()])?.is_empty() {
+                    installed_among(cat.search(&input, REMOVE_CANDIDATES)?)?
+                } else {
+                    Vec::new()
+                };
+                kept.push(if candidates.is_empty() {
+                    Resolution::Found { input, pkg, via }
+                } else {
+                    Resolution::Ambiguous { input, candidates }
+                });
+            }
+            Resolution::Ambiguous { input, .. } => {
+                let candidates = installed_among(cat.search(&input, REMOVE_CANDIDATES)?)?;
                 if candidates.is_empty() {
                     unknown.push(unmanaged(input));
                 } else {
