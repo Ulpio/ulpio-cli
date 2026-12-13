@@ -23,7 +23,8 @@ Invoke-Ulpio outdated --json
 $j = $out | ConvertFrom-Json
 Check 'json' (@($j).Count -eq 1 -and @($j)[0].id -eq 'jqlang.jq' -and @($j)[0].installed_version -eq '1.7.1')
 Invoke-Ulpio search ripgrep --json
-Check 'search --json' (($out | ConvertFrom-Json | ForEach-Object id) -contains 'BurntSushi.ripgrep.MSVC')
+# No PowerShell 5.1 o ConvertFrom-Json entrega o array como um objeto so: o .id direto o percorre.
+Check 'search --json' (($out | ConvertFrom-Json).id -contains 'BurntSushi.ripgrep.MSVC')
 Invoke-Ulpio update -y
 $v = & "$bin\jq.exe" --version
 Check "update leva para a ultima ($v)" ($code -eq 0 -and $v -notmatch '1\.7\.1')
@@ -58,6 +59,10 @@ Remove-Item "$root\apps\jqlang.jq" -Recurse -Force
 Remove-Item "$bin\jq.exe" -Force
 Invoke-Ulpio doctor
 Check 'acusa o app apagado' ($out -match 'jqlang\.jq')
+Invoke-Ulpio install jqlang.jq -y
+Check 'install traz o app apagado de volta' ($code -eq 0 -and "$(& "$bin\jq.exe" --version)" -match '^jq-')
+Invoke-Ulpio doctor
+Check 'tudo certo de novo' ($code -eq 0 -and $out -notmatch 'jqlang\.jq')
 
 Step '6. completions'
 $s = (& $u completions powershell | Out-String)

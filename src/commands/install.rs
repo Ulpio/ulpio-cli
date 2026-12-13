@@ -15,7 +15,7 @@ use crate::catalog::index::{Catalog, CatalogPackage, DEFAULT_INDEX_MAX_AGE, ensu
 use crate::catalog::manifest::{PackageDependency, fetch_manifest, fetch_version_entry};
 use crate::commands::pipeline::{self, OnInstalled, Planned, Problems, RunOptions, via_winget};
 use crate::config::Config;
-use crate::detect::{detect_ids, detect_ids_certain, legacy_portable};
+use crate::detect::{detect_ids, detect_ids_certain, legacy_portable, portable_gone};
 use crate::elevate::{ElevationError, Executor, LocalExecutor};
 use crate::exec::winget::WINGET_PACKAGE_ID;
 use crate::exec::arp::{PortableArp, UNINSTALL_KEY, delete_portable_entry, write_portable_entry};
@@ -495,6 +495,7 @@ pub async fn install(
             // Adotar o app errado faria o `update` e o `remove` mexerem nele: só com certeza.
             let found = if managed { &present } else { &certain }
                 .get(&pkg.id.to_lowercase())
+                .filter(|d| !portable_gone(paths, d))
                 .cloned()
                 .or_else(|| managed.then(|| legacy_portable(paths, &pkg.id)).flatten());
             let Some(found) = found.filter(|_| !args.force) else {

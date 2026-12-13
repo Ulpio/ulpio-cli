@@ -891,6 +891,42 @@ async fn managed_but_missing_is_installed_again() {
     assert_eq!(db.packages, vec![managed("SQLite.SQLite", true)]);
 }
 
+/// O Windows ainda lista o portátil, mas a pasta ou o comando foram apagados: o `doctor` acusa e o
+/// `install` conserta, sem `--force`.
+#[tokio::test]
+async fn portable_deleted_by_hand_is_reported_and_restored() {
+    use ulpio::commands::doctor::doctor;
+    for folder_too in [true, false] {
+        let e = env().await;
+        mount(&e, &sqlite(portable_zip())).await;
+        let mut sys = FakeSys::new(false);
+        let code = install(&e.paths, &e.src, args(&["SQLite.SQLite"]), &NeverChooser, &MemUi::yes(), &sys).await.unwrap();
+        assert_eq!(code, 0);
+        let app = e.paths.apps_dir().join("SQLite.SQLite");
+        sys.installed = vec![ArpEntry { install_location: Some(app.clone()), ..sqlite_entry("3.45.0") }];
+        let ui = MemUi::default();
+        doctor(&e.paths, &e.src, &ui, &sys).await.unwrap();
+        assert!(ui.text().ends_with(":: Tudo certo"), "{}", ui.text());
+
+        if folder_too {
+            std::fs::remove_dir_all(&app).unwrap();
+        }
+        let cmd = e.paths.bin_dir().join("sqlite3.exe");
+        std::fs::remove_file(&cmd).unwrap();
+        let ui = MemUi::default();
+        doctor(&e.paths, &e.src, &ui, &sys).await.unwrap();
+        assert!(ui.text().contains("SQLite.SQLite está na lista, mas não foi encontrado"), "{}", ui.text());
+
+        let ui = MemUi::yes();
+        let code = install(&e.paths, &e.src, args(&["SQLite.SQLite"]), &NeverChooser, &ui, &sys).await.unwrap();
+        assert_eq!(code, 0, "{}", ui.text());
+        assert!(cmd.exists(), "{}", ui.text());
+        let ui = MemUi::default();
+        doctor(&e.paths, &e.src, &ui, &sys).await.unwrap();
+        assert!(ui.text().ends_with(":: Tudo certo"), "{}", ui.text());
+    }
+}
+
 /// Já instalado por fora: passa a ser gerenciado, sem baixar nada.
 #[tokio::test]
 async fn already_installed_is_adopted() {
