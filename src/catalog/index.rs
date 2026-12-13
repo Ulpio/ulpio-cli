@@ -299,7 +299,7 @@ impl Catalog {
             .into_iter()
             .map(|(n, p)| {
                 let mut score = 10 * n as i64;
-                let segs: Vec<String> = p.id.split('.').map(squash).collect();
+                let segs: Vec<String> = family(&p.id).0.split('.').map(squash).collect();
                 let name = squash(&p.name);
                 let moniker = p.moniker.as_deref().map(squash);
                 // O pacote principal (`Mozilla.Firefox`) antes das variantes (`Mozilla.Firefox.af`),
@@ -326,7 +326,7 @@ impl Catalog {
                         score += 30;
                     }
                 }
-                if is_translation(&p.id) {
+                if is_translation(&p) {
                     score -= 5;
                 }
                 if p.name.to_lowercase().starts_with(first.as_str()) {
@@ -389,7 +389,8 @@ impl Catalog {
         }
         // Quem tem moniker costuma ser o app mais conhecido com aquele nome.
         near.sort_by(|(da, a), (db, b)| {
-            (da, a.moniker.is_none(), a.name.len(), &a.id).cmp(&(db, b.moniker.is_none(), b.name.len(), &b.id))
+            let key = |p: &CatalogPackage| (p.moniker.is_none(), is_translation(p), p.id.len());
+            da.cmp(db).then_with(|| key(a).cmp(&key(b))).then_with(|| a.id.cmp(&b.id))
         });
         Ok(near.into_iter().take(limit).map(|(_, p)| p).collect())
     }
@@ -412,18 +413,16 @@ fn family(id: &str) -> (&str, &str) {
     (base, id[base.len()..].trim_start_matches('.'))
 }
 
-/// `Mozilla.Firefox.af`, `Mozilla.Firefox.pt-BR`: o último trecho do ID é um idioma.
-fn is_translation(id: &str) -> bool {
-    let mut segs = id.split('.');
+/// `Mozilla.Firefox.af`, de nome "Mozilla Firefox (af)": o último trecho do ID é um idioma, repetido
+/// no nome.
+fn is_translation(p: &CatalogPackage) -> bool {
+    let mut segs = p.id.split('.');
     let Some(last) = segs.next_back() else { return false };
-    let (lang, region) = last.split_once('-').map_or((last, None), |(l, r)| (l, Some(r)));
+    let lang = last.split('-').next().unwrap_or(last);
     segs.count() >= 2
         && matches!(lang.len(), 2 | 3)
         && lang.bytes().all(|b| b.is_ascii_lowercase())
-        && match region {
-            Some(r) => matches!(r.len(), 2 | 4) && r.bytes().all(|b| b.is_ascii_alphabetic()),
-            None => lang.len() == 2,
-        }
+        && p.name.contains(&format!("({last})"))
 }
 
 /// Distância de edição em que trocar duas letras vizinhas de lugar conta como um erro só.

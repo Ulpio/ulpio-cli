@@ -55,7 +55,7 @@ fn main_package_comes_before_translations_and_editions() {
         ("Mozilla.Firefox", "Mozilla Firefox (en-US)", None),
         ("Mozilla.Firefox.DeveloperEdition", "Firefox Developer Edition", None),
     ];
-    let langs = ["af", "an", "ar", "az", "be", "bg", "bn", "br", "bs", "ca", "pt-BR"];
+    let langs = ["af", "an", "ar", "az", "be", "bg", "bn", "br", "bs", "ca", "ach", "pt-BR"];
     let translated: Vec<(String, String)> =
         langs.iter().map(|l| (format!("Mozilla.Firefox.{l}"), format!("Firefox ({l})"))).collect();
     rows.extend(translated.iter().map(|(i, n)| (i.as_str(), n.as_str(), None)));
@@ -64,6 +64,15 @@ fn main_package_comes_before_translations_and_editions() {
     // O nome aponta para um pacote só: nem precisa do menu.
     let r = resolve_one(&cat, &AliasDb::default(), "firefox").unwrap();
     assert!(matches!(r, Resolution::Found { ref pkg, .. } if pkg.id == "Mozilla.Firefox"), "{r:?}");
+}
+
+#[test]
+fn versioned_package_is_not_below_an_unrelated_one() {
+    let (_d, cat) = catalog(&[
+        ("EclipseFoundation.Eclipse.PHP", "Eclipse IDE for PHP Developers", None),
+        ("PHP.PHP.8.5", "PHP 8.5", None),
+    ]);
+    assert_eq!(ids(&cat, "php", 1), ["PHP.PHP.8.5"]);
 }
 
 #[test]
@@ -89,6 +98,11 @@ fn typo_gets_a_suggestion() {
     assert_eq!(suggest("spotfy"), ["Spotify.Spotify"]);
     assert_eq!(suggest("sptoify"), ["Spotify.Spotify"], "letras trocadas");
     assert_eq!(suggest("visualstudiocod"), ["Microsoft.VisualStudioCode"]);
+    let (_d2, fox) = catalog(&[
+        ("Mozilla.Firefox.af", "Mozilla Firefox (af)", Some("firefox")),
+        ("Mozilla.Firefox", "Mozilla Firefox (en-US)", Some("firefox")),
+    ]);
+    assert_eq!(fox.suggest("firefxo", 1).unwrap()[0].id, "Mozilla.Firefox");
     assert!(suggest("naoexiste").is_empty());
     assert!(suggest("xq").is_empty(), "curto demais para adivinhar");
 
