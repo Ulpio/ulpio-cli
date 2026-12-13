@@ -257,7 +257,7 @@ async fn doctor_reports_problems_with_a_fix() {
     assert!(t.contains("Nao.Existe não está mais no catálogo"), "{t}");
     assert!(t.contains("ulpio repair winget"), "{t}");
     assert!(t.contains("o comando some aponta para"), "{t}");
-    assert!(t.ends_with(":: 1 erros, 3 avisos"), "{t}");
+    assert!(t.ends_with(":: 1 erro, 3 avisos"), "{t}");
 
     // Estado corrompido não derruba o doctor: é justamente o que ele mostra.
     std::fs::write(e.paths.packages_file(), "isto nao e toml [").unwrap();

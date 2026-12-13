@@ -8,7 +8,7 @@ use crate::catalog::index::Catalog;
 use crate::paths::Paths;
 use crate::state::PackageDb;
 use crate::taps::{self, Tap};
-use crate::ui::Ui;
+use crate::ui::{Ui, count};
 
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum TapCommand {
@@ -52,7 +52,7 @@ fn list(paths: &Paths, ui: &dyn Ui) -> Result<i32> {
         ui.line("Nenhuma tap. Adicione com ulpio tap add usuário/repositório");
     }
     for t in taps {
-        ui.line(&format!("{}  {} pacotes  {}", t.name, t.ids().len(), t.url));
+        ui.line(&format!("{}  {}  {}", t.name, count(t.ids().len(), "pacotes"), t.url));
     }
     Ok(0)
 }
@@ -81,7 +81,7 @@ async fn add(paths: &Paths, name: &str, url: Option<String>, yes: bool, ui: &dyn
     let tap = Tap { name: name.to_string(), url, order, recipes };
 
     let ids = tap.ids();
-    ui.line(&format!(":: {name}: {} pacotes ({})", ids.len(), tap.url));
+    ui.line(&format!(":: {name}: {} ({})", count(ids.len(), "pacotes"), tap.url));
     for id in ids.iter().take(PREVIEW) {
         ui.line(&format!("  {id}"));
     }

@@ -58,7 +58,7 @@ fn clean_command_removes_everything_but_apps() {
     ulpio::commands::clean::clean(&h.paths, false, &ui).unwrap();
     assert!(!h.old.exists() && !h.new.exists() && !h.log.exists());
     assert!(h.app.exists() && h.paths.download_cache().exists());
-    assert!(ui.text().contains(":: 3 arquivos de cache e logs apagados (15 B)"), "{}", ui.text());
+    assert!(ui.text().contains(":: cache e logs: 3 arquivos apagados (15 B)"), "{}", ui.text());
 
     ulpio::commands::clean::clean(&h.paths, false, &ui).unwrap();
     assert!(ui.text().contains(":: Nada para limpar"), "{}", ui.text());

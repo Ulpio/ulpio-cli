@@ -13,7 +13,7 @@ use crate::inventory;
 use crate::paths::Paths;
 use crate::shim::{SHIM_EXT, read_shim};
 use crate::state::{AliasDb, PackageDb};
-use crate::ui::Ui;
+use crate::ui::{Ui, count};
 
 /// Índice mais velho que isto é sinal de que o download vem falhando.
 const STALE_INDEX: Duration = Duration::from_secs(7 * 24 * 3600);
@@ -74,7 +74,7 @@ pub async fn doctor(paths: &Paths, src: &CatalogSource, ui: &dyn Ui, sys: &dyn S
     }
     let db = match PackageDb::load(&paths.packages_file()) {
         Ok(db) => {
-            r.ok(&format!("{} pacotes gerenciados", db.packages.len()));
+            r.ok(&count(db.packages.len(), "pacotes gerenciados"));
             Some(db)
         }
         Err(e) => {
@@ -148,7 +148,7 @@ pub async fn doctor(paths: &Paths, src: &CatalogSource, ui: &dyn Ui, sys: &dyn S
     let code = i32::from(r.errors > 0);
     ui.line(&match (r.errors, r.warnings) {
         (0, 0) => ":: Tudo certo".to_string(),
-        (e, w) => format!(":: {e} erros, {w} avisos"),
+        (e, w) => format!(":: {}, {}", count(e, "erros"), count(w, "avisos")),
     });
     Ok(code)
 }

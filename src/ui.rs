@@ -10,6 +10,23 @@ use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 use crate::download::DownloadEvent;
 use crate::scheduler::{JobResult, ProgressSink};
 
+/// `n` com as palavras no plural ou, para 1, no singular: "2 pacotes gerenciados", "1 pacote
+/// gerenciado". Só serve para palavras cujo plural é a letra `s`.
+pub fn count(n: usize, plural: &str) -> String {
+    if n != 1 {
+        return format!("{n} {plural}");
+    }
+    let one: Vec<&str> = plural.split(' ').map(|w| w.strip_suffix('s').unwrap_or(w)).collect();
+    format!("1 {}", one.join(" "))
+}
+
+/// Linha do plano: "2 pacotes, 1 exige admin (1 UAC)".
+pub fn plan_total(packages: usize, admin: usize, already_elevated: bool) -> String {
+    let uac = if admin > 0 && !already_elevated { " (1 UAC)" } else { "" };
+    let verb = if admin == 1 { "exige" } else { "exigem" };
+    format!(":: {}, {admin} {verb} admin{uac}", count(packages, "pacotes"))
+}
+
 pub trait Ui: ProgressSink {
     /// Imprime uma linha.
     fn line(&self, s: &str);

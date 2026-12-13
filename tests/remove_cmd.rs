@@ -114,9 +114,9 @@ async fn removes_managed_portable_without_uac() {
     assert_eq!(sys.local_uninstalls.lock().unwrap()[0].action, UninstallAction::Portable);
     assert!(managed_ids(&e).is_empty());
     assert!(t.contains("  - jqlang.jq 1.7.1 [user]"), "{t}");
-    assert!(t.contains(":: 1 pacotes, 0 exigem admin\n"), "{t}");
+    assert!(t.contains(":: 1 pacote, 0 exigem admin\n"), "{t}");
     assert!(t.contains("  - jqlang.jq removido"), "{t}");
-    assert!(t.contains(":: Pronto: 1 removidos, 0 falhas, 0 pulados"), "{t}");
+    assert!(t.contains(":: Pronto: 1 removido, 0 falhas, 0 pulados"), "{t}");
     assert!(!std::fs::read_to_string(&target).unwrap().contains("jqlang.jq"));
     let h = ulpio::history::load(&e.paths).unwrap();
     assert_eq!((h[0].action, h[0].id.as_str(), h[0].from.as_deref()), (ulpio::history::Action::Remove, "jqlang.jq", Some("1.7.1")));
@@ -164,7 +164,7 @@ async fn not_installed_and_not_managed_fails() {
     let t = ui.text();
     assert_eq!(code, 1, "{t}");
     assert!(t.contains("  ! Git.Git: não está instalado"), "{t}");
-    assert!(t.contains(":: Pronto: 0 removidos, 1 falhas, 0 pulados"), "{t}");
+    assert!(t.contains(":: Pronto: 0 removidos, 1 falha, 0 pulados"), "{t}");
 }
 
 #[tokio::test]
@@ -205,7 +205,7 @@ async fn in_use_is_skipped() {
     let t = ui.text();
     assert_eq!(code, 0, "{t}");
     assert!(t.contains("  = Git.Git: em uso"), "{t}");
-    assert!(t.contains(":: Pronto: 0 removidos, 0 falhas, 1 pulados"), "{t}");
+    assert!(t.contains(":: Pronto: 0 removidos, 0 falhas, 1 pulado"), "{t}");
     assert_eq!(sys.start_calls.load(Ordering::SeqCst), 0);
     assert!(sys.exec.uninstalls.lock().unwrap().is_empty());
 }
@@ -244,7 +244,7 @@ async fn denied_elevation_fails_only_machine_jobs() {
     assert_eq!(code, 1, "{t}");
     assert!(t.contains("  - jqlang.jq removido"), "{t}");
     assert!(t.contains("  ! 7zip.7zip: [elevação] elevação negada"), "{t}");
-    assert!(t.contains(":: Pronto: 1 removidos, 1 falhas, 0 pulados"), "{t}");
+    assert!(t.contains(":: Pronto: 1 removido, 1 falha, 0 pulados"), "{t}");
     assert_eq!(sys.start_calls.load(Ordering::SeqCst), 1);
     assert!(managed_ids(&e).is_empty());
 }
@@ -263,7 +263,7 @@ async fn dry_run_changes_nothing() {
     assert!(t.contains("  - jqlang.jq 1.7.1 [user]"), "{t}");
     assert!(t.contains("  - 7zip.7zip 26.06 [admin]"), "{t}");
     assert!(t.contains("  - Git.Git (instalação não encontrada: só sai da lista)"), "{t}");
-    assert!(t.contains(":: 3 pacotes, 1 exigem admin (1 UAC)"), "{t}");
+    assert!(t.contains(":: 3 pacotes, 1 exige admin (1 UAC)"), "{t}");
     assert!(!t.contains("removido"), "{t}");
     assert_eq!(sys.start_calls.load(Ordering::SeqCst), 0);
     assert!(sys.local_uninstalls.lock().unwrap().is_empty());
@@ -296,7 +296,7 @@ async fn already_elevated_runs_machine_jobs_locally_without_uac() {
     let code = remove(&e.paths, &e.src, args(&["7zip.7zip"]), &NeverChooser, &ui, &sys, WAIT).await.unwrap();
     let t = ui.text();
     assert_eq!(code, 0, "{t}");
-    assert!(t.contains(":: 1 pacotes, 1 exigem admin\n"), "{t}");
+    assert!(t.contains(":: 1 pacote, 1 exige admin\n"), "{t}");
     assert_eq!(sys.start_calls.load(Ordering::SeqCst), 0);
     assert_eq!(sys.local_uninstalls.lock().unwrap().len(), 1);
 }

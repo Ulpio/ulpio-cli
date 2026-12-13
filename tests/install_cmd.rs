@@ -37,7 +37,7 @@ async fn installs_portable_and_records_without_version() {
     assert!(e.paths.bin_dir().join("sqlite3.exe").exists());
     assert_eq!(*sys.path_calls.lock().unwrap(), vec![e.paths.bin_dir()]);
     assert_eq!(sys.start_calls.load(Ordering::SeqCst), 0);
-    assert!(ui.text().contains("Pronto: 1 instalados, 0 falhas, 0 pulados"), "{}", ui.text());
+    assert!(ui.text().contains("Pronto: 1 instalado, 0 falhas, 0 pulados"), "{}", ui.text());
 }
 
 #[tokio::test]
@@ -82,7 +82,7 @@ async fn already_managed_is_skipped() {
     assert_eq!(code, 0);
     let t = ui.text();
     assert!(t.contains("já gerenciado pelo Ulpio") && !t.contains("ulpio update"), "{t}");
-    assert!(t.contains("1 pulados"), "{t}");
+    assert!(t.contains("1 pulado"), "{t}");
 }
 
 #[tokio::test]
@@ -125,7 +125,7 @@ async fn dry_run_downloads_nothing() {
     a.dry_run = true;
     let code = install(&e.paths, &e.src, a, &NeverChooser, &ui, &sys).await.unwrap();
     assert_eq!(code, 0);
-    assert!(ui.text().contains(":: 1 pacotes, 0 exigem admin"), "{}", ui.text());
+    assert!(ui.text().contains(":: 1 pacote, 0 exigem admin"), "{}", ui.text());
     assert!(!e.paths.packages_file().exists());
 }
 
@@ -203,7 +203,7 @@ async fn save_failure_still_prints_summary_and_exits_1() {
     let code = install(&e.paths, &e.src, args(&["SQLite.SQLite"]), &NeverChooser, &ui, &sys).await.unwrap();
     assert_eq!(code, 1);
     let t = ui.text();
-    assert!(t.contains("Pronto: 1 instalados, 1 falhas"), "{t}");
+    assert!(t.contains("Pronto: 1 instalado, 1 falha"), "{t}");
     assert!(t.contains("packages.toml"), "{t}");
 }
 
@@ -253,7 +253,7 @@ async fn installed_dependency_is_not_reinstalled() {
     let t = ui.text();
     assert_eq!(code, 0, "{t}");
     assert!(!t.contains("dependência de") && !t.contains("declara dependências"), "{t}");
-    assert!(t.contains(":: 1 pacotes"), "{t}");
+    assert!(t.contains(":: 1 pacote"), "{t}");
     assert_eq!(*sys.exec.calls.lock().unwrap(), vec!["GoLang.Go".to_string()]);
 }
 
@@ -331,7 +331,7 @@ async fn dependency_missing_from_catalog_fails_parent() {
     let t = ui.text();
     assert_eq!(code, 1, "{t}");
     assert!(t.contains("! GoLang.Go: dependência Microsoft.VCRedist.2015+.x64 não encontrada no catálogo"), "{t}");
-    assert!(t.contains("Pronto: 1 instalados, 1 falhas"), "{t}");
+    assert!(t.contains("Pronto: 1 instalado, 1 falha"), "{t}");
     assert!(sys.exec.calls.lock().unwrap().is_empty());
 }
 
@@ -368,7 +368,7 @@ async fn already_elevated_runs_elevated_jobs_locally_without_uac_note() {
     assert_eq!(sys.start_calls.load(Ordering::SeqCst), 0);
     assert_eq!(*sys.local_runs.lock().unwrap(), vec!["GoLang.Go".to_string()]);
     let t = ui.text();
-    assert!(t.contains(":: 1 pacotes, 1 exigem admin") && !t.contains("UAC"), "{t}");
+    assert!(t.contains(":: 1 pacote, 1 exige admin") && !t.contains("UAC"), "{t}");
     let toml = std::fs::read_to_string(e.paths.packages_file()).unwrap();
     assert!(toml.contains("GoLang.Go"), "{toml}");
 }
@@ -459,7 +459,7 @@ async fn fallback_without_winget_fails_only_that_package() {
         ),
         "{t}"
     );
-    assert!(t.contains("Pronto: 1 instalados, 1 falhas"), "{t}");
+    assert!(t.contains("Pronto: 1 instalado, 1 falha"), "{t}");
     assert!(sys.exec.actions.lock().unwrap().is_empty());
     assert_eq!(sys.start_calls.load(Ordering::SeqCst), 0);
 }
@@ -674,7 +674,7 @@ async fn invalid_winget_version_fails_in_the_plan() {
     assert_eq!(code, 1, "{t}");
     assert!(t.contains("! Microsoft.VisualStudioCode: ID ou versão inválidos para o winget"), "{t}");
     assert!(!t.contains("(via winget)"), "{t}");
-    assert!(t.contains(":: 1 pacotes"), "{t}");
+    assert!(t.contains(":: 1 pacote"), "{t}");
     assert!(sys.exec.actions.lock().unwrap().is_empty());
     assert_eq!(sys.start_calls.load(Ordering::SeqCst), 0);
 }
@@ -961,7 +961,7 @@ async fn force_reinstalls_what_is_present() {
     a.force = true;
     let code = install(&e.paths, &e.src, a, &NeverChooser, &ui, &sys).await.unwrap();
     assert_eq!(code, 0, "{}", ui.text());
-    assert!(ui.text().contains("1 instalados"), "{}", ui.text());
+    assert!(ui.text().contains("1 instalado"), "{}", ui.text());
 }
 
 /// `pacote@versão`: instala aquela versão e a fixa, para o `update` não desfazer a escolha.

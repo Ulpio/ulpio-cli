@@ -86,6 +86,12 @@ const CLAP_PT: &[(&str, &str)] = &[
 /// Ajuda ou erro da linha de comando, com as cores do clap e em português.
 pub fn message(e: &clap::Error) -> String {
     let text = e.render().ansi().to_string();
+    // "Uso:" é mais curto que "Usage:": a segunda forma de uso continua embaixo da primeira.
+    let name = text.find("Usage:").map(|i| &text[i..]).and_then(|u| u.lines().nth(1)).filter(|l| l.contains("ulpio"));
+    let text = match name {
+        Some(l) => text.replacen(l, l.strip_prefix("  ").unwrap_or(l), 1),
+        None => text,
+    };
     CLAP_PT.iter().fold(text, |t, (en, pt)| t.replace(en, pt))
 }
 

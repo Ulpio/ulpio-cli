@@ -17,7 +17,7 @@ use crate::paths::{Paths, safe_segment};
 use crate::installed::ArpEntry;
 use crate::scheduler::{self, JobResult, ProgressSink, SchedulerConfig, Stage};
 use crate::select::{InstallJob, JobAction};
-use crate::ui::Ui;
+use crate::ui::{Ui, count, plan_total};
 
 /// Um pacote do plano. `line` é a linha do plano, já formatada pelo comando.
 pub struct Planned {
@@ -217,10 +217,9 @@ pub async fn execute(
         for p in &planned {
             ui.line(&p.line);
         }
-        let uac = if admin > 0 && !already_elevated { " (1 UAC)" } else { "" };
         report_problems(ui, &failures, &skipped);
         (shown_failures, skipped_shown) = (failures.len(), true);
-        ui.line(&format!(":: {} pacotes, {admin} exigem admin{uac}", planned.len()));
+        ui.line(&plan_total(planned.len(), admin, already_elevated));
         if opts.dry_run {
             return Ok(RunOutcome { code: i32::from(!failures.is_empty()), cancelled: false });
         }
@@ -357,10 +356,10 @@ pub async fn execute(
     }
     report_problems(ui, &failures[shown_failures..], if skipped_shown { &[] } else { &skipped });
     ui.line(&format!(
-        ":: Pronto: {installed_count} {}, {} falhas, {} pulados ({:.1}s)",
-        opts.done_verb,
-        failures.len(),
-        skipped.len(),
+        ":: Pronto: {}, {}, {} ({:.1}s)",
+        count(installed_count, opts.done_verb),
+        count(failures.len(), "falhas"),
+        count(skipped.len(), "pulados"),
         started.elapsed().as_secs_f32()
     ));
     Ok(RunOutcome { code: i32::from(!failures.is_empty()), cancelled: false })

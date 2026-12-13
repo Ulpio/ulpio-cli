@@ -1,9 +1,7 @@
 //! `ulpio history`: ordem, filtro, limite e linhas estragadas.
 
-#[allow(dead_code)]
 #[path = "common/mod.rs"]
 mod common;
-#[allow(dead_code)]
 #[path = "common/fake.rs"]
 mod fake;
 

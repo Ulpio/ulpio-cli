@@ -26,7 +26,7 @@ use crate::paths::{Paths, safe_segment};
 use crate::resolve::{Chooser, Resolution, Via, resolve_all, settle};
 use crate::select::{Tech, host_arch, select_installer_for};
 use crate::state::{AliasDb, PackageDb};
-use crate::ui::Ui;
+use crate::ui::{Ui, count, plan_total};
 
 /// Quanto o `remove` espera a entrada sumir do registro depois do desinstalador terminar
 /// (desinstaladores NSIS se copiam para `%TEMP%` e o processo original sai antes).
@@ -102,8 +102,7 @@ pub async fn remove(
         }
         report_problems(ui, &failures, &skipped);
         (shown_failures, skipped_shown) = (failures.len(), true);
-        let uac = if admin > 0 && !already_elevated { " (1 UAC)" } else { "" };
-        ui.line(&format!(":: {} pacotes, {admin} exigem admin{uac}", works.len()));
+        ui.line(&plan_total(works.len(), admin, already_elevated));
         if args.dry_run {
             return Ok(i32::from(!failures.is_empty()));
         }
@@ -207,9 +206,10 @@ pub async fn remove(
 
     report_problems(ui, &failures[shown_failures..], if skipped_shown { &[] } else { &skipped });
     ui.line(&format!(
-        ":: Pronto: {removed} removidos, {} falhas, {} pulados ({:.1}s)",
-        failures.len(),
-        skipped.len(),
+        ":: Pronto: {}, {}, {} ({:.1}s)",
+        count(removed, "removidos"),
+        count(failures.len(), "falhas"),
+        count(skipped.len(), "pulados"),
         started.elapsed().as_secs_f32()
     ));
     Ok(i32::from(!failures.is_empty()))

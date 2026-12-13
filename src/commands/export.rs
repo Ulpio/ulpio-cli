@@ -8,7 +8,7 @@ use crate::config::Config;
 use crate::paths::Paths;
 use crate::state::{PackageDb, atomic_write};
 use crate::sync::{export_of, render};
-use crate::ui::Ui;
+use crate::ui::{Ui, count};
 
 pub fn export(paths: &Paths, target: Option<PathBuf>, ui: &dyn Ui) -> Result<i32> {
     let db = PackageDb::load(&paths.packages_file())?;
@@ -22,7 +22,7 @@ pub fn export(paths: &Paths, target: Option<PathBuf>, ui: &dyn Ui) -> Result<i32
             Some(path) => {
                 return Ok(match crate::sync::write_sync(paths, ui) {
                     Some(n) => {
-                        ui.line(&format!("Exportados {n} pacotes para {}", path.display()));
+                        ui.line(&format!("Lista exportada ({}) para {}", count(n, "pacotes"), path.display()));
                         0
                     }
                     None => 1,
@@ -35,7 +35,7 @@ pub fn export(paths: &Paths, target: Option<PathBuf>, ui: &dyn Ui) -> Result<i32
         None => ui.line(text.trim_end()),
         Some(path) => {
             atomic_write(&path, &text)?;
-            ui.line(&format!("Exportados {} pacotes para {}", file.packages.len(), path.display()));
+            ui.line(&format!("Lista exportada ({}) para {}", count(file.packages.len(), "pacotes"), path.display()));
         }
     }
     Ok(0)

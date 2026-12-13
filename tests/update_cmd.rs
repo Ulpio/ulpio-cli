@@ -83,7 +83,7 @@ async fn outdated_managed_package_is_updated() {
     assert_eq!(code, 0, "{t}");
     assert!(t.contains("  SQLite.SQLite  3.40.0 → 3.45.0 [user]"), "{t}");
     assert!(t.contains("+ SQLite.SQLite 3.45.0"), "{t}");
-    assert!(t.contains("Pronto: 1 atualizados, 0 falhas"), "{t}");
+    assert!(t.contains("Pronto: 1 atualizado, 0 falhas"), "{t}");
     assert!(e.paths.bin_dir().join("sqlite3.exe").exists());
     let h = ulpio::history::load(&e.paths).unwrap();
     assert_eq!(h.len(), 1);
@@ -193,7 +193,7 @@ async fn older_arp_version_is_updated_even_if_raw_number_is_higher() {
     let t = ui.text();
     assert_eq!(code, 0, "{t}");
     assert!(t.contains("GoLang.Go  3.45.7150.0 → 3.45.10"), "{t}");
-    assert!(t.contains("Pronto: 1 atualizados"), "{t}");
+    assert!(t.contains("Pronto: 1 atualizado"), "{t}");
 }
 
 /// JetBrains: pacote 2025.1 registra 251.100.0. Um app que se atualizou sozinho para 251.200.0
@@ -244,7 +244,7 @@ async fn portable_is_compared_only_with_the_package_version() {
         let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
         let t = ui.text();
         assert_eq!(code, 0, "{t}");
-        assert_eq!(t.contains("Pronto: 1 atualizados"), updates, "{t}");
+        assert_eq!(t.contains("Pronto: 1 atualizado"), updates, "{t}");
         assert_eq!(t.contains(":: Nada para atualizar"), !updates, "{t}");
     }
 }
@@ -313,7 +313,7 @@ async fn machine_install_uses_machine_scope() {
     let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
     let t = ui.text();
     assert_eq!(code, 0, "{t}");
-    assert!(t.contains("[admin]") && t.contains("1 exigem admin (1 UAC)"), "{t}");
+    assert!(t.contains("[admin]") && t.contains("1 exige admin (1 UAC)"), "{t}");
     assert_eq!(sys.start_calls.load(Ordering::SeqCst), 1);
     assert_eq!(*sys.exec.calls.lock().unwrap(), vec!["GoLang.Go".to_string()]);
 }
@@ -710,7 +710,7 @@ async fn exe_that_registers_an_msi_is_updated() {
     let installed = ArpEntry { msi: true, ..go_entry("1.21.0", Scope::Machine) };
     let (ui, sys) = (MemUi::yes(), sys_with(vec![installed]));
     update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
-    assert!(ui.text().contains("Pronto: 1 atualizados"), "{}", ui.text());
+    assert!(ui.text().contains("Pronto: 1 atualizado"), "{}", ui.text());
 }
 
 /// O instalador saiu com 0, mas a versão não mudou: o resumo avisa em vez de só dizer "atualizado".
