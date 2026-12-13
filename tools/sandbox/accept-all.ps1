@@ -36,6 +36,8 @@ if (-not $resumed) {
   $pathRaw = $envKey.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
 }
 function Say($t) { Write-Host $t; Add-Content $progress $t -Encoding utf8 }
+# O run.ps1 espera esta linha: sem ela, conecta de novo ao Sandbox.
+if ($resumed) { Say 'retomado depois do reinicio' }
 
 # Desinstala o que um aceite pode deixar para tras e zera o estado do ulpio.
 function Clear-State {
