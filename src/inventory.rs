@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use crate::catalog::index::Catalog;
 use crate::commands::install::SystemOps;
-use crate::detect::{Detected, detect_all, detect_ids, legacy_portable};
+use crate::detect::{Detected, detect_all, detect_ids, legacy_portable, portable_gone};
 use crate::paths::Paths;
 use crate::state::PackageDb;
 use crate::version::is_outdated;
@@ -57,7 +57,10 @@ pub fn managed(cat: &Catalog, db: &PackageDb, paths: &Paths, sys: &dyn SystemOps
     let mut detected = detect_ids(cat, &sys.installed_apps(), &ids)?;
     let mut rows = Vec::new();
     for p in &db.packages {
-        let d = detected.remove(&p.id.to_lowercase()).or_else(|| legacy_portable(paths, &p.id));
+        let d = detected
+            .remove(&p.id.to_lowercase())
+            .filter(|d| !portable_gone(paths, d))
+            .or_else(|| legacy_portable(paths, &p.id));
         rows.push(row(cat, &p.id, d.as_ref(), Some(&p.source), p.pinned)?);
     }
     rows.sort_by_key(|r| r.id.to_lowercase());

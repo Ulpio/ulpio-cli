@@ -191,6 +191,14 @@ pub fn detect_all(cat: &Catalog, entries: &[ArpEntry]) -> Result<HashMap<String,
     Ok(out)
 }
 
+/// Portátil do Ulpio que o Windows ainda lista, mas sem nenhum comando no disco (a pasta ou o
+/// comando foram apagados por fora): não funciona, então não conta como instalado.
+pub fn portable_gone(paths: &Paths, d: &Detected) -> bool {
+    d.entry.ulpio_id.is_some()
+        && d.entry.install_location.is_some()
+        && crate::exec::portable::owned_links(paths, &d.id).is_empty()
+}
+
 /// Portátil gerenciado instalado sem entrada em Apps & Features (versões antigas do Ulpio):
 /// existe `apps\<id>`. Devolve uma entrada sintética de escopo `User`, com versão desconhecida.
 pub fn legacy_portable(paths: &Paths, id: &str) -> Option<Detected> {
