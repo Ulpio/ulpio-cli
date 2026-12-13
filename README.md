@@ -78,3 +78,9 @@ powershell -ExecutionPolicy Bypass -File tools\test-all.ps1
 ```
 
 Com `-Only catalogo,uac` rodam só esses aceites (os nomes estão em `tools\sandbox\accept-all.ps1`); `-SkipHost` pula o clippy e o cargo; `-Keep` deixa o Sandbox aberto no fim. O detalhe de cada aceite fica em `target\sandbox\out\accept-<nome>.txt`. Não feche a janela do Sandbox durante a rodada; perto do fim ele reinicia sozinho, com o UAC ligado, para o aceite `uac`.
+
+## Licença
+
+[PolyForm Noncommercial 1.0.0](LICENSE.md). Você pode usar, modificar, fazer fork e redistribuir o Ulpio para fins não comerciais, mantendo a licença e o aviso de copyright. Uso comercial precisa de autorização do autor.
+
+O código é aberto para leitura e modificação, mas esta não é uma licença "open source" pela definição da OSI. Os pacotes que o Ulpio instala têm as próprias licenças.
