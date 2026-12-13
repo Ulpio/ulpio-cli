@@ -4,6 +4,7 @@
 pub mod arp;
 pub mod env_path;
 pub mod portable;
+pub mod portable_files;
 pub mod uninstall;
 pub mod winget;
 

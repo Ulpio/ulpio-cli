@@ -27,6 +27,19 @@ pub struct Detected {
     pub entry: ArpEntry,
 }
 
+impl Detected {
+    /// Versões de Apps e Recursos com que comparar a instalada. Um portátil do Ulpio registra a
+    /// versão do pacote: as que o manifest declara (do MSI ou do exe do mesmo app) não valem para ele.
+    pub fn arp_for<'a>(&self, declared: &'a [String]) -> Vec<&'a str> {
+        arp_for(&self.entry, declared)
+    }
+}
+
+/// Ver [`Detected::arp_for`].
+pub fn arp_for<'a>(entry: &ArpEntry, declared: &'a [String]) -> Vec<&'a str> {
+    if entry.ulpio_id.is_some() { Vec::new() } else { declared.iter().map(String::as_str).collect() }
+}
+
 /// Ids candidatos para a entrada: marcador do Ulpio, PFN (pacotes MSIX, só por ele), depois ProductCode, depois nome + publisher
 /// (desempatado pela versão, ver [`closest_by_version`]). Para no primeiro passo que devolver algo.
 pub fn candidates(cat: &Catalog, e: &ArpEntry) -> Result<Vec<String>> {
@@ -157,7 +170,8 @@ pub fn detect_all(cat: &Catalog, entries: &[ArpEntry]) -> Result<HashMap<String,
 /// existe `apps\<id>`. Devolve uma entrada sintética de escopo `User`, com versão desconhecida.
 pub fn legacy_portable(paths: &Paths, id: &str) -> Option<Detected> {
     let dir = paths.apps_dir().join(safe_segment(id).ok()?);
-    if !dir.is_dir() {
+    // Sem comando em `bin\`, a pasta só tem dados que um `remove` manteve.
+    if !dir.is_dir() || crate::exec::portable::owned_links(paths, id).is_empty() {
         return None;
     }
     let entry = ArpEntry {

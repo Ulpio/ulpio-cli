@@ -323,6 +323,14 @@ fn msix_ext(url: &str) -> String {
     }
 }
 
+/// O comando sem o `.exe` que alguns manifests trazem (o link em `bin\` já ganha um).
+fn strip_exe(alias: &str) -> String {
+    match alias.len().checked_sub(4).and_then(|n| alias.split_at_checked(n)) {
+        Some((base, ext)) if !base.is_empty() && ext.eq_ignore_ascii_case(".exe") => base.to_string(),
+        _ => alias.to_string(),
+    }
+}
+
 fn strip_ext(name: &str) -> String {
     let name = name.rsplit(['/', '\\']).next().unwrap_or(name);
     match name.rfind('.') {
@@ -382,12 +390,16 @@ pub fn build_job_for_scope(
             .iter()
             .map(|f| PortableFile {
                 rel_path: Some(f.relative_file_path.clone()),
-                alias: f.portable_command_alias.clone().unwrap_or_else(|| strip_ext(&f.relative_file_path)),
+                alias: f
+                    .portable_command_alias
+                    .as_deref()
+                    .map(strip_exe)
+                    .unwrap_or_else(|| strip_ext(&f.relative_file_path)),
             })
             .collect();
         JobAction::Portable { from_zip: true, files }
     } else if is_portable {
-        let alias = inst.commands.first().cloned().unwrap_or_else(|| file_stem_of_url(&inst.url));
+        let alias = inst.commands.first().map(|c| strip_exe(c)).unwrap_or_else(|| file_stem_of_url(&inst.url));
         JobAction::Portable { from_zip: false, files: vec![PortableFile { rel_path: None, alias }] }
     } else {
         let Some(silent) = silent_switch(inst) else { return Err(SelectError::NoSilentSwitch) };

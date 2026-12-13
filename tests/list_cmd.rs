@@ -58,20 +58,20 @@ async fn list_shows_real_versions_and_pins() {
 #[tokio::test]
 async fn list_compares_with_catalog_arp_versions() {
     let e = env().await;
-    let mut p = sqlite(portable_zip());
+    let mut p = go();
     p.version = "2025.1";
     mount(&e, &p).await;
     rusqlite::Connection::open(e.paths.index_db())
         .unwrap()
-        .execute("UPDATE packages SET arp_min_version='251.100', arp_max_version='251.100' WHERE id='SQLite.SQLite'", [])
+        .execute("UPDATE packages SET arp_min_version='251.100', arp_max_version='251.100' WHERE id='GoLang.Go'", [])
         .unwrap();
-    manage(&e, &[("SQLite.SQLite", false)]);
+    manage(&e, &[("GoLang.Go", false)]);
     let mut sys = FakeSys::new(false);
-    sys.installed = vec![ArpEntry { ulpio_id: Some("SQLite.SQLite".into()), ..entry("Ulpio.SQLite.SQLite", "SQLite", Some("251.200"), None, Scope::User) }];
+    sys.installed = vec![entry("{9FEBB373-7C3F-4693-A296-BEBB83EDF4A4}", "Go Programming Language", Some("251.200"), Some("https://go.dev"), Scope::Machine)];
     let ui = MemUi::default();
     list(&e.paths, &e.src, &ui, &sys).await.unwrap();
     let t = ui.text();
-    assert!(t.contains("SQLite.SQLite  251.200"), "{t}");
+    assert!(t.contains("GoLang.Go  251.200"), "{t}");
     assert!(!t.contains("→"), "{t}");
 }
 
@@ -112,7 +112,11 @@ async fn list_and_info_show_legacy_portable_as_installed() {
     let e = env().await;
     mount(&e, &sqlite(portable_zip())).await;
     manage(&e, &[("SQLite.SQLite", false)]);
-    std::fs::create_dir_all(e.paths.apps_dir().join("SQLite.SQLite")).unwrap();
+    let app = e.paths.apps_dir().join("SQLite.SQLite");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::create_dir_all(e.paths.bin_dir()).unwrap();
+    std::fs::write(app.join("sqlite3.exe"), "v0").unwrap();
+    std::fs::hard_link(app.join("sqlite3.exe"), e.paths.bin_dir().join("sqlite3.exe")).unwrap();
     let sys = FakeSys::new(false);
     let ui = MemUi::default();
     list(&e.paths, &e.src, &ui, &sys).await.unwrap();

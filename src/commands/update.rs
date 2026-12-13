@@ -17,7 +17,7 @@ use crate::commands::install::{MANIFEST_FETCH_LIMIT, SystemOps, WingetAccess, ht
 use crate::commands::restore::list_client;
 use crate::commands::pipeline::{self, OnInstalled, Planned, Problems, RunOptions, via_winget};
 use crate::config::{Config, UpdateScope};
-use crate::detect::{detect_all, detect_ids, legacy_portable};
+use crate::detect::{arp_for, detect_all, detect_ids, legacy_portable};
 use crate::exec::winget::{INVALID_ARGS, not_found_reason};
 use crate::installed::ArpEntry;
 use crate::inuse::app_in_use;
@@ -141,10 +141,11 @@ pub async fn update(
         };
         // A última versão declara as versões de Apps e Recursos: o instalado é comparado com elas
         // (o índice pode não trazer as colunas ARP).
-        let arp = m.arp_display_versions();
+        let declared = m.arp_display_versions();
+        let arp = arp_for(&o.entry, &declared);
         if let Some(installed) = &o.installed
             && !arp.is_empty()
-            && is_outdated(installed, &o.pkg.latest_version, &arp.iter().map(String::as_str).collect::<Vec<_>>()) == Some(false)
+            && is_outdated(installed, &o.pkg.latest_version, &arp) == Some(false)
         {
             continue;
         }
@@ -230,7 +231,7 @@ pub async fn update(
     let run = pipeline::execute(paths, &client, planned, problems, opts, ui, sys, &NoStateChange, started).await?;
     // Depois dos pacotes: o helper elevado sai do exe atual e o protocolo do pipe pode mudar entre versões.
     // Quem recusou o "Continuar?" não quer mudança nenhuma, nem no próprio ulpio.
-    if mass && !run.cancelled {
+    if mass && !run.cancelled && !crate::cancel::requested() {
         update_self(paths, dry_run, ui).await;
     }
     Ok(run.code)
@@ -370,7 +371,7 @@ fn cheap_checks(
             continue;
         };
         let latest = &pkg.latest_version;
-        let arp: Vec<&str> = pkg.arp_versions.iter().map(String::as_str).collect();
+        let arp = d.arp_for(&pkg.arp_versions);
         let installed = match d.version.as_deref() {
             Some(v) => match is_outdated(v, latest, &arp) {
                 Some(true) => v.to_string(),

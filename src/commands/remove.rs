@@ -96,7 +96,7 @@ pub async fn remove(
                 Work::Uninstall { job, version, .. } => {
                     format!("  - {} {version} [{}]", job.package_id, if job.elevated { "admin" } else { "user" })
                 }
-                Work::Drop { id } => format!("  - {id} (não instalado: só sai da lista)"),
+                Work::Drop { id } => format!("  - {id} (instalação não encontrada: só sai da lista)"),
             });
         }
         report_problems(ui, &failures, &skipped);
@@ -140,7 +140,8 @@ pub async fn remove(
         let (job, managed, entry) = match w {
             Work::Drop { id } => {
                 drop_from_list(&id, &mut failures);
-                ui.line(&format!("  - {id} não estava instalado; removido da lista"));
+                ui.line(&format!("  - {id} removido da lista; a instalação não foi encontrada no Windows"));
+                ui.line("    se o app ainda estiver no PC, desinstale em Configurações > Aplicativos");
                 removed += 1;
                 continue;
             }
@@ -173,8 +174,15 @@ pub async fn remove(
             failures.push((id, "o desinstalador terminou, mas o app continua instalado".into()));
             continue;
         }
+        let kept = safe_segment(&id).ok().map(|s| paths.apps_dir().join(s)).filter(|d| portable && d.is_dir());
         let suffix = if reboot { " (reinicialização necessária)" } else { "" };
         ui.line(&format!("  - {id} removido{suffix}"));
+        if let Some(dir) = kept {
+            ui.line(&format!(
+                "    arquivos que o app gravou continuam em {}; apague a pasta se não precisar deles",
+                dir.display()
+            ));
+        }
         removed += 1;
         // Outra instalação do mesmo pacote (x86 e x64, por usuário e por máquina) continua: o
         // pacote segue instalado e gerenciado; um novo `remove` tira a próxima.

@@ -35,6 +35,9 @@ fn names() {
     assert_eq!(normalize_name("Zen Browser (x64 en-US)"), "zenbrowser");
     assert_eq!(normalize_name("Go Programming Language amd64 go1.27.4"), "goprogramminglanguage");
     assert_eq!(normalize_name("Git"), "git");
+    // Versão com número de build: o índice do winget guarda só `curseforge`.
+    assert_eq!(normalize_name("CurseForge 1.330.1-44697"), "curseforge");
+    assert_eq!(normalize_name("Foo 1.2-beta"), "foo12beta");
 }
 
 #[test]
@@ -65,6 +68,7 @@ fn reads_and_filters_entries() {
     git.set_value("DisplayVersion", &"2.56.1").unwrap();
     git.set_value("Publisher", &"").unwrap();
     git.set_value("DisplayIcon", &r#""C:\Program Files\Git\git-bash.exe",0"#).unwrap();
+    git.set_value("InstallLocation", &r#""C:\Program Files\Git""#).unwrap();
     let (hidden, _) = b.key.create_subkey("Hidden").unwrap();
     hidden.set_value("DisplayName", &"Hidden").unwrap();
     hidden.set_value("SystemComponent", &1u32).unwrap();
@@ -82,6 +86,8 @@ fn reads_and_filters_entries() {
     assert_eq!(e.display_version.as_deref(), Some("2.56.1"));
     assert_eq!(e.publisher, None);
     assert_eq!(e.display_icon, Some(PathBuf::from(r"C:\Program Files\Git\git-bash.exe")));
+    // Com aspas, a checagem de "em uso" não reconheceria os exes do app.
+    assert_eq!(e.install_location, Some(PathBuf::from(r"C:\Program Files\Git")));
     assert_eq!(e.scope, Scope::User);
     assert_eq!(e.ulpio_id, None);
 }

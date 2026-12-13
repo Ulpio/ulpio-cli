@@ -4,7 +4,9 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 
+use crate::exec::portable_files::{self, Record};
 use crate::paths::{Paths, safe_segment};
 use crate::select::PortableFile;
 use crate::shim::{SHIM_EXT, read_shim, write_shim};
@@ -89,7 +91,7 @@ fn make_shim(bin: &Path, alias: &str, link: &Path, target: &Path) -> Result<()> 
 pub fn install(paths: &Paths, job_id: &str, files: &[PortableFile], src: &Path, from_zip: bool) -> Result<()> {
     let id = safe_segment(job_id)?;
     // Valida tudo antes de tocar no disco.
-    let mut targets = Vec::new();
+    let mut targets: Vec<(&str, PathBuf)> = Vec::new();
     let dest = paths.apps_dir().join(id);
     for f in files {
         let alias = safe_segment(&f.alias)?;
@@ -102,22 +104,28 @@ pub fn install(paths: &Paths, job_id: &str, files: &[PortableFile], src: &Path, 
         } else {
             dest.join(format!("{alias}.exe"))
         };
+        // O mesmo comando declarado duas vezes: vale o último.
+        targets.retain(|(a, _)| !a.eq_ignore_ascii_case(alias));
         targets.push((alias, target));
-    }
-
-    let mut owned = Vec::new();
-    collect_identities(&dest, &mut owned);
-    for (alias, _) in &targets {
-        check_alias_free(&paths.bin_dir().join(format!("{alias}.exe")), alias, &owned, &dest)?;
     }
 
     // A versão nova vai para uma pasta à parte e só troca de lugar com a antiga depois de
     // extraída e conferida: um zip ruim ou um disco cheio não deixam o usuário sem o app.
     let apps = paths.apps_dir();
     std::fs::create_dir_all(&apps)?;
-    remove_leftovers(&apps, id);
-    let staging = apps.join(format!(".new-{id}-{}", std::process::id()));
-    let staged = (|| -> Result<()> {
+    std::fs::create_dir_all(paths.bin_dir())?;
+    recover(paths, id)?;
+    remove_leftovers(&apps, &paths.bin_dir(), id);
+
+    let mut owned = Vec::new();
+    collect_identities(&dest, &mut owned);
+    for (alias, _) in &targets {
+        check_alias_free(&paths.bin_dir().join(format!("{alias}.exe")), alias, &owned, &dest)?;
+    }
+    let links = owned_links(paths, id);
+
+    let staging = staging_dir(&apps, id);
+    let staged = (|| {
         std::fs::create_dir_all(&staging)?;
         if from_zip {
             extract_zip(src, &staging)?;
@@ -133,58 +141,238 @@ pub fn install(paths: &Paths, job_id: &str, files: &[PortableFile], src: &Path, 
                 bail!("arquivo não encontrado após a instalação: {}", target.display());
             }
         }
-        Ok(())
+        // O que o app gravou na própria pasta acompanha a versão nova.
+        let record = portable_files::snapshot(&staging)?;
+        let mine = portable_files::user_files(paths, id, &dest, &links)?;
+        portable_files::carry(&mine, &dest, &staging)?;
+        Ok(record)
     })();
-    if let Err(e) = staged {
-        let _ = std::fs::remove_dir_all(&staging);
-        return Err(e);
-    }
-    let old = apps.join(format!(".old-{id}-{}", std::process::id()));
-    if dest.exists()
-        && let Err(e) = std::fs::rename(&dest, &old)
-    {
-        let _ = std::fs::remove_dir_all(&staging);
-        return Err(e).with_context(|| format!("substituindo {} (algum arquivo dele está em uso?)", dest.display()));
-    }
-    if let Err(e) = std::fs::rename(&staging, &dest) {
-        let _ = std::fs::rename(&old, &dest);
-        let _ = std::fs::remove_dir_all(&staging);
-        return Err(e).with_context(|| format!("instalando em {}", dest.display()));
-    }
-    let _ = std::fs::remove_dir_all(&old);
-
-    std::fs::create_dir_all(paths.bin_dir())?;
-    for (alias, target) in &targets {
-        let link = paths.bin_dir().join(format!("{alias}.exe"));
-        let shim = link.with_extension(SHIM_EXT);
-        for old in [&link, &shim] {
-            if old.exists() {
-                std::fs::remove_file(old).with_context(|| format!("removendo {}", old.display()))?;
+    let record = match staged {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(e);
+        }
+    };
+    let alone = |target: &Path| {
+        let rel = target.strip_prefix(&dest).expect("alvo dentro do diretório do app");
+        !(from_zip && needs_shim(&staging.join(rel)))
+    };
+    let kinds: Vec<bool> = targets.iter().map(|(_, t)| alone(t)).collect();
+    // Um link do usuário não pode tirar do lugar a pasta de um executável do pacote.
+    let mut moves = portable_files::user_links(&dest)?;
+    moves.retain(|rel| !targets.iter().any(|(_, t)| t.starts_with(dest.join(rel))));
+    swap(paths, id, &staging, &links, moves, Some(record), || {
+        for ((alias, target), alone) in targets.iter().zip(&kinds) {
+            let link = paths.bin_dir().join(format!("{alias}.exe"));
+            if *alone {
+                std::fs::hard_link(target, &link).with_context(|| format!("criando link {}", link.display()))?;
+            } else {
+                make_shim(&paths.bin_dir(), alias, &link, target)?;
             }
         }
-        if from_zip && needs_shim(target) {
-            make_shim(&paths.bin_dir(), alias, &link, target)?;
-        } else {
-            std::fs::hard_link(target, &link).with_context(|| format!("criando link {}", link.display()))?;
+        Ok(())
+    })
+}
+
+fn staging_dir(apps: &Path, id: &str) -> PathBuf {
+    apps.join(format!(".new-{id}-{}", std::process::id()))
+}
+
+/// O que uma troca de versão está fazendo, gravado antes de mexer em qualquer coisa: depois de uma
+/// queda, [`recover`] sabe se termina a troca ou se volta a versão anterior.
+#[derive(Serialize, Deserialize)]
+struct Journal {
+    /// Nome em `apps\` da pasta da versão anterior durante a troca; `None`: não havia.
+    old: Option<String>,
+    /// Comandos tirados de `bin\`: (nome, nome provisório).
+    aside: Vec<(String, String)>,
+    /// Links e junções do usuário, que passam da pasta antiga para a nova.
+    moves: Vec<PathBuf>,
+    /// Arquivos da versão nova; `None` num `remove`.
+    record: Option<Record>,
+}
+
+fn journal_file(paths: &Paths, id: &str) -> PathBuf {
+    paths.portable_files_dir().join(format!("{id}.{JOURNAL_EXT}"))
+}
+
+const JOURNAL_EXT: &str = "swap";
+
+/// Põe `staging` no lugar de `apps\<id>` e troca os comandos: tira `links` de `bin\` (renomear
+/// funciona até com o exe rodando, apagar não) e chama `relink` para criar os novos. Qualquer
+/// falha desfaz tudo e devolve a versão anterior.
+fn swap(
+    paths: &Paths,
+    id: &str,
+    staging: &Path,
+    links: &[PathBuf],
+    moves: Vec<PathBuf>,
+    record: Option<Record>,
+    relink: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let apps = paths.apps_dir();
+    let (bin, dest) = (paths.bin_dir(), apps.join(id));
+    let pid = std::process::id();
+    let name = |l: &PathBuf| l.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let journal = Journal {
+        old: dest.exists().then(|| format!("{BACKUP_PREFIX}{id}-{pid}")),
+        aside: links.iter().enumerate().map(|(n, l)| (name(l), format!("{ASIDE_PREFIX}{pid}-{n}-{id}"))).collect(),
+        moves,
+        record,
+    };
+    let old = journal.old.as_ref().map(|o| apps.join(o));
+    let file = journal_file(paths, id);
+    let mut swapped = false;
+    let mut moved: Vec<&PathBuf> = Vec::new();
+    let result = (|| -> Result<()> {
+        crate::state::atomic_write(&file, &serde_json::to_string(&journal)?)?;
+        for (name, to) in &journal.aside {
+            std::fs::rename(bin.join(name), bin.join(to)).with_context(|| format!("substituindo o comando {name}"))?;
         }
+        if let Some(old) = &old {
+            std::fs::rename(&dest, old)
+                .with_context(|| format!("substituindo {} (algum arquivo dele está em uso?)", dest.display()))?;
+        }
+        std::fs::rename(staging, &dest).with_context(|| format!("instalando em {}", dest.display()))?;
+        swapped = true;
+        if let Some(old) = &old {
+            for rel in &journal.moves {
+                portable_files::move_link(rel, old, &dest)?;
+                moved.push(rel);
+            }
+        }
+        relink()
+    })();
+    if let Err(e) = result {
+        if swapped {
+            for l in owned_links(paths, id) {
+                let _ = std::fs::remove_file(l);
+            }
+            for rel in moved {
+                let _ = std::fs::rename(dest.join(rel), old.as_ref().expect("veio de lá").join(rel));
+            }
+            let _ = std::fs::rename(&dest, staging);
+        }
+        // Se a volta falhar, o diário fica e o próximo comando tenta de novo.
+        let _ = roll_back(paths, id, &journal);
+        let _ = std::fs::remove_dir_all(staging);
+        return Err(e);
+    }
+    commit(paths, id, &journal)
+}
+
+/// A versão nova está no lugar: grava os arquivos dela e apaga a anterior.
+fn commit(paths: &Paths, id: &str, j: &Journal) -> Result<()> {
+    // Sem o registro, o próximo update decide pelas datas; o da versão anterior não pode ficar.
+    if !j.record.as_ref().is_some_and(|r| portable_files::save_record(paths, id, r).is_ok()) {
+        portable_files::forget_record(paths, id);
+    }
+    let file = journal_file(paths, id);
+    std::fs::remove_file(&file).with_context(|| format!("apagando {}", file.display()))?;
+    // O que ainda estiver em uso sai na próxima instalação.
+    if let Some(old) = &j.old {
+        let _ = std::fs::remove_dir_all(paths.apps_dir().join(old));
+    }
+    for (_, to) in &j.aside {
+        let _ = std::fs::remove_file(paths.bin_dir().join(to));
     }
     Ok(())
 }
 
-/// Pastas `.new-<id>-*` e `.old-<id>-*` de uma instalação interrompida (queda, Ctrl-C duplo).
-fn remove_leftovers(apps: &Path, id: &str) {
-    let Ok(rd) = std::fs::read_dir(apps) else { return };
-    for e in rd.flatten() {
-        let name = e.file_name().to_string_lossy().to_lowercase();
-        let lid = id.to_lowercase();
-        let ours = [".new-", ".old-"].iter().any(|p| {
-            name.strip_prefix(p)
+/// A versão nova não está no lugar: volta a anterior, se saiu, e os comandos dela.
+fn roll_back(paths: &Paths, id: &str, j: &Journal) -> Result<()> {
+    let (apps, bin) = (paths.apps_dir(), paths.bin_dir());
+    if let Some(old) = j.old.as_ref().map(|o| apps.join(o)).filter(|o| o.exists()) {
+        std::fs::rename(&old, apps.join(id)).with_context(|| format!("devolvendo a versão anterior de {id}"))?;
+    }
+    for (name, to) in &j.aside {
+        let (link, to) = (bin.join(name), bin.join(to));
+        if to.exists() && !link.exists() {
+            std::fs::rename(&to, &link).with_context(|| format!("devolvendo o comando {name}"))?;
+        }
+    }
+    let file = journal_file(paths, id);
+    std::fs::remove_file(&file).with_context(|| format!("apagando {}", file.display()))
+}
+
+/// Comandos antigos tirados de `bin\` durante uma troca (sem extensão `.exe`: não são comandos).
+const ASIDE_PREFIX: &str = ".ulpio-old-";
+
+/// Pasta da versão anterior durante a troca. Sem um diário que fale dela, é lixo.
+const BACKUP_PREFIX: &str = ".bak-";
+
+/// Pastas `<prefixo><id>-<pid>` de `apps\`.
+fn leftovers(apps: &Path, id: &str, prefix: &str) -> Vec<PathBuf> {
+    let Ok(rd) = std::fs::read_dir(apps) else { return Vec::new() };
+    let lid = id.to_lowercase();
+    rd.flatten()
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().to_lowercase();
+            name.strip_prefix(prefix)
                 .and_then(|r| r.strip_prefix(&lid))
                 .and_then(|r| r.strip_prefix('-'))
                 .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
-        });
-        if ours {
-            let _ = std::fs::remove_dir_all(e.path());
+        })
+        .map(|e| e.path())
+        .collect()
+}
+
+/// Queda no meio de uma troca: com a versão nova já no lugar, termina; senão, volta a anterior.
+/// Um erro aqui impede a instalação: seguir em frente apagaria a pasta com os dados do usuário.
+fn recover(paths: &Paths, id: &str) -> Result<()> {
+    let apps = paths.apps_dir();
+    let dest = apps.join(id);
+    let journal = std::fs::read_to_string(journal_file(paths, id)).ok().and_then(|t| serde_json::from_str::<Journal>(&t).ok());
+    if let Some(j) = journal {
+        let old = j.old.as_ref().map(|o| apps.join(o));
+        if !dest.exists() || old.as_ref().is_some_and(|o| !o.exists()) {
+            return roll_back(paths, id, &j);
+        }
+        for rel in &j.moves {
+            let old = old.as_ref().expect("os links vieram da versão anterior");
+            if portable_files::link_exists(&old.join(rel)) {
+                portable_files::move_link(rel, old, &dest)?;
+            }
+        }
+        return commit(paths, id, &j);
+    }
+    // Interrompida numa v0.5.0, que não gravava o diário.
+    if !dest.exists()
+        && let Some(old) = leftovers(&apps, id, ".old-").first()
+    {
+        std::fs::rename(old, &dest).with_context(|| format!("devolvendo a versão anterior de {id}"))?;
+    }
+    Ok(())
+}
+
+/// Termina ou desfaz as trocas que uma queda deixou pela metade. Chamado com a trava do estado.
+pub fn recover_all(paths: &Paths) {
+    let Ok(rd) = std::fs::read_dir(paths.portable_files_dir()) else { return };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if let Some(id) = name.strip_suffix(&format!(".{JOURNAL_EXT}"))
+            && let Err(e) = recover(paths, id)
+        {
+            eprintln!("aviso: a troca de versão de {id} foi interrompida e não pôde ser concluída: {e:#}");
+        }
+    }
+}
+
+/// Sobras de uma instalação interrompida (queda, Ctrl-C duplo) ou de comandos que rodavam.
+fn remove_leftovers(apps: &Path, bin: &Path, id: &str) {
+    for prefix in [".new-", ".old-", BACKUP_PREFIX] {
+        for p in leftovers(apps, id, prefix) {
+            let _ = std::fs::remove_dir_all(p);
+        }
+    }
+    let Ok(rd) = std::fs::read_dir(bin) else { return };
+    for e in rd.flatten() {
+        // Só os deste pacote: outro pode estar no meio da própria troca.
+        let name = e.file_name().to_string_lossy().into_owned();
+        let owner = name.strip_prefix(ASIDE_PREFIX).and_then(|r| r.splitn(3, '-').nth(2));
+        if owner.is_some_and(|o| o.eq_ignore_ascii_case(id)) {
+            let _ = std::fs::remove_file(e.path());
         }
     }
 }
@@ -239,18 +427,29 @@ pub fn owned_links(paths: &Paths, id: &str) -> Vec<PathBuf> {
 }
 
 /// Remove `apps/{id}` e os links de `bin/` que apontam para arquivos dele; links de outros
-/// programas ficam intactos. Diretório ausente não é erro. O diretório sai primeiro: se o app
-/// estiver travado, os links continuam no lugar.
+/// programas ficam intactos. Diretório ausente não é erro. Os arquivos do usuário
+/// ([`portable_files::user_files`]) continuam em `apps/{id}`. App travado: nada muda.
 pub fn uninstall(paths: &Paths, id: &str) -> Result<()> {
     let id = safe_segment(id)?;
-    let dest = paths.apps_dir().join(id);
+    let apps = paths.apps_dir();
+    recover(paths, id)?;
+    let dest = apps.join(id);
     if !dest.exists() {
         return Ok(());
     }
+    remove_leftovers(&apps, &paths.bin_dir(), id);
     let links = owned_links(paths, id);
-    std::fs::remove_dir_all(&dest).with_context(|| format!("removendo {}", dest.display()))?;
-    for p in links {
-        std::fs::remove_file(&p).with_context(|| format!("removendo {}", p.display()))?;
+    let mine = portable_files::user_files(paths, id, &dest, &links)?;
+    let staging = staging_dir(&apps, id);
+    let staged = std::fs::create_dir_all(&staging)
+        .map_err(anyhow::Error::from)
+        .and_then(|()| portable_files::carry(&mine, &dest, &staging));
+    if let Err(e) = staged {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e);
     }
+    let moves = portable_files::user_links(&dest)?;
+    swap(paths, id, &staging, &links, moves, None, || Ok(()))?;
+    let _ = std::fs::remove_dir(&dest); // só se ficou vazia
     Ok(())
 }
