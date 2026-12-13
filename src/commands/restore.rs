@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 use futures_util::StreamExt;
 
 use crate::catalog::CatalogSource;
-use crate::catalog::index::{Catalog, DEFAULT_INDEX_MAX_AGE, ensure_index};
+use crate::catalog::index::{Catalog, DEFAULT_INDEX_MAX_AGE, WINGET_SOURCE, ensure_index};
 use crate::commands::install::{SaveToDb, SystemOps, http_client, ignore_set, plan_with_dependencies};
 use crate::commands::pipeline::{self, Problems, RunOptions, via_winget};
 use crate::config::Config;
@@ -156,7 +156,17 @@ pub async fn restore(
                 skipped.push(format!("{}: já instalado; adicionado à lista", p.id));
             } else {
                 match cat.find_by_id(&p.id)? {
+                    Some(pkg) if !pkg.source().eq_ignore_ascii_case(&p.source) => failures.push((
+                        p.id.clone(),
+                        format!("a lista pede o de {}, mas aqui ele vem de {}", p.source, pkg.source()),
+                        Some(format!("ulpio install --force {} aceita a troca", p.id)),
+                    )),
                     Some(pkg) => to_plan.push(pkg),
+                    None if p.source != WINGET_SOURCE => failures.push((
+                        p.id.clone(),
+                        format!("vem da tap {}, que não está adicionada", p.source),
+                        Some(format!("ulpio tap add {}", p.source)),
+                    )),
                     None => failures.push((p.id.clone(), "não existe mais no catálogo".into(), None)),
                 }
             }

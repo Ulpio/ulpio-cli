@@ -20,6 +20,8 @@ use crate::ui::Ui;
 
 /// Um pacote do plano. `line` é a linha do plano, já formatada pelo comando.
 pub struct Planned {
+    /// `winget` ou a tap de onde veio.
+    pub source: String,
     pub input: String,
     /// `CatalogPackage::name`.
     pub name: String,

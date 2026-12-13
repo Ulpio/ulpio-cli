@@ -47,6 +47,27 @@ pub async fn get_bytes(client: &reqwest::Client, url: &str) -> anyhow::Result<Ve
         .map_err(|e| explain(&e, url))
 }
 
+/// Como [`get_bytes`], recusando um corpo maior que `max`.
+pub async fn get_bytes_up_to(client: &reqwest::Client, url: &str, max: usize) -> anyhow::Result<Vec<u8>> {
+    let body = retry(|| async {
+        let mut r = client.get(url).send().await?.error_for_status()?;
+        let mut body = Vec::new();
+        while let Some(chunk) = r.chunk().await? {
+            body.extend_from_slice(&chunk);
+            if body.len() > max {
+                break;
+            }
+        }
+        Ok(body)
+    })
+    .await
+    .map_err(|e| explain(&e, url))?;
+    if body.len() > max {
+        return Err(anyhow!("{url} é maior que {} MB", max / (1024 * 1024)));
+    }
+    Ok(body)
+}
+
 /// Erro de rede em uma frase: o host e a causa mais funda, sem a cadeia do reqwest.
 pub fn explain(e: &reqwest::Error, url: &str) -> anyhow::Error {
     if let Some(s) = e.status() {

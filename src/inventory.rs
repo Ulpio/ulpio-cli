@@ -21,15 +21,20 @@ pub struct Row {
     /// `null`: não encontrado, ou encontrado sem versão registrada.
     pub installed_version: Option<String>,
     pub latest_version: Option<String>,
+    /// `winget` ou a tap (`usuário/repositório`); `null` se o pacote saiu do catálogo.
+    pub source: Option<String>,
     pub outdated: bool,
     pub managed: bool,
     pub pinned: bool,
 }
 
-fn row(cat: &Catalog, id: &str, d: Option<&Detected>, managed: bool, pinned: bool) -> Result<Row> {
+/// `from`: a fonte registrada de um pacote gerenciado.
+fn row(cat: &Catalog, id: &str, d: Option<&Detected>, from: Option<&str>, pinned: bool) -> Result<Row> {
     let pkg = cat.find_by_id(id)?;
     let installed = d.and_then(|d| d.version.clone());
     let outdated = match (d, installed.as_deref(), &pkg) {
+        // De outra fonte: o `update` não atualiza sem o usuário aceitar a troca.
+        (_, _, Some(p)) if from.is_some_and(|s| !s.eq_ignore_ascii_case(p.source())) => false,
         (Some(d), Some(v), Some(p)) => is_outdated(v, &p.latest_version, &d.arp_for(&p.arp_versions)) == Some(true),
         _ => false,
     };
@@ -38,9 +43,10 @@ fn row(cat: &Catalog, id: &str, d: Option<&Detected>, managed: bool, pinned: boo
         name: pkg.as_ref().map(|p| p.name.clone()),
         found: d.is_some(),
         installed_version: installed,
+        source: pkg.as_ref().map(|p| p.source().to_string()),
         latest_version: pkg.map(|p| p.latest_version),
         outdated,
-        managed,
+        managed: from.is_some(),
         pinned,
     })
 }
@@ -55,7 +61,7 @@ pub fn managed(cat: &Catalog, db: &PackageDb, paths: &Paths, sys: &dyn SystemOps
             .remove(&p.id.to_lowercase())
             .filter(|d| !portable_gone(paths, d))
             .or_else(|| legacy_portable(paths, &p.id));
-        rows.push(row(cat, &p.id, d.as_ref(), true, p.pinned)?);
+        rows.push(row(cat, &p.id, d.as_ref(), Some(&p.source), p.pinned)?);
     }
     rows.sort_by_key(|r| r.id.to_lowercase());
     Ok(rows)
@@ -65,8 +71,10 @@ pub fn managed(cat: &Catalog, db: &PackageDb, paths: &Paths, sys: &dyn SystemOps
 pub fn unmanaged(cat: &Catalog, db: &PackageDb, held: impl Fn(&str) -> bool, sys: &dyn SystemOps) -> Result<Vec<Row>> {
     let mut rows = Vec::new();
     for d in detect_all(cat, &sys.installed_apps())?.into_values() {
-        if db.get(&d.id).is_none() {
-            rows.push(row(cat, &d.id, Some(&d), false, held(&d.id))?);
+        // Um app que o Ulpio não gerencia nunca é atualizado por uma tap.
+        let from_tap = cat.find_by_id(&d.id)?.is_some_and(|p| p.tap.is_some());
+        if db.get(&d.id).is_none() && !from_tap {
+            rows.push(row(cat, &d.id, Some(&d), None, held(&d.id))?);
         }
     }
     rows.sort_by_key(|r| r.id.to_lowercase());

@@ -10,7 +10,8 @@ $ProgressPreference = 'SilentlyContinue'
 # nome, tempo maximo (min). A ordem importa: `fallback` precisa comecar sem winget e `update` usa o
 # winget que ele instala.
 $suite = @(
-  @('install-ps1', 5), @('catalogo', 5), @('fallback', 30), @('msix', 10), @('portable-shim', 10), @('dados', 15), @('dia', 15),
+  @('install-ps1', 5), @('catalogo', 5), @('fallback', 30), @('msix', 10), @('portable-shim', 10), @('dados', 15),
+  @('dia', 15), @('tap', 10),
   @('ctrl-c', 20), @('squirrel', 20), @('lista', 20), @('update', 20), @('nove', 40), @('release', 10),
   @('uac', 15)
 )

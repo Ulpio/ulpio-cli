@@ -64,7 +64,7 @@ pub async fn repair(
     paths.ensure_dirs()?;
     let client = http_client()?;
     let index = ensure_index(&client, paths, src, DEFAULT_INDEX_MAX_AGE).await?;
-    let pkg = Catalog::open(&index)?.find_by_id(WINGET_PACKAGE_ID)?;
+    let pkg = Catalog::open(&index)?.find_winget_by_id(WINGET_PACKAGE_ID)?;
     let Some(pkg) = pkg else {
         ui.line(&format!("! {WINGET_PACKAGE_ID} não está no catálogo"));
         return Ok(1);

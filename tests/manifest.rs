@@ -149,6 +149,7 @@ fn discord_pkg() -> CatalogPackage {
         latest_version: "1.0.9270".into(),
         hash,
         arp_versions: Vec::new(),
+        tap: None,
     }
 }
 
@@ -199,6 +200,7 @@ async fn manifest_hash_mismatch_is_rejected_and_not_cached() {
         version: "1.0.9270".into(),
         rel_path: "manifests/d/Discord/Discord/1.0.9270/6469".into(),
         sha256: [0; 32],
+        yaml: None,
     };
     assert!(fetch_manifest(&client(), &paths, &src, &e).await.is_err());
     assert!(!paths.manifest_cache().join(&e.rel_path).exists());
@@ -222,6 +224,7 @@ async fn manifest_is_cached_and_reused_without_network() {
         version: "1.0.9270".into(),
         rel_path: "manifests/d/Discord/Discord/1.0.9270/6469".into(),
         sha256: Sha256::digest(&yaml[..]).into(),
+        yaml: None,
     };
     let m = fetch_manifest(&client(), &paths, &src, &e).await.unwrap();
     assert_eq!(m.package_identifier, "Discord.Discord");
@@ -239,7 +242,7 @@ async fn rel_path_traversal_is_rejected() {
     let d = tempfile::tempdir().unwrap();
     let paths = Paths::with_root(d.path().to_path_buf());
     let src = CatalogSource { base_url: "http://127.0.0.1:1".into() };
-    let e = VersionEntry { version: "1".into(), rel_path: "../../evil".into(), sha256: [0; 32] };
+    let e = VersionEntry { version: "1".into(), rel_path: "../../evil".into(), sha256: [0; 32], yaml: None };
     assert!(fetch_manifest(&client(), &paths, &src, &e).await.is_err());
 }
 
@@ -294,6 +297,7 @@ async fn corrupt_cache_is_refetched_and_replaced() {
         version: "1.0.9270".into(),
         rel_path: "manifests/d/Discord/Discord/1.0.9270/6469".into(),
         sha256: Sha256::digest(&yaml[..]).into(),
+        yaml: None,
     };
     let f = paths.manifest_cache().join(&e.rel_path);
     std::fs::create_dir_all(f.parent().unwrap()).unwrap();
@@ -456,6 +460,7 @@ async fn cache_write_failure_does_not_fail_the_manifest() {
         version: "1.0.9270".into(),
         rel_path: "manifests/d/Discord/Discord/1.0.9270/6469".into(),
         sha256: Sha256::digest(&yaml[..]).into(),
+        yaml: None,
     };
     let m = fetch_manifest(&client(), &paths, &src, &e).await.unwrap();
     assert_eq!(m.package_identifier, "Discord.Discord");

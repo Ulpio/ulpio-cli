@@ -45,7 +45,7 @@ pub async fn info(
         return Ok(1);
     };
     if versions {
-        let versions = fetch_versions(&client, src, &pkg).await?;
+        let versions = fetch_versions(&client, paths, src, &pkg).await?;
         if json {
             ui.line(&serde_json::to_string_pretty(&versions)?);
             return Ok(0);
@@ -70,6 +70,7 @@ pub async fn info(
             "found": d.is_some(),
             "installed_version": d.as_ref().and_then(|d| d.version.as_ref()),
             "latest_version": pkg.latest_version,
+            "source": pkg.source(),
             "managed": managed.is_some(),
             "pinned": held || managed.is_some_and(|m| m.pinned),
             "description": text(|t| t.short_description.as_ref()),
@@ -96,7 +97,7 @@ pub async fn info(
     ui.line(&format!("Nome: {}", pkg.name));
     ui.line(&format!("Versão instalada: {installed}"));
     ui.line(&format!("Versão disponível: {}", pkg.latest_version));
-    ui.line("Fonte: winget");
+    ui.line(&format!("Fonte: {}", pkg.source()));
     ui.line(&format!("Gerenciado: {}", if managed.is_some() { "sim" } else { "não" }));
     ui.line(&format!("Fixado: {pinned}"));
     // Os detalhes vêm do manifest (rede ou cache); sem eles, o resto do `info` continua valendo.

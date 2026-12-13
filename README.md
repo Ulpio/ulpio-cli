@@ -22,6 +22,7 @@ O script baixa o `ulpio.exe` da última release, confere o SHA256, instala em `%
 | `ulpio search <termo>` | Procura no catálogo e marca os pacotes gerenciados |
 | `ulpio info <pacote>` | Detalhes: versões instalada e disponível, pin, descrição, editor, site e licença; `--versions` lista as versões do catálogo |
 | `ulpio list` | Lista os pacotes gerenciados com a versão realmente instalada |
+| `ulpio tap [add\|remove\|check]` | Repositórios de terceiros com receitas próprias ([como usar e publicar](docs/taps.md)) |
 | `ulpio outdated` | Mostra o que tem versão nova, sem atualizar nada |
 | `ulpio doctor` | Confere a instalação do Ulpio (pastas, PATH, catálogo, lista, comandos) e diz como corrigir cada problema |
 | `ulpio completions <shell>` | Gera o script que completa comandos com Tab (`powershell`, `bash`, `zsh`, `fish`, `elvish`) |
@@ -46,6 +47,27 @@ Para completar comandos com Tab no PowerShell, acrescente ao seu `$PROFILE`:
 ```powershell
 ulpio completions powershell | Out-String | Invoke-Expression
 ```
+
+## Taps
+
+Uma tap é um repositório do GitHub com receitas de pacotes que não estão no catálogo do winget:
+
+```powershell
+ulpio tap add fulano/apps
+ulpio install Fulano.Ferramenta
+```
+
+O guia, com as regras de segurança e como publicar a sua, está em [docs/taps.md](docs/taps.md).
+
+## Desinstalar o Ulpio
+
+Os apps portáteis ficam dentro da pasta do Ulpio: remova-os antes com `ulpio remove`. Os demais continuam no PC. Depois:
+
+```powershell
+Remove-Item "$env:LOCALAPPDATA\ulpio" -Recurse
+```
+
+Por fim, tire `%LOCALAPPDATA%\ulpio\bin` do `Path` do usuário, em Configurações > Sistema > Sobre > Configurações avançadas do sistema > Variáveis de Ambiente.
 
 ## Testes
 

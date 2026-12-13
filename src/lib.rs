@@ -4,6 +4,7 @@ pub mod paths;
 pub mod net;
 pub mod catalog;
 pub mod state;
+pub mod taps;
 pub mod config;
 pub mod sync;
 pub mod version;

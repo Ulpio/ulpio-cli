@@ -30,6 +30,7 @@ pub async fn search(paths: &Paths, src: &CatalogSource, terms: &[String], json: 
                     "id": p.id,
                     "name": p.name,
                     "latest_version": p.latest_version,
+                    "source": p.source(),
                     "managed": db.get(&p.id).is_some(),
                 })
             })
@@ -46,6 +47,9 @@ pub async fn search(paths: &Paths, src: &CatalogSource, terms: &[String], json: 
     let ver_w = found.iter().map(|p| p.latest_version.chars().count()).max().unwrap_or(0);
     for p in &found {
         let mut line = format!("{:<id_w$}  {:<ver_w$}  {}", p.id, p.latest_version, p.name);
+        if let Some(tap) = &p.tap {
+            line.push_str(&format!(" [{tap}]"));
+        }
         if db.get(&p.id).is_some() {
             line.push_str(" [gerenciado]");
         }

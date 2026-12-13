@@ -8,6 +8,7 @@ use ulpio::commands::install::{RealSystem, install};
 use ulpio::commands::remove::{REMOVAL_WAIT, remove};
 use ulpio::commands::repair::repair;
 use ulpio::commands::restore::restore;
+use ulpio::commands::tap::TapCommand;
 use ulpio::commands::update::update;
 use ulpio::paths::Paths;
 use ulpio::resolve::{Chooser, NeverChooser, TerminalChooser};
@@ -79,6 +80,10 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
             let paths = Paths::from_env()?;
             let src = CatalogSource::from_env();
             rt.block_on(ulpio::commands::list::outdated(&paths, &src, json, &RealUi::new(), &RealSystem))
+        }
+        Command::Tap { command } => {
+            let paths = Paths::from_env()?;
+            rt.block_on(ulpio::commands::tap::tap(&paths, command, &RealUi::new()))
         }
         Command::Doctor => {
             let paths = Paths::from_env()?;
@@ -155,6 +160,7 @@ fn changes_state(c: &Command) -> bool {
         Command::Repair(a) => !a.dry_run,
         Command::Clean { dry_run } => !dry_run,
         Command::Pin { .. } | Command::Unpin { .. } => true,
+        Command::Tap { command } => matches!(command, Some(TapCommand::Add { .. } | TapCommand::Remove { .. })),
         Command::Config { value, .. } => value.is_some(),
         // Sem arquivo, grava a lista sincronizada (merge com a base).
         Command::Export { file } => file.is_none(),

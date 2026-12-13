@@ -8,6 +8,7 @@ use crate::commands::install::InstallArgs;
 use crate::commands::remove::RemoveArgs;
 use crate::commands::repair::RepairArgs;
 use crate::commands::restore::RestoreArgs;
+use crate::commands::tap::TapCommand;
 use crate::commands::update::UpdateArgs;
 
 #[derive(Debug, Parser)]
@@ -101,6 +102,11 @@ pub enum Command {
         /// Saída em JSON, para scripts
         #[arg(long)]
         json: bool,
+    },
+    /// Lista, adiciona e remove taps (repositórios de terceiros com receitas)
+    Tap {
+        #[command(subcommand)]
+        command: Option<TapCommand>,
     },
     /// Confere a instalação do Ulpio e diz como corrigir os problemas
     Doctor,

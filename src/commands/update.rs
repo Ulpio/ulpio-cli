@@ -154,7 +154,9 @@ pub async fn update(
         // Mesmo escopo e mesma tecnologia (MSI, MSIX ou outra) da instalação: senão o app duplica.
         let tech = Tech::of_entry(&o.entry);
         // Instalador que o Ulpio não sabe rodar: `winget upgrade` no escopo da instalação.
+        let from_tap = o.pkg.tap.is_some();
         let fallback = |e: SelectError| match fallback_job(&m, &e, WingetMode::Upgrade, Some(scope)) {
+            _ if from_tap => Err(e.to_string()),
             Some(job) if winget == WingetAccess::Available && crate::exec::winget::args(&job).is_none() => Err(INVALID_ARGS.to_string()),
             Some(job) if winget == WingetAccess::Available => Ok(job),
             Some(_) => Err(not_found_reason(&e.to_string())),
@@ -212,7 +214,7 @@ pub async fn update(
         }
         // O update não grava pins: a marca "(auto-pin)" do resumo não se aplica.
         job.auto_pin = false;
-        let line = format!(
+        let mut line = format!(
             "  {id}  {} → {}{} [{}]",
             o.installed.as_deref().unwrap_or(UNKNOWN_VERSION),
             job.version,
@@ -222,7 +224,11 @@ pub async fn update(
         if let Some(v) = o.installed {
             previous.insert(id.to_lowercase(), v);
         }
-        planned.push(Planned { input: o.input, name: o.pkg.name, job, line, is_dep: false });
+        if let Some(tap) = &o.pkg.tap {
+            line.push_str(&format!(" (tap {tap})"));
+        }
+        let source = o.pkg.source().to_string();
+        planned.push(Planned { input: o.input, name: o.pkg.name, source, job, line, is_dep: false });
     }
 
     if planned.is_empty() && failures.is_empty() {
@@ -350,6 +356,10 @@ fn cheap_checks(
             .collect();
         extra.sort_by(|a, b| a.0.cmp(&b.0));
         for (k, d) in extra {
+            // Um app que o Ulpio não gerencia nunca é atualizado por uma tap.
+            if cat.find_by_id(&d.id)?.is_some_and(|p| p.tap.is_some()) {
+                continue;
+            }
             let pinned = cfg.is_held(&d.id);
             targets.push(Target { input: d.id.clone(), id: d.id.clone(), named: false, managed: false, pinned });
             detected.insert(k, d);
@@ -374,6 +384,24 @@ fn cheap_checks(
             }
             continue;
         };
+        if let Some(m) = db.get(id)
+            && !m.source.eq_ignore_ascii_case(pkg.source())
+        {
+            skipped.push(format!(
+                "{id}: instalado de {}, mas agora vem de {}; ulpio install --force {id} aceita a troca",
+                m.source,
+                pkg.source()
+            ));
+            continue;
+        }
+        if !t.managed && let Some(tap) = &pkg.tap {
+            failures.push((
+                pkg.id.clone(),
+                format!("vem da tap {tap} e não é gerenciado pelo Ulpio"),
+                Some(format!("ulpio install {id} passa a gerenciá-lo")),
+            ));
+            continue;
+        }
         let Some(d) = detected.remove(&id.to_lowercase()) else {
             if t.managed
                 && let Some(d) = legacy_portable(paths, &pkg.id)
