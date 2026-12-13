@@ -56,7 +56,7 @@ Start-Sleep 2
 
 Step '3. fechado: atualiza sem duplicar'
 Invoke-Ulpio update -y
-if ($code -ne 0 -and $out -match 'dns error') {
+if ($code -ne 0 -and $out -match 'sem conex.o com') {
   Write-Host '  AVISO o DNS do Sandbox falhou; repetindo'
   Start-Sleep 10
   Invoke-Ulpio update -y

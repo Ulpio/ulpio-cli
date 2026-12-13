@@ -4,7 +4,7 @@ use anyhow::Result;
 
 use crate::catalog::CatalogSource;
 use crate::catalog::index::{Catalog, CatalogPackage, DEFAULT_INDEX_MAX_AGE, ensure_index};
-use crate::catalog::manifest::{Manifest, fetch_manifest, fetch_version_entry};
+use crate::catalog::manifest::{Manifest, fetch_manifest, fetch_version_entry, fetch_versions};
 use crate::commands::install::{SystemOps, http_client};
 use crate::commands::update::UNKNOWN_VERSION;
 use crate::config::Config;
@@ -15,10 +15,13 @@ use crate::select::user_locale;
 use crate::state::{AliasDb, PackageDb};
 use crate::ui::Ui;
 
+#[allow(clippy::too_many_arguments)]
 pub async fn info(
     paths: &Paths,
     src: &CatalogSource,
     name: &str,
+    versions: bool,
+    json: bool,
     chooser: &dyn Chooser,
     ui: &dyn Ui,
     sys: &dyn SystemOps,
@@ -41,11 +44,43 @@ pub async fn info(
     let Some((_, pkg)) = resolved.into_iter().next() else {
         return Ok(1);
     };
+    if versions {
+        let versions = fetch_versions(&client, src, &pkg).await?;
+        if json {
+            ui.line(&serde_json::to_string_pretty(&versions)?);
+            return Ok(0);
+        }
+        for v in versions {
+            ui.line(&v);
+        }
+        return Ok(0);
+    }
     let db = PackageDb::load(&paths.packages_file())?;
     let managed = db.get(&pkg.id);
     let detected = detect_ids(&cat, &sys.installed_apps(), std::slice::from_ref(&pkg.id))?;
     // Portátil gerenciado sem entrada no registro (Ulpio antigo): instalado, versão desconhecida.
     let d = detected.get(&pkg.id.to_lowercase()).cloned().or_else(|| managed.and_then(|_| legacy_portable(paths, &pkg.id)));
+    if json {
+        let m = manifest(&client, paths, src, &pkg).await.ok();
+        let text = |f: fn(&crate::catalog::manifest::Texts) -> Option<&String>| m.as_ref().and_then(|m| m.text(&user_locale(), f));
+        let held = managed.is_none() && Config::load(&paths.config_file())?.is_held(&pkg.id);
+        let out = serde_json::json!({
+            "id": pkg.id,
+            "name": pkg.name,
+            "found": d.is_some(),
+            "installed_version": d.as_ref().and_then(|d| d.version.as_ref()),
+            "latest_version": pkg.latest_version,
+            "managed": managed.is_some(),
+            "pinned": held || managed.is_some_and(|m| m.pinned),
+            "description": text(|t| t.short_description.as_ref()),
+            "publisher": text(|t| t.publisher.as_ref()),
+            "homepage": text(|t| t.package_url.as_ref()),
+            "license": text(|t| t.license.as_ref()),
+            "release_notes_url": text(|t| t.release_notes_url.as_ref()),
+        });
+        ui.line(&serde_json::to_string_pretty(&out)?);
+        return Ok(0);
+    }
     let installed = match d {
         Some(d) => d.version.unwrap_or_else(|| UNKNOWN_VERSION.into()),
         None => "não instalado".into(),

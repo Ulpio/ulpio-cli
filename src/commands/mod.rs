@@ -5,6 +5,7 @@ pub mod config;
 pub mod export;
 pub mod info;
 pub mod list;
+pub mod doctor;
 pub mod install;
 pub mod pin;
 pub mod pipeline;

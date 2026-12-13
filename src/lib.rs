@@ -1,6 +1,7 @@
 //! Biblioteca do Ulpio: gerenciador de pacotes para Windows baseado no catálogo do winget.
 
 pub mod paths;
+pub mod net;
 pub mod catalog;
 pub mod state;
 pub mod config;
@@ -15,6 +16,7 @@ pub mod installed;
 pub mod msix;
 pub mod selfupdate;
 pub mod inuse;
+pub mod inventory;
 pub mod detect;
 pub mod elevate;
 pub mod scheduler;

@@ -38,7 +38,9 @@ pub struct RestoreArgs {
 }
 
 pub async fn fetch_list(client: &reqwest::Client, url: &str) -> Result<String> {
-    let resp = client.get(url).send().await.with_context(|| format!("erro ao baixar a lista: {url}"))?;
+    let resp = crate::net::retry(|| client.get(url).send())
+        .await
+        .with_context(|| format!("erro ao baixar a lista: {url}"))?;
     if !resp.status().is_success() {
         bail!("erro ao baixar a lista: HTTP {}", resp.status().as_u16());
     }
@@ -185,6 +187,7 @@ pub async fn restore(
         ignore_hash: ignore_set(args.ignore_hash.as_deref(), &planned),
         done_verb: "instalados",
         hint_command: Some("restore"),
+        previous: Default::default(),
     };
     let hook = SaveToDb {
         db: Mutex::new(db),

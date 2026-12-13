@@ -40,8 +40,23 @@ pub async fn fetch_version_entry(
     src: &CatalogSource,
     pkg: &CatalogPackage,
 ) -> Result<VersionEntry> {
+    find_entry(&fetch_version_data(client, src, pkg).await?, pkg)
+}
+
+/// Todas as versões do pacote no catálogo, da mais nova para a mais antiga.
+pub async fn fetch_versions(client: &reqwest::Client, src: &CatalogSource, pkg: &CatalogPackage) -> Result<Vec<String>> {
+    Ok(newest_first(&parse_version_data(&fetch_version_data(client, src, pkg).await?)?))
+}
+
+fn newest_first(vd: &VersionData) -> Vec<String> {
+    let mut v: Vec<String> = vd.entries.iter().map(|e| e.v.clone()).collect();
+    v.sort_by(|a, b| crate::version::compare(b, a));
+    v
+}
+
+async fn fetch_version_data(client: &reqwest::Client, src: &CatalogSource, pkg: &CatalogPackage) -> Result<Vec<u8>> {
     let url = pkg.version_data_url(&src.base_url);
-    let bytes = get_bytes(client, &url).await?;
+    let bytes = crate::net::get_bytes(client, &url).await?;
     // `packages.hash` do índice é o SHA256 do arquivo versionData bruto.
     let got = Sha256::digest(&bytes);
     if got.as_slice() != pkg.hash {
@@ -51,17 +66,21 @@ pub async fn fetch_version_entry(
             hex::encode(got)
         );
     }
-    let yaml = mszip::decompress(&bytes).with_context(|| format!("decodificando {url}"))?;
-    find_entry(&yaml, pkg)
+    mszip::decompress(&bytes).with_context(|| format!("decodificando {url}"))
+}
+
+fn parse_version_data(yaml: &[u8]) -> Result<VersionData> {
+    serde_yaml::from_slice(yaml).context("versionData inválido")
 }
 
 fn find_entry(yaml: &[u8], pkg: &CatalogPackage) -> Result<VersionEntry> {
-    let vd: VersionData = serde_yaml::from_slice(yaml).context("versionData inválido")?;
-    let e = vd
-        .entries
-        .into_iter()
-        .find(|e| e.v == pkg.latest_version)
-        .with_context(|| format!("versão {} de {} ausente no versionData", pkg.latest_version, pkg.id))?;
+    let vd = parse_version_data(yaml)?;
+    let Some(i) = vd.entries.iter().position(|e| e.v.eq_ignore_ascii_case(&pkg.latest_version)) else {
+        let mut known = newest_first(&vd);
+        known.truncate(5);
+        bail!("a versão {} não existe no catálogo; as mais novas: {}", pkg.latest_version, known.join(", "));
+    };
+    let e = vd.entries.into_iter().nth(i).expect("posição achada acima");
     Ok(VersionEntry { version: e.v, rel_path: e.rp, sha256: parse_sha(&e.s256h).context("s256H inválido")? })
 }
 
@@ -82,7 +101,7 @@ pub async fn fetch_manifest(
         return parse_bytes(&bytes);
     }
     let url = format!("{}/{}", src.base_url.trim_end_matches('/'), e.rel_path);
-    let bytes = get_bytes(client, &url).await?;
+    let bytes = crate::net::get_bytes(client, &url).await?;
     let got = Sha256::digest(&bytes);
     if got.as_slice() != e.sha256 {
         bail!("SHA256 do manifest diverge: esperado {}, obtido {}", hex::encode(e.sha256), hex::encode(got));
@@ -103,12 +122,6 @@ fn write_cache(cached: &Path, bytes: &[u8]) -> std::io::Result<()> {
         let _ = std::fs::remove_file(&tmp);
     }
     r
-}
-
-async fn get_bytes(client: &reqwest::Client, url: &str) -> Result<Vec<u8>> {
-    let r = client.get(url).send().await.with_context(|| format!("GET {url}"))?;
-    let r = r.error_for_status().with_context(|| format!("GET {url}"))?;
-    Ok(r.bytes().await?.to_vec())
 }
 
 /// `rP` vem da rede: só aceita caminhos relativos sem `..`, para não escapar do cache.
@@ -230,6 +243,7 @@ pub struct InstallerSwitches {
     pub silent: Option<String>,
     pub silent_with_progress: Option<String>,
     pub custom: Option<String>,
+    pub upgrade: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -243,6 +257,9 @@ pub struct NestedFile {
 #[serde(rename_all = "PascalCase")]
 pub struct AppsAndFeaturesEntry {
     pub display_version: Option<String>,
+    /// Tipo da entrada registrada, quando difere do instalador (um exe que embrulha um MSI).
+    #[serde(default, deserialize_with = "lenient")]
+    pub installer_type: Option<InstallerType>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -267,6 +284,8 @@ pub struct Installer {
     #[serde(default, deserialize_with = "lenient")]
     pub elevation_requirement: Option<Elevation>,
     pub require_explicit_upgrade: Option<bool>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub upgrade_behavior: Option<String>,
     pub installer_success_codes: Option<Vec<i64>>,
     pub product_code: Option<String>,
     pub commands: Option<Vec<String>>,
@@ -294,6 +313,8 @@ pub struct Manifest {
     #[serde(default, deserialize_with = "lenient")]
     pub elevation_requirement: Option<Elevation>,
     pub require_explicit_upgrade: Option<bool>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub upgrade_behavior: Option<String>,
     pub installer_success_codes: Option<Vec<i64>>,
     pub product_code: Option<String>,
     pub commands: Option<Vec<String>>,
@@ -436,6 +457,12 @@ pub struct EffectiveInstaller {
     pub sha256: [u8; 32],
     pub silent: Option<String>,
     pub custom: Option<String>,
+    /// Argumentos a mais quando o instalador roda por cima de uma versão antiga.
+    pub upgrade: Option<String>,
+    /// `UpgradeBehavior: deny`: o instalador não atualiza por cima.
+    pub denies_upgrade: bool,
+    /// `AppsAndFeaturesEntries[].InstallerType`: o que o instalador registra no Windows.
+    pub registers: Vec<InstallerType>,
     pub elevation: Option<Elevation>,
     pub success_codes: Vec<i64>,
     pub commands: Vec<String>,
@@ -506,6 +533,20 @@ impl Manifest {
             sha256,
             silent: sw(|s| &s.silent),
             custom: sw(|s| &s.custom),
+            upgrade: sw(|s| &s.upgrade),
+            denies_upgrade: i
+                .upgrade_behavior
+                .as_ref()
+                .or(self.upgrade_behavior.as_ref())
+                .is_some_and(|b| b.eq_ignore_ascii_case("deny")),
+            registers: i
+                .apps_and_features_entries
+                .as_ref()
+                .or(self.apps_and_features_entries.as_ref())
+                .into_iter()
+                .flatten()
+                .filter_map(|e| e.installer_type.clone())
+                .collect(),
             elevation: i.elevation_requirement.or(self.elevation_requirement),
             success_codes: i
                 .installer_success_codes

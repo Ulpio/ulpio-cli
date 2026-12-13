@@ -17,11 +17,14 @@ O script baixa o `ulpio.exe` da última release, confere o SHA256, instala em `%
 | Comando | O que faz |
 |---|---|
 | `ulpio` / `ulpio update [pacotes...]` | Atualiza os pacotes desatualizados (todos no escopo configurado, ou só os citados) e o próprio Ulpio |
-| `ulpio install <pacotes...>` | Instala um ou mais pacotes (ID, moniker, nome ou alias) |
+| `ulpio install <pacotes...>` | Instala um ou mais pacotes (ID, moniker, nome ou alias). `pacote@versão` instala uma versão específica e a fixa; o que já está no PC só passa a ser gerenciado (`--force` instala de novo) |
 | `ulpio remove <pacotes...>` | Desinstala em silêncio e tira da lista |
 | `ulpio search <termo>` | Procura no catálogo e marca os pacotes gerenciados |
-| `ulpio info <pacote>` | Detalhes: versões instalada e disponível, pin, descrição, editor, site e licença |
+| `ulpio info <pacote>` | Detalhes: versões instalada e disponível, pin, descrição, editor, site e licença; `--versions` lista as versões do catálogo |
 | `ulpio list` | Lista os pacotes gerenciados com a versão realmente instalada |
+| `ulpio outdated` | Mostra o que tem versão nova, sem atualizar nada |
+| `ulpio doctor` | Confere a instalação do Ulpio (pastas, PATH, catálogo, lista, comandos) e diz como corrigir cada problema |
+| `ulpio completions <shell>` | Gera o script que completa comandos com Tab (`powershell`, `bash`, `zsh`, `fish`, `elvish`) |
 | `ulpio pin <pacotes...>` / `ulpio unpin <pacotes...>` | Impede (ou volta a permitir) que o `update` mexa no pacote; com `update-scope all`, também aceita o ID de um app que o Ulpio não gerencia |
 | `ulpio export [arquivo]` | Exporta a lista de pacotes (TOML); `-` imprime na tela; sem arquivo, usa o sync-path |
 | `ulpio restore [arquivo\|url]` | Instala o que falta de uma lista exportada; sem valor, usa o sync-path |
@@ -32,6 +35,18 @@ O script baixa o `ulpio.exe` da última release, confere o SHA256, instala em `%
 
 Em `install`/`update`/`remove`/`restore`/`repair`: `-y/--yes` (sem confirmações) e `--dry-run` (só mostra o plano); em `install`/`update`/`restore`, `--ignore-hash [IDs...]` (tolera hash divergente do catálogo).
 
+`list`, `outdated`, `search` e `info` aceitam `--json`, para scripts:
+
+```powershell
+ulpio outdated --json | ConvertFrom-Json | ForEach-Object id
+```
+
+Para completar comandos com Tab no PowerShell, acrescente ao seu `$PROFILE`:
+
+```powershell
+ulpio completions powershell | Out-String | Invoke-Expression
+```
+
 ## Testes
 
 Um comando roda o clippy, os testes do cargo e todos os aceites, estes num Windows Sandbox só, sem cliques (uns 25 minutos):
@@ -41,3 +56,9 @@ powershell -ExecutionPolicy Bypass -File tools\test-all.ps1
 ```
 
 Com `-Only catalogo,uac` rodam só esses aceites (os nomes estão em `tools\sandbox\accept-all.ps1`); `-SkipHost` pula o clippy e o cargo; `-Keep` deixa o Sandbox aberto no fim. O detalhe de cada aceite fica em `target\sandbox\out\accept-<nome>.txt`. Não feche a janela do Sandbox durante a rodada; perto do fim ele reinicia sozinho, com o UAC ligado, para o aceite `uac`.
+
+## Licença
+
+[PolyForm Noncommercial 1.0.0](LICENSE.md). Você pode usar, modificar, fazer fork e redistribuir o Ulpio para fins não comerciais, mantendo a licença e o aviso de copyright. Uso comercial precisa de autorização do autor.
+
+O código é aberto para leitura e modificação, mas esta não é uma licença "open source" pela definição da OSI. Os pacotes que o Ulpio instala têm as próprias licenças.

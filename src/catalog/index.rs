@@ -292,15 +292,7 @@ fn is_recent(p: &Path, within: Duration) -> bool {
 
 async fn download_index(client: &reqwest::Client, paths: &Paths, src: &CatalogSource) -> Result<()> {
     let url = format!("{}/source2.msix", src.base_url.trim_end_matches('/'));
-    let bytes = client
-        .get(&url)
-        .send()
-        .await
-        .and_then(|r| r.error_for_status())
-        .with_context(|| format!("baixando {url}"))?
-        .bytes()
-        .await
-        .with_context(|| format!("lendo {url}"))?;
+    let bytes = crate::net::get_bytes(client, &url).await?;
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).context("source2.msix não é um ZIP válido")?;
     let mut entry = zip.by_name("Public/index.db").context("Public/index.db ausente em source2.msix")?;
     let dir = paths.catalog_dir();

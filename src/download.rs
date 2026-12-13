@@ -113,10 +113,6 @@ pub fn spawn_downloads(
     Downloads { events, finished }
 }
 
-fn net<E: std::fmt::Display>(e: E) -> DownloadFailure {
-    DownloadFailure::Network(e.to_string())
-}
-
 async fn run_job(
     client: &reqwest::Client,
     cache: &Path,
@@ -149,7 +145,13 @@ async fn run_job(
     }
 
     let mut last_err = DownloadFailure::Network("Falha desconhecida".into());
-    for _attempt in 0..2 {
+    for delay in [None].into_iter().chain(crate::net::RETRY_DELAYS.map(Some)) {
+        if let Some(d) = delay {
+            tokio::select! {
+                _ = tokio::time::sleep(d) => {}
+                _ = tx.closed() => {}
+            }
+        }
         let _ = tokio::fs::remove_file(&part_path).await;
         if tx.is_closed() {
             return Err(DownloadFailure::Network("cancelado".into()));
@@ -157,7 +159,7 @@ async fn run_job(
         // Ctrl-C: larga o download na hora, mesmo com o servidor parado.
         let fetched = tokio::select! {
             r = fetch_to_part(client, job, &part_path, tx) => r,
-            _ = tx.closed() => Err(DownloadFailure::Network("cancelado".into())),
+            _ = tx.closed() => Err(Fetch::fatal("cancelado")),
         };
         match fetched {
             Ok(actual) => {
@@ -177,11 +179,26 @@ async fn run_job(
             }
             Err(e) => {
                 let _ = tokio::fs::remove_file(&part_path).await;
-                last_err = e;
+                last_err = DownloadFailure::Network(e.reason);
+                if !e.retry {
+                    break;
+                }
             }
         }
     }
     Err(last_err)
+}
+
+/// Falha de uma tentativa de download; `retry`: pode ser passageira.
+struct Fetch {
+    reason: String,
+    retry: bool,
+}
+
+impl Fetch {
+    fn fatal(reason: impl Into<String>) -> Fetch {
+        Fetch { reason: reason.into(), retry: false }
+    }
 }
 
 async fn fetch_to_part(
@@ -189,29 +206,32 @@ async fn fetch_to_part(
     job: &InstallJob,
     part: &Path,
     tx: &mpsc::Sender<DownloadEvent>,
-) -> Result<[u8; 32], DownloadFailure> {
-    let resp = client
-        .get(&job.url)
-        .send()
-        .await
-        .map_err(|e| DownloadFailure::Network(format!("Falha na conexão: {e}")))?;
+) -> Result<[u8; 32], Fetch> {
+    let net = |e: reqwest::Error| Fetch {
+        retry: crate::net::transient(&e),
+        reason: crate::net::explain(&e, &job.url).to_string(),
+    };
+    let resp = client.get(&job.url).send().await.map_err(net)?;
     let status = resp.status();
     if !status.is_success() {
-        return Err(DownloadFailure::Network(format!("O servidor respondeu com HTTP {}", status.as_u16())));
+        return Err(Fetch {
+            reason: format!("O servidor respondeu com HTTP {}", status.as_u16()),
+            retry: crate::net::transient_status(status),
+        });
     }
     let total = resp.content_length();
     let mut file = tokio::fs::File::create(part)
         .await
-        .map_err(|e| DownloadFailure::Network(format!("Falha ao criar arquivo temporário: {e}")))?;
+        .map_err(|e| Fetch::fatal(format!("Falha ao criar arquivo temporário: {e}")))?;
     let mut hasher = Sha256::new();
     let mut stream = resp.bytes_stream();
     let (mut bytes, mut reported, mut last) = (0u64, 0u64, Instant::now());
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| DownloadFailure::Network(format!("Falha durante o download: {e}")))?;
+        let chunk = chunk.map_err(net)?;
         hasher.update(&chunk);
         file.write_all(&chunk)
             .await
-            .map_err(|e| DownloadFailure::Network(format!("Falha ao gravar o arquivo: {e}")))?;
+            .map_err(|e| Fetch::fatal(format!("Falha ao gravar o arquivo: {e}")))?;
         bytes += chunk.len() as u64;
         if bytes - reported >= PROGRESS_BYTES || last.elapsed() >= PROGRESS_INTERVAL {
             reported = bytes;
@@ -221,7 +241,7 @@ async fn fetch_to_part(
                 .await;
         }
     }
-    file.flush().await.map_err(net)?;
+    file.flush().await.map_err(|e| Fetch::fatal(format!("Falha ao gravar o arquivo: {e}")))?;
     drop(file);
     if bytes != reported {
         let _ = tx.send(DownloadEvent::Progress { package_id: job.package_id.clone(), bytes, total }).await;

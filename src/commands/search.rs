@@ -12,7 +12,7 @@ use crate::ui::Ui;
 /// Máximo de resultados impressos por busca.
 pub const SEARCH_LIMIT: usize = 30;
 
-pub async fn search(paths: &Paths, src: &CatalogSource, terms: &[String], ui: &dyn Ui) -> Result<i32> {
+pub async fn search(paths: &Paths, src: &CatalogSource, terms: &[String], json: bool, ui: &dyn Ui) -> Result<i32> {
     paths.ensure_dirs()?;
     let term = terms.join(" ");
     let client = http_client()?;
@@ -21,6 +21,22 @@ pub async fn search(paths: &Paths, src: &CatalogSource, terms: &[String], ui: &d
     let mut found = cat.search(&term, SEARCH_LIMIT + 1)?;
     let cut = found.len() > SEARCH_LIMIT;
     found.truncate(SEARCH_LIMIT);
+    if json {
+        let db = PackageDb::load(&paths.packages_file())?;
+        let rows: Vec<_> = found
+            .iter()
+            .map(|p| {
+                serde_json::json!({
+                    "id": p.id,
+                    "name": p.name,
+                    "latest_version": p.latest_version,
+                    "managed": db.get(&p.id).is_some(),
+                })
+            })
+            .collect();
+        ui.line(&serde_json::to_string_pretty(&rows)?);
+        return Ok(i32::from(rows.is_empty()));
+    }
     if found.is_empty() {
         ui.line(&format!("Nada encontrado para '{term}'"));
         return Ok(1);

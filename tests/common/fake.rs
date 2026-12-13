@@ -250,6 +250,9 @@ impl FakeSys {
 
 #[async_trait]
 impl SystemOps for FakeSys {
+    fn is_on_path(&self, _: &Path) -> anyhow::Result<bool> {
+        Ok(true)
+    }
     fn ensure_on_path(&self, dir: &Path) -> anyhow::Result<bool> {
         self.path_calls.lock().unwrap().push(dir.to_path_buf());
         Ok(true)
@@ -454,6 +457,11 @@ pub fn appinstaller_entry() -> ArpEntry {
 }
 
 pub async fn mount(e: &Env, p: &Pkg) {
+    mount_versions(e, p, &[]).await
+}
+
+/// Como [`mount`], com versões anteriores no catálogo (mesmo instalador).
+pub async fn mount_versions(e: &Env, p: &Pkg, older: &[&str]) {
     let srv = &e.srv;
     let base = srv.uri();
     let sha = p.declared.unwrap_or_else(|| Sha256::digest(&p.body).into());
@@ -513,12 +521,22 @@ pub async fn mount(e: &Env, p: &Pkg) {
     };
     let manifest = manifest + p.extra;
     let rel = format!("manifests/{}/{}.yaml", p.id, p.version);
-    let version_data = format!(
+    let mut version_data = format!(
         "vD:\n- v: \"{}\"\n  rP: {}\n  s256H: {}\n",
         p.version,
         rel,
         hex::encode(Sha256::digest(manifest.as_bytes()))
     );
+    for v in older {
+        let rel = format!("manifests/{}/{v}.yaml", p.id);
+        let old = manifest.replace(&format!("PackageVersion: {}", p.version), &format!("PackageVersion: {v}"));
+        version_data += &format!("- v: \"{v}\"\n  rP: {rel}\n  s256H: {}\n", hex::encode(Sha256::digest(old.as_bytes())));
+        Mock::given(method("GET"))
+            .and(path(format!("/{rel}")))
+            .respond_with(ResponseTemplate::new(200).set_body_string(old))
+            .mount(srv)
+            .await;
+    }
     // O índice guarda o SHA256 do versionData bruto: grava o hash real (e a versão) no índice de teste.
     let vd_bytes = mszip(version_data.as_bytes());
     let vd_hash = Sha256::digest(&vd_bytes);

@@ -1,4 +1,5 @@
 //! `ulpio list`: pacotes gerenciados com a versão realmente instalada (lida do registro).
+//! `ulpio outdated`: só os que têm versão nova, no escopo do `update`.
 
 use anyhow::Result;
 
@@ -6,46 +7,78 @@ use crate::catalog::CatalogSource;
 use crate::catalog::index::{Catalog, DEFAULT_INDEX_MAX_AGE, ensure_index};
 use crate::commands::install::{SystemOps, http_client};
 use crate::commands::update::UNKNOWN_VERSION;
-use crate::detect::{detect_ids, legacy_portable};
+use crate::config::{Config, UpdateScope};
+use crate::inventory::{self, Row};
 use crate::paths::Paths;
 use crate::state::PackageDb;
 use crate::ui::Ui;
-use crate::version::is_outdated;
 
-pub async fn list(paths: &Paths, src: &CatalogSource, ui: &dyn Ui, sys: &dyn SystemOps) -> Result<i32> {
+pub async fn list(paths: &Paths, src: &CatalogSource, json: bool, ui: &dyn Ui, sys: &dyn SystemOps) -> Result<i32> {
     paths.ensure_dirs()?;
     let db = PackageDb::load(&paths.packages_file())?;
     if db.packages.is_empty() {
-        ui.line("Nenhum pacote gerenciado pelo Ulpio.");
+        ui.line(if json { "[]" } else { "Nenhum pacote gerenciado pelo Ulpio." });
         return Ok(0);
     }
-    let client = http_client()?;
-    let index = ensure_index(&client, paths, src, DEFAULT_INDEX_MAX_AGE).await?;
-    let cat = Catalog::open(&index)?;
-    let entries = sys.installed_apps();
-    let mut pkgs: Vec<_> = db.packages.iter().collect();
-    pkgs.sort_by_key(|p| p.id.to_lowercase());
-    let ids: Vec<String> = pkgs.iter().map(|p| p.id.clone()).collect();
-    let detected = detect_ids(&cat, &entries, &ids)?;
-    for p in pkgs {
-        let mut line = p.id.clone();
-        let d = detected.get(&p.id.to_lowercase()).cloned().or_else(|| legacy_portable(paths, &p.id));
-        match d {
-            Some(d) => {
-                let v = d.version.as_deref().unwrap_or(UNKNOWN_VERSION);
-                line.push_str(&format!("  {v}"));
-                if let (Some(iv), Some(pkg)) = (d.version.as_deref(), cat.find_by_id(&p.id)?)
-                    && is_outdated(iv, &pkg.latest_version, &d.arp_for(&pkg.arp_versions)) == Some(true)
-                {
-                    line.push_str(&format!("  → {}", pkg.latest_version));
-                }
+    let cat = open_catalog(paths, src).await?;
+    let rows = inventory::managed(&cat, &db, paths, sys)?;
+    if json {
+        ui.line(&serde_json::to_string_pretty(&rows)?);
+        return Ok(0);
+    }
+    for r in &rows {
+        let mut line = r.id.clone();
+        if r.found {
+            line.push_str(&format!("  {}", r.installed_version.as_deref().unwrap_or(UNKNOWN_VERSION)));
+            if let (true, Some(v)) = (r.outdated, &r.latest_version) {
+                line.push_str(&format!("  → {v}"));
             }
-            None => line.push_str("  não encontrado"),
+        } else {
+            line.push_str("  não encontrado");
         }
-        if p.pinned {
+        if r.pinned {
             line.push_str("  fixado");
         }
         ui.line(&line);
     }
     Ok(0)
+}
+
+/// Só lê o índice e o registro: não baixa manifests nem abre a confirmação do `update`.
+pub async fn outdated(paths: &Paths, src: &CatalogSource, json: bool, ui: &dyn Ui, sys: &dyn SystemOps) -> Result<i32> {
+    paths.ensure_dirs()?;
+    let db = PackageDb::load(&paths.packages_file())?;
+    let cfg = Config::load(&paths.config_file())?;
+    let cat = open_catalog(paths, src).await?;
+    let mut rows = inventory::managed(&cat, &db, paths, sys)?;
+    if cfg.update_scope == UpdateScope::All {
+        rows.extend(inventory::unmanaged(&cat, &db, |id| cfg.is_held(id), sys)?);
+    }
+    rows.retain(|r| r.outdated);
+    if json {
+        ui.line(&serde_json::to_string_pretty(&rows)?);
+        return Ok(0);
+    }
+    if rows.is_empty() {
+        ui.line(":: Tudo em dia");
+        return Ok(0);
+    }
+    let versions = |r: &Row| (r.installed_version.clone().unwrap_or_default(), r.latest_version.clone().unwrap_or_default());
+    let id_w = rows.iter().map(|r| r.id.chars().count()).max().unwrap_or(0);
+    let ver_w = rows.iter().map(|r| versions(r).0.chars().count()).max().unwrap_or(0);
+    for r in &rows {
+        let (old, new) = versions(r);
+        let pin = if r.pinned { "  fixado" } else { "" };
+        ui.line(&format!("{:<id_w$}  {old:<ver_w$} → {new}{pin}", r.id));
+    }
+    let free = rows.iter().filter(|r| !r.pinned).count();
+    if free > 0 {
+        ui.line(&format!(":: {free} com versão nova; ulpio update atualiza"));
+    }
+    Ok(0)
+}
+
+async fn open_catalog(paths: &Paths, src: &CatalogSource) -> Result<Catalog> {
+    let index = ensure_index(&http_client()?, paths, src, DEFAULT_INDEX_MAX_AGE).await?;
+    Catalog::open(&index)
 }

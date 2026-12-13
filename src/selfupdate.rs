@@ -90,26 +90,16 @@ pub async fn self_update(
 }
 
 async fn download_and_swap(client: &reqwest::Client, release: &Release, exe: &Path, new: &Path) -> Result<()> {
-    let sha_text = client
-        .get(&release.sha_url)
-        .send()
-        .await
-        .and_then(|r| r.error_for_status())
-        .context("baixando ulpio.exe.sha256")?
-        .text()
-        .await
-        .context("lendo ulpio.exe.sha256")?;
+    let sha_text = crate::net::get_bytes(client, &release.sha_url).await?;
+    let sha_text = String::from_utf8_lossy(&sha_text);
     let expected = sha_text.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
     if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
         bail!("ulpio.exe.sha256 inválido");
     }
 
-    let mut resp = client
-        .get(&release.exe_url)
-        .send()
+    let mut resp = crate::net::retry(|| async { client.get(&release.exe_url).send().await?.error_for_status() })
         .await
-        .and_then(|r| r.error_for_status())
-        .context("baixando ulpio.exe")?;
+        .map_err(|e| crate::net::explain(&e, &release.exe_url))?;
     let mut file = tokio::fs::File::create(new).await.with_context(|| format!("criando {}", new.display()))?;
     let mut hasher = Sha256::new();
     while let Some(chunk) = resp.chunk().await.context("baixando ulpio.exe")? {

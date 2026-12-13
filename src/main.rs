@@ -70,20 +70,34 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
             let paths = Paths::from_env()?;
             ulpio::commands::clean::clean(&paths, dry_run, &RealUi::new())
         }
-        Command::List => {
+        Command::List { json } => {
             let paths = Paths::from_env()?;
             let src = CatalogSource::from_env();
-            rt.block_on(ulpio::commands::list::list(&paths, &src, &RealUi::new(), &RealSystem))
+            rt.block_on(ulpio::commands::list::list(&paths, &src, json, &RealUi::new(), &RealSystem))
         }
-        Command::Search { terms } => {
+        Command::Outdated { json } => {
             let paths = Paths::from_env()?;
             let src = CatalogSource::from_env();
-            rt.block_on(ulpio::commands::search::search(&paths, &src, &terms, &RealUi::new()))
+            rt.block_on(ulpio::commands::list::outdated(&paths, &src, json, &RealUi::new(), &RealSystem))
         }
-        Command::Info { pkg } => {
+        Command::Doctor => {
             let paths = Paths::from_env()?;
             let src = CatalogSource::from_env();
-            rt.block_on(ulpio::commands::info::info(&paths, &src, &pkg, &TerminalChooser, &RealUi::new(), &RealSystem))
+            rt.block_on(ulpio::commands::doctor::doctor(&paths, &src, &RealUi::new(), &RealSystem))
+        }
+        Command::Completions { shell } => {
+            clap_complete::generate(shell, &mut ulpio::cli::visible(), "ulpio", &mut std::io::stdout());
+            Ok(0)
+        }
+        Command::Search { terms, json } => {
+            let paths = Paths::from_env()?;
+            let src = CatalogSource::from_env();
+            rt.block_on(ulpio::commands::search::search(&paths, &src, &terms, json, &RealUi::new()))
+        }
+        Command::Info { pkg, versions, json } => {
+            let paths = Paths::from_env()?;
+            let src = CatalogSource::from_env();
+            rt.block_on(ulpio::commands::info::info(&paths, &src, &pkg, versions, json, &TerminalChooser, &RealUi::new(), &RealSystem))
         }
         Command::Pin { pkgs } => {
             let paths = Paths::from_env()?;
@@ -144,6 +158,10 @@ fn changes_state(c: &Command) -> bool {
         Command::Config { value, .. } => value.is_some(),
         // Sem arquivo, grava a lista sincronizada (merge com a base).
         Command::Export { file } => file.is_none(),
-        Command::List | Command::Search { .. } | Command::Info { .. } | Command::Elevated { .. } => false,
+        Command::List { .. }
+        | Command::Outdated { .. }
+        | Command::Doctor
+        | Command::Completions { .. }
+        | Command::Search { .. } | Command::Info { .. } | Command::Elevated { .. } => false,
     }
 }

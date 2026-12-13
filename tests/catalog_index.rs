@@ -214,7 +214,7 @@ async fn failed_refresh_backs_off() {
     let paths = Paths::with_root(root.path().to_path_buf());
     let db = common::build_index_db(&paths.catalog_dir());
     let server = MockServer::start().await;
-    Mock::given(method("GET")).and(path("/source2.msix")).respond_with(ResponseTemplate::new(503)).expect(1).mount(&server).await;
+    Mock::given(method("GET")).and(path("/source2.msix")).respond_with(ResponseTemplate::new(503)).expect(3).mount(&server).await;
     let src = CatalogSource { base_url: server.uri() };
     let client = reqwest::Client::new();
     assert_eq!(ensure_index(&client, &paths, &src, Duration::ZERO).await.unwrap(), db);

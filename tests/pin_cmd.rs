@@ -81,6 +81,7 @@ fn unpin_clears_auto_pin() {
 #[test]
 fn unknown_name_fails_but_others_apply() {
     let (_d, paths) = setup(vec![mp("SQLite.SQLite", Some("sqlite"), false, false)]);
+    common::build_index_db(&paths.catalog_dir());
     let ui = MemUi::default();
     assert_eq!(pin(&paths, &names(&["naoexiste", "sqlite"]), true, &ui).unwrap(), 1);
     assert!(PackageDb::load(&paths.packages_file()).unwrap().get("SQLite.SQLite").unwrap().pinned);
@@ -133,4 +134,14 @@ fn pin_unmanaged_catalog_id_goes_to_hold() {
     let ui = MemUi::default();
     assert_eq!(pin(&paths, &names(&["Nao.Existe"]), true, &ui).unwrap(), 1);
     assert!(ui.lines.lock().unwrap()[0].contains("nem um ID do catálogo"));
+}
+
+/// Sem catálogo não dá para dizer que o ID não existe: explica como baixar.
+#[test]
+fn pin_without_catalog_explains() {
+    let (_d, paths) = setup(vec![]);
+    let ui = MemUi::default();
+    assert_eq!(pin(&paths, &names(&["GoLang.Go"]), true, &ui).unwrap(), 1);
+    let line = ui.lines.lock().unwrap()[0].clone();
+    assert!(line.contains("ulpio repair catalog"), "{line}");
 }

@@ -134,6 +134,20 @@ pub fn detect_ids(cat: &Catalog, entries: &[ArpEntry], ids: &[String]) -> Result
     Ok(out)
 }
 
+/// Como [`detect_ids`], só com as entradas que não podem ser de nenhum outro pacote. O Brave e o
+/// Brave Beta têm o mesmo ProductCode no catálogo: com um instalado, não se sabe se é o pedido.
+pub fn detect_ids_certain(cat: &Catalog, entries: &[ArpEntry], ids: &[String]) -> Result<HashMap<String, Detected>> {
+    let mut out = HashMap::new();
+    for e in entries {
+        if let [c] = candidates(cat, e)?.as_slice()
+            && let Some(id) = ids.iter().find(|i| i.eq_ignore_ascii_case(c))
+        {
+            offer(&mut out, id, e);
+        }
+    }
+    Ok(out)
+}
+
 /// Dos pacotes `ids`, recém-instalados com sucesso segundo o instalador, os que não deixaram
 /// rastro em Apps & Features entre `before` e `after`: instaladores que saem com 0 sem instalar
 /// (o Squirrel faz isso). Só acusa com certeza: se surgiu ou mudou alguma entrada que não é de
@@ -164,6 +178,14 @@ pub fn detect_all(cat: &Catalog, entries: &[ArpEntry]) -> Result<HashMap<String,
         }
     }
     Ok(out)
+}
+
+/// Portátil do Ulpio que o Windows ainda lista, mas sem nenhum comando no disco (a pasta ou o
+/// comando foram apagados por fora): não funciona, então não conta como instalado.
+pub fn portable_gone(paths: &Paths, d: &Detected) -> bool {
+    d.entry.ulpio_id.is_some()
+        && d.entry.install_location.is_some()
+        && crate::exec::portable::owned_links(paths, &d.id).is_empty()
 }
 
 /// Portátil gerenciado instalado sem entrada em Apps & Features (versões antigas do Ulpio):

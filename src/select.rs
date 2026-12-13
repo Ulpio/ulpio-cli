@@ -224,7 +224,10 @@ impl Tech {
     fn accepts(self, i: &EffectiveInstaller) -> bool {
         let msi = matches!(i.installer_type, InstallerType::Msi | InstallerType::Wix);
         match self {
-            Tech::Msi => msi,
+            // Um exe que embrulha um MSI registra a entrada do MSI (ex.: VC++ 2010).
+            Tech::Msi => {
+                msi || (!is_msix(i) && i.registers.iter().any(|t| matches!(t, InstallerType::Msi | InstallerType::Wix)))
+            }
             Tech::Msix => is_msix(i),
             Tech::NonMsi => !msi && !is_msix(i),
         }
@@ -273,7 +276,8 @@ pub fn select_installer_in(
         // Exe sem switch silencioso não monta job: perde para qualquer outro suportado. MSIX
         // vem depois dos demais: só entra quando o manifest não tem outro instalador utilizável.
         .min_by_key(|(i, r)| {
-            (!is_supported(i), lacks_silent(i), is_msix(i), *r, rank(i.scope), locale_rank(i.locale.as_deref(), locale))
+            let wrapped = tech == Some(Tech::Msi) && !matches!(i.installer_type, InstallerType::Msi | InstallerType::Wix);
+            (!is_supported(i), lacks_silent(i), is_msix(i), wrapped, *r, rank(i.scope), locale_rank(i.locale.as_deref(), locale))
         });
     match best {
         Some((i, _)) if is_supported(i) => Ok(i.clone()),
