@@ -58,6 +58,23 @@ async fn publish(e: &Env, file: &str, recipes: &[(&str, String)]) -> String {
     format!("{}/{file}", e.srv.uri())
 }
 
+/// O `Compress-Archive` do PowerShell 5.1 grava os caminhos do zip com `\\`.
+#[test]
+fn zip_made_by_windows_powershell_is_accepted() {
+    let yaml = "PackageIdentifier: A.B\nPackageVersion: 1.0\nPackageName: B\nPublisher: A\nManifestType: singleton\n\
+                InstallerType: portable\nInstallers:\n- Architecture: x64\n  InstallerUrl: https://x.com/b.exe\n  \
+                InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000\n";
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for dir in ["apps-main\\", ""] {
+        z.start_file(format!("{dir}packages\\{}b.yaml", dir.len()), zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(yaml.replace("1.0", &format!("1.{}", dir.len())).as_bytes()).unwrap();
+    }
+    let body = z.finish().unwrap().into_inner();
+    assert!(body.windows(9).any(|w| w == b"packages\\"), "o zip de teste precisa ter barras invertidas");
+    let (ok, bad) = taps::compile_zip(&body).unwrap();
+    assert_eq!(ok.len(), 2, "{bad:?}");
+}
+
 async fn add(e: &Env, name: &str, url: &str) {
     let ui = MemUi::default();
     let cmd = TapCommand::Add { name: name.into(), url: Some(url.into()), yes: true };

@@ -305,9 +305,10 @@ fn read_limited(r: impl Read) -> Result<String> {
     Ok(s)
 }
 
-/// `packages/**/*.yaml`, na raiz do zip ou dentro da pasta única que o GitHub cria.
+/// `packages/**/*.yaml`, na raiz do zip ou dentro da pasta única que o GitHub cria. O
+/// `Compress-Archive` do PowerShell 5.1 separa as pastas com `\`.
 fn is_recipe(name: &str) -> bool {
-    let parts: Vec<&str> = name.split('/').collect();
+    let parts: Vec<&str> = name.split(['/', '\\']).collect();
     let at = parts.iter().take(2).position(|p| *p == "packages");
     let file = parts.last().copied().unwrap_or_default().to_ascii_lowercase();
     at.is_some_and(|i| i + 1 < parts.len()) && (file.ends_with(".yaml") || file.ends_with(".yml"))
