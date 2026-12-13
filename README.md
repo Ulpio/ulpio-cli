@@ -24,6 +24,7 @@ O script baixa o `ulpio.exe` da última release, confere o SHA256, instala em `%
 | `ulpio list` | Lista os pacotes gerenciados com a versão realmente instalada |
 | `ulpio tap [add\|remove\|check]` | Repositórios de terceiros com receitas próprias ([como usar e publicar](docs/taps.md)) |
 | `ulpio outdated` | Mostra o que tem versão nova, sem atualizar nada |
+| `ulpio history [texto] [-n N]` | Mostra o que o Ulpio instalou, atualizou e removeu, com data e versões |
 | `ulpio doctor` | Confere a instalação do Ulpio (pastas, PATH, catálogo, lista, comandos) e diz como corrigir cada problema |
 | `ulpio completions <shell>` | Gera o script que completa comandos com Tab (`powershell`, `bash`, `zsh`, `fish`, `elvish`) |
 | `ulpio pin <pacotes...>` / `ulpio unpin <pacotes...>` | Impede (ou volta a permitir) que o `update` mexa no pacote; com `update-scope all`, também aceita o ID de um app que o Ulpio não gerencia |
@@ -36,7 +37,7 @@ O script baixa o `ulpio.exe` da última release, confere o SHA256, instala em `%
 
 Em `install`/`update`/`remove`/`restore`/`repair`: `-y/--yes` (sem confirmações) e `--dry-run` (só mostra o plano); em `install`/`update`/`restore`, `--ignore-hash [IDs...]` (tolera hash divergente do catálogo).
 
-`list`, `outdated`, `search` e `info` aceitam `--json`, para scripts:
+`list`, `outdated`, `search`, `info` e `history` aceitam `--json`, para scripts:
 
 ```powershell
 ulpio outdated --json | ConvertFrom-Json | ForEach-Object id

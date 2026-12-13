@@ -85,6 +85,10 @@ async fn outdated_managed_package_is_updated() {
     assert!(t.contains("+ SQLite.SQLite 3.45.0"), "{t}");
     assert!(t.contains("Pronto: 1 atualizados, 0 falhas"), "{t}");
     assert!(e.paths.bin_dir().join("sqlite3.exe").exists());
+    let h = ulpio::history::load(&e.paths).unwrap();
+    assert_eq!(h.len(), 1);
+    assert_eq!((h[0].action, h[0].id.as_str()), (ulpio::history::Action::Update, "SQLite.SQLite"));
+    assert_eq!((h[0].from.as_deref(), h[0].to.as_deref()), (Some("3.40.0"), Some("3.45.0")));
 }
 
 #[tokio::test]
@@ -719,6 +723,7 @@ async fn unchanged_version_is_reported() {
     update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
     let t = ui.text();
     assert!(t.contains("aviso: o instalador de GoLang.Go terminou sem erro, mas o Windows ainda mostra a versão 1.21.0"), "{t}");
+    assert!(ulpio::history::load(&e.paths).unwrap().is_empty(), "nada mudou de versão");
 }
 
 #[tokio::test]

@@ -90,6 +90,11 @@ impl Paths {
         self.root.join("sync-base.toml")
     }
 
+    /// O que já foi instalado, atualizado e removido ([`crate::history`]).
+    pub fn history_file(&self) -> PathBuf {
+        self.root.join("history.jsonl")
+    }
+
     /// Trava entre processos dos comandos que alteram o estado ([`crate::lock`]).
     pub fn lock_file(&self) -> PathBuf {
         self.root.join("ulpio.lock")

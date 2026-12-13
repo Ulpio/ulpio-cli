@@ -71,6 +71,8 @@ async fn updated_ulpio_finishes_the_update_without_looping() {
     let e = setup(&new, 1).await;
     let (out, text) = run(&e, &["-y"]).await;
     let updated = text.find(":: ulpio atualizado").unwrap_or_else(|| panic!("{text}"));
+    let history = ulpio::history::load(&e.paths).unwrap();
+    assert_eq!((history.len(), history[0].id.as_str(), history[0].to.as_deref()), (1, "ulpio", Some("99.0.0")));
     let packages = text.find(":: Nada para atualizar").unwrap_or_else(|| panic!("{text}"));
     assert!(updated < packages, "{text}");
     assert_eq!(out.status.code(), Some(0), "{text}");

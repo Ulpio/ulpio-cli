@@ -118,6 +118,8 @@ async fn removes_managed_portable_without_uac() {
     assert!(t.contains("  - jqlang.jq removido"), "{t}");
     assert!(t.contains(":: Pronto: 1 removidos, 0 falhas, 0 pulados"), "{t}");
     assert!(!std::fs::read_to_string(&target).unwrap().contains("jqlang.jq"));
+    let h = ulpio::history::load(&e.paths).unwrap();
+    assert_eq!((h[0].action, h[0].id.as_str(), h[0].from.as_deref()), (ulpio::history::Action::Remove, "jqlang.jq", Some("1.7.1")));
 }
 
 #[tokio::test]

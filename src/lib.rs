@@ -27,4 +27,5 @@ pub mod cli;
 pub mod cancel;
 pub mod lock;
 pub mod clean;
+pub mod history;
 pub mod shim;

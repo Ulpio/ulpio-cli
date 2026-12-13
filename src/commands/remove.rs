@@ -19,6 +19,7 @@ use crate::elevate::{ElevationError, Executor};
 use crate::exec::InstallOutcome;
 use crate::exec::portable::owned_links;
 use crate::exec::uninstall::{UninstallAction, UninstallJob, needs_installer_type, plan_uninstall};
+use crate::history::Action;
 use crate::installed::{ArpEntry, ArpKey};
 use crate::inuse::app_in_use;
 use crate::paths::{Paths, safe_segment};
@@ -137,7 +138,7 @@ pub async fn remove(
         };
 
     for w in works {
-        let (job, managed, entry) = match w {
+        let (job, version, managed, entry) = match w {
             Work::Drop { id } => {
                 drop_from_list(&id, &mut failures);
                 ui.line(&format!("  - {id} removido da lista; a instalação não foi encontrada no Windows"));
@@ -145,7 +146,7 @@ pub async fn remove(
                 removed += 1;
                 continue;
             }
-            Work::Uninstall { job, managed, entry, .. } => (job, managed, entry),
+            Work::Uninstall { job, version, managed, entry } => (job, version, managed, entry),
         };
         let id = job.package_id.clone();
         let exec = match (&elevated, job.elevated) {
@@ -177,6 +178,8 @@ pub async fn remove(
         let kept = safe_segment(&id).ok().map(|s| paths.apps_dir().join(s)).filter(|d| portable && d.is_dir());
         let suffix = if reboot { " (reinicialização necessária)" } else { "" };
         ui.line(&format!("  - {id} removido{suffix}"));
+        let from = Some(version.as_str()).filter(|v| *v != UNKNOWN_VERSION);
+        crate::history::record(paths, ui, Action::Remove, &id, from, None);
         if let Some(dir) = kept {
             ui.line(&format!(
                 "    arquivos que o app gravou continuam em {}; apague a pasta se não precisar deles",

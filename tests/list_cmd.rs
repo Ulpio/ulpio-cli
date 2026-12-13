@@ -50,7 +50,7 @@ async fn list_shows_real_versions_and_pins() {
     let code = list(&e.paths, &e.src, false, &ui, &sys).await.unwrap();
     let t = ui.text();
     assert_eq!(code, 0, "{t}");
-    assert!(t.contains("SQLite.SQLite  3.40.0  → 3.45.0"), "{t}");
+    assert!(t.contains("SQLite.SQLite    3.40.0  → 3.45.0"), "{t}");
     assert!(t.contains("Discord.Discord  não encontrado  fixado"), "{t}");
 }
 

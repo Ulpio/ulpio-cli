@@ -1,7 +1,5 @@
 //! Binário `ulpio`: ponto de entrada fino que usa a biblioteca `ulpio`.
 
-use clap::Parser;
-
 use ulpio::catalog::CatalogSource;
 use ulpio::cli::{Cli, Command};
 use ulpio::commands::install::{RealSystem, install};
@@ -20,7 +18,7 @@ fn main() {
         std::process::exit(code);
     }
     let just_updated = ulpio::selfupdate::take_updated_mark();
-    let cli = Cli::parse();
+    let cli = Cli::parse_or_exit();
     let code = match run(cli, just_updated) {
         Ok(c) => c,
         Err(e) => {
@@ -92,6 +90,10 @@ fn run(cli: Cli, just_updated: bool) -> anyhow::Result<i32> {
         Command::Tap { command } => {
             let paths = Paths::from_env()?;
             rt.block_on(ulpio::commands::tap::tap(&paths, command, &RealUi::new()))
+        }
+        Command::History { pkg, limit, json } => {
+            let paths = Paths::from_env()?;
+            ulpio::commands::history::history(&paths, pkg.as_deref(), limit, json, &RealUi::new())
         }
         Command::Doctor => {
             let paths = Paths::from_env()?;
@@ -182,6 +184,7 @@ fn changes_state(c: &Command) -> bool {
         Command::Export { file } => file.is_none(),
         Command::List { .. }
         | Command::Outdated { .. }
+        | Command::History { .. }
         | Command::Doctor
         | Command::Completions { .. }
         | Command::Search { .. } | Command::Info { .. } | Command::Elevated { .. } => false,

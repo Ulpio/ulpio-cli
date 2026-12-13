@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
 use crate::commands::restore::list_client;
+use crate::history::Action;
 use crate::paths::Paths;
 use crate::ui::Ui;
 use crate::version::compare;
@@ -150,7 +151,7 @@ pub fn take_updated_mark() -> bool {
 /// Com `dry_run`, só avisa que há versão nova. Falha vira aviso: os pacotes não dependem disso.
 pub async fn before_update(paths: &Paths, dry_run: bool, ui: &dyn Ui) -> Option<PathBuf> {
     let exe = paths.self_exe_in_bin()?;
-    match check_and_update(&exe, dry_run, ui).await {
+    match check_and_update(paths, &exe, dry_run, ui).await {
         // Sem o prefixo `\\?\` do caminho canônico, que o processo novo herdaria como o dele.
         Ok(updated) => updated.then(|| paths.bin_dir().join(exe.file_name().unwrap_or_default())),
         Err(e) => {
@@ -160,7 +161,7 @@ pub async fn before_update(paths: &Paths, dry_run: bool, ui: &dyn Ui) -> Option<
     }
 }
 
-async fn check_and_update(exe: &Path, dry_run: bool, ui: &dyn Ui) -> Result<bool> {
+async fn check_and_update(paths: &Paths, exe: &Path, dry_run: bool, ui: &dyn Ui) -> Result<bool> {
     let client = list_client()?;
     let release = tokio::time::timeout(CHECK_TIMEOUT, fetch_latest(&client, &releases_url()))
         .await
@@ -175,6 +176,7 @@ async fn check_and_update(exe: &Path, dry_run: bool, ui: &dyn Ui) -> Result<bool
     let updated = self_update(&client, &release, current, exe).await?;
     if let Some(new) = &updated {
         ui.line(&format!(":: ulpio atualizado: {current} → {new}"));
+        crate::history::record(paths, ui, Action::Update, "ulpio", Some(current), Some(new));
     }
     Ok(updated.is_some())
 }

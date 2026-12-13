@@ -14,6 +14,7 @@ use crate::commands::update::UpdateArgs;
 #[derive(Debug, Parser)]
 #[command(
     name = "ulpio",
+    bin_name = "ulpio",
     version,
     about = "Gerenciador de pacotes para Windows baseado no catálogo do winget",
     after_help = "Sem subcomando, `ulpio` é `ulpio update` (aceita -y, --dry-run e --ignore-hash).",
@@ -41,7 +42,66 @@ pub struct BareUpdateFlags {
     pub ignore_hash: Option<Vec<String>>,
 }
 
+/// Textos fixos do clap, que não tem tradução própria. As frases mais longas vêm antes das que
+/// estão contidas nelas.
+const CLAP_PT: &[(&str, &str)] = &[
+    ("Print this message or the help of the given subcommand(s)", "Mostra esta ajuda ou a de um comando"),
+    ("Print help (see a summary with '-h')", "Mostra esta ajuda (resumida com '-h')"),
+    ("Print help (see more with '--help')", "Mostra esta ajuda (completa com '--help')"),
+    ("Print help", "Mostra esta ajuda"),
+    ("Print version", "Mostra a versão"),
+    ("Usage:", "Uso:"),
+    ("Commands:", "Comandos:"),
+    ("Arguments:", "Argumentos:"),
+    ("Options:", "Opções:"),
+    ("[OPTIONS]", "[OPÇÕES]"),
+    ("<COMMAND>", "<COMANDO>"),
+    ("[COMMAND]", "[COMANDO]"),
+    ("Possible values:", "Valores possíveis:"),
+    ("[possible values:", "[valores possíveis:"),
+    ("[default:", "[padrão:"),
+    ("For more information, try '", "Para mais detalhes, use '"),
+    ("error:", "erro:"),
+    ("tip:", "dica:"),
+    ("the following required arguments were not provided:", "faltou informar:"),
+    ("unrecognized subcommand '", "comando desconhecido '"),
+    ("some similar subcommands exist:", "comandos parecidos:"),
+    ("a similar subcommand exists:", "comando parecido:"),
+    ("some similar arguments exist:", "opções parecidas:"),
+    ("a similar argument exists:", "opção parecida:"),
+    ("a similar value exists:", "valor parecido:"),
+    ("some similar values exist:", "valores parecidos:"),
+    ("unexpected argument '", "opção ou argumento inesperado '"),
+    ("' found\n", "'\n"),
+    ("to pass '", "para usar '"),
+    ("' as a value, use '", "' como valor, escreva '"),
+    ("invalid value '", "valor inválido '"),
+    ("' for '", "' para '"),
+    ("the subcommand '", "o comando '"),
+    ("the argument '", "a opção '"),
+    ("' cannot be used with '", "' não pode ser usado com '"),
+    ("' cannot be used multiple times", "' só pode aparecer uma vez"),
+];
+
+/// Ajuda ou erro da linha de comando, com as cores do clap e em português.
+pub fn message(e: &clap::Error) -> String {
+    let text = e.render().ansi().to_string();
+    CLAP_PT.iter().fold(text, |t, (en, pt)| t.replace(en, pt))
+}
+
 impl Cli {
+    /// Como `Cli::parse`, com as mensagens em português.
+    pub fn parse_or_exit() -> Cli {
+        Cli::try_parse().unwrap_or_else(|e| {
+            if e.use_stderr() {
+                anstream::eprint!("{}", message(&e));
+            } else {
+                anstream::print!("{}", message(&e));
+            }
+            std::process::exit(e.exit_code())
+        })
+    }
+
     /// O subcomando dado ou, sem nenhum, `update` com as flags de `ulpio`.
     pub fn into_command(self) -> Command {
         let f = self.update;
@@ -107,6 +167,17 @@ pub enum Command {
     Tap {
         #[command(subcommand)]
         command: Option<TapCommand>,
+    },
+    /// Mostra o que o Ulpio instalou, atualizou e removeu, do mais novo para o mais antigo
+    History {
+        /// Só os pacotes com este texto no ID
+        pkg: Option<String>,
+        /// Quantas alterações mostrar
+        #[arg(short = 'n', long = "limit", value_name = "N", default_value_t = crate::commands::history::DEFAULT_LIMIT)]
+        limit: usize,
+        /// Saída em JSON, para scripts
+        #[arg(long)]
+        json: bool,
     },
     /// Confere a instalação do Ulpio e diz como corrigir os problemas
     Doctor,
