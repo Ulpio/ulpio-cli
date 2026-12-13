@@ -59,17 +59,28 @@ $deadline = (Get-Date).AddMinutes($TimeoutMin)
 # O accept-all grava uma linha por aceite em progress.txt: mostra conforme chegam.
 $shown = 0
 $nextConnect = Get-Date
+$restartSeen = $null
 do {
   $finished = (Test-Path $done) -or (Get-Date) -ge $deadline
   $lines = @(Get-Content $progress -Encoding utf8 -ErrorAction SilentlyContinue)
   for (; $shown -lt $lines.Count; $shown++) { Write-Host "   $($lines[$shown])" }
-  # A janela do Sandbox as vezes cai quando ele reinicia (accept-uac). Sem ela nao ha logon e o
-  # script nao continua: conecta de novo.
-  if (-not $finished -and ($lines -match '^reiniciando') -and (Get-Date) -ge $nextConnect -and
-      -not (Get-Process WindowsSandboxRemoteSession -ErrorAction SilentlyContinue)) {
-    Write-Host '   a janela do Sandbox caiu; conectando de novo'
-    Start-Process wsb -ArgumentList 'connect', '--id', $id
-    $nextConnect = (Get-Date).AddSeconds(60)
+  # Quando o Sandbox reinicia (accept-uac), a janela pode cair ou ficar aberta sem fazer o logon
+  # (conectou cedo demais). Sem logon o script nao continua: conecta de novo ate ele dizer que
+  # retomou. So ha um Sandbox por vez no Windows, entao a janela e a desta rodada.
+  if (-not $finished -and ($lines -match '^reiniciando') -and -not ($lines -match '^retomado')) {
+    if (-not $restartSeen) { $restartSeen = Get-Date; $nextConnect = $restartSeen.AddSeconds(20) }
+    $window = Get-Process WindowsSandboxRemoteSession -ErrorAction SilentlyContinue
+    $stuck = $window -and (Get-Date) -ge $restartSeen.AddSeconds(120)
+    if ((Get-Date) -ge $nextConnect -and (-not $window -or $stuck)) {
+      if ($stuck) {
+        Write-Host '   a janela do Sandbox esta aberta, mas sem logon; conectando de novo'
+        $window | Stop-Process -Force -ErrorAction SilentlyContinue
+      } else {
+        Write-Host '   a janela do Sandbox caiu; conectando de novo'
+      }
+      Start-Process wsb -ArgumentList 'connect', '--id', $id
+      $nextConnect = (Get-Date).AddSeconds(90)
+    }
   }
   if (-not $finished) { Start-Sleep 5 }
 } until ($finished)
