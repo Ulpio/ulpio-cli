@@ -114,6 +114,17 @@ fn run(cli: Cli, just_updated: bool) -> anyhow::Result<i32> {
             let src = CatalogSource::from_env();
             rt.block_on(ulpio::commands::info::info(&paths, &src, &pkg, versions, json, &TerminalChooser, &RealUi::new(), &RealSystem))
         }
+        Command::Adopt(args) => {
+            let paths = Paths::from_env()?;
+            let src = CatalogSource::from_env();
+            let chooser: Box<dyn Chooser> =
+                if args.yes { Box::new(NeverChooser) } else { Box::new(TerminalChooser) };
+            rt.block_on(ulpio::commands::adopt::adopt(&paths, &src, args, chooser.as_ref(), &RealUi::new(), &RealSystem))
+        }
+        Command::Forget { pkgs } => {
+            let paths = Paths::from_env()?;
+            ulpio::commands::adopt::forget(&paths, &pkgs, &RealUi::new())
+        }
         Command::Pin { pkgs } => {
             let paths = Paths::from_env()?;
             ulpio::commands::pin::pin(&paths, &pkgs, true, &RealUi::new())
@@ -172,6 +183,8 @@ fn updates_ulpio(c: &Command, just_updated: bool) -> bool {
 fn changes_state(c: &Command) -> bool {
     match c {
         Command::Install(a) => !a.dry_run,
+        Command::Adopt(a) => !a.dry_run,
+        Command::Forget { .. } => true,
         Command::Update(a) => !a.dry_run,
         Command::Remove(a) => !a.dry_run,
         Command::Restore(a) => !a.dry_run,

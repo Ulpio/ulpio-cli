@@ -91,7 +91,7 @@ fn invalid_value_fails() {
         "erro: valor inválido para update-scope: tudo (use ulpio ou all)"
     );
     assert_eq!(run_config(&paths, s("foo"), None, &ui).unwrap(), 1);
-    assert_eq!(ui.lines.lock().unwrap()[1], "erro: chave desconhecida: foo");
+    assert_eq!(ui.lines.lock().unwrap()[1], "erro: chave desconhecida: foo (existem: update-scope, sync-path, downloads)");
 }
 
 #[test]

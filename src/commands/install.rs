@@ -15,7 +15,7 @@ use crate::catalog::index::{Catalog, CatalogPackage, DEFAULT_INDEX_MAX_AGE, ensu
 use crate::catalog::manifest::{PackageDependency, fetch_manifest, fetch_version_entry};
 use crate::commands::pipeline::{self, OnInstalled, Planned, Problems, RunOptions, via_winget};
 use crate::config::Config;
-use crate::detect::{detect_ids, detect_ids_certain, legacy_portable, portable_gone};
+use crate::detect::{detect_ids, detect_ids_certain, is_winget_portable, legacy_portable, portable_gone, winget_portable_reason};
 use crate::elevate::{ElevationError, Executor, LocalExecutor};
 use crate::exec::winget::WINGET_PACKAGE_ID;
 use crate::exec::arp::{PortableArp, UNINSTALL_KEY, delete_portable_entry, write_portable_entry};
@@ -536,6 +536,10 @@ pub async fn install(
                 to_plan.push((input, pkg));
                 continue;
             };
+            if is_winget_portable(&found.entry) {
+                skipped.push(format!("{}: {}", pkg.id, winget_portable_reason(&pkg.id)));
+                continue;
+            }
             let installed = found.version.as_deref();
             if let Some(v) = wanted
                 && !installed.is_some_and(|i| crate::version::compare(i, v).is_eq())

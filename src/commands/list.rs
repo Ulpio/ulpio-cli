@@ -13,11 +13,15 @@ use crate::paths::Paths;
 use crate::state::PackageDb;
 use crate::ui::Ui;
 
+/// Com a lista vazia, "tudo em dia" enganaria: nada foi conferido.
+pub const NOTHING_MANAGED: &str =
+    "Nenhum pacote gerenciado pelo Ulpio; ulpio adopt inclui os programas que já estão no PC";
+
 pub async fn list(paths: &Paths, src: &CatalogSource, json: bool, ui: &dyn Ui, sys: &dyn SystemOps) -> Result<i32> {
     paths.ensure_dirs()?;
     let db = PackageDb::load(&paths.packages_file())?;
     if db.packages.is_empty() {
-        ui.line(if json { "[]" } else { "Nenhum pacote gerenciado pelo Ulpio." });
+        ui.line(if json { "[]" } else { NOTHING_MANAGED });
         return Ok(0);
     }
     let cat = open_catalog(paths, src).await?;
@@ -61,7 +65,8 @@ pub async fn outdated(paths: &Paths, src: &CatalogSource, json: bool, ui: &dyn U
         return Ok(0);
     }
     if rows.is_empty() {
-        ui.line(":: Tudo em dia");
+        let nothing = db.packages.is_empty() && cfg.update_scope == UpdateScope::Ulpio;
+        ui.line(if nothing { NOTHING_MANAGED } else { ":: Tudo em dia" });
         return Ok(0);
     }
     let versions = |r: &Row| (r.installed_version.clone().unwrap_or_default(), r.latest_version.clone().unwrap_or_default());

@@ -13,7 +13,7 @@ use crate::catalog::index::{Catalog, DEFAULT_INDEX_MAX_AGE, WINGET_SOURCE, ensur
 use crate::commands::install::{SaveToDb, SystemOps, http_client, ignore_set, plan_with_dependencies};
 use crate::commands::pipeline::{self, Problems, RunOptions, via_winget};
 use crate::config::Config;
-use crate::detect::detect_ids;
+use crate::detect::{detect_ids, is_winget_portable, winget_portable_reason};
 use crate::paths::Paths;
 use crate::state::{ManagedPackage, PackageDb};
 use crate::sync::{ExportFile, parse};
@@ -138,6 +138,10 @@ pub async fn restore(
                 continue;
             }
             pins.insert(p.id.to_lowercase(), (p.pinned, p.auto_pinned));
+            if let Some(d) = installed.get(&p.id.to_lowercase()).filter(|d| is_winget_portable(&d.entry)) {
+                skipped.push(format!("{}: {}", p.id, winget_portable_reason(&d.id)));
+                continue;
+            }
             let is_installed = installed.contains_key(&p.id.to_lowercase());
             if let (Some(m), true) = (db.get(&p.id), is_installed) {
                 if (m.pinned, m.auto_pinned) != (p.pinned, p.auto_pinned) {

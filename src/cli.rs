@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use clap::{Args, CommandFactory, Parser, Subcommand};
 
+use crate::commands::adopt::AdoptArgs;
 use crate::commands::install::InstallArgs;
 use crate::commands::remove::RemoveArgs;
 use crate::commands::repair::RepairArgs;
@@ -137,6 +138,13 @@ pub enum Command {
     Update(UpdateArgs),
     /// Desinstala pacotes em silêncio e os tira da lista
     Remove(RemoveArgs),
+    /// Passa a gerenciar programas que já estão no PC, sem instalar nada
+    Adopt(AdoptArgs),
+    /// Tira pacotes da lista do Ulpio sem desinstalar
+    Forget {
+        #[arg(required = true)]
+        pkgs: Vec<String>,
+    },
     /// Instala os pacotes de uma lista exportada (arquivo, URL ou o sync-path)
     Restore(RestoreArgs),
     /// Repara o winget (instala ou reinstala) ou o catálogo (baixa o índice de novo)
