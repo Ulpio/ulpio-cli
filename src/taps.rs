@@ -216,7 +216,7 @@ fn valid_id(id: &str) -> bool {
 /// Valida uma receita. O erro diz a quem publica o que corrigir.
 pub fn parse_recipe(yaml: &str) -> Result<Recipe> {
     let m = parse_manifest(yaml)?;
-    let x: Extra = serde_yaml::from_str(yaml).context("manifest inválido")?;
+    let x: Extra = crate::yaml::from_str(yaml).context("manifest inválido")?;
     if let Some(t) = x.manifest_type.as_deref().filter(|t| !t.eq_ignore_ascii_case("singleton")) {
         bail!("ManifestType {t}: use um manifest singleton, com tudo num arquivo só");
     }
