@@ -154,7 +154,7 @@ fn run(cli: Cli, just_updated: bool) -> anyhow::Result<i32> {
             let chooser: Box<dyn Chooser> =
                 if args.yes { Box::new(NeverChooser) } else { Box::new(TerminalChooser) };
             let ui = RealUi::new();
-            if args.dry_run && args.pkgs.is_empty() {
+            if args.dry_run && args.includes_ulpio() {
                 rt.block_on(ulpio::selfupdate::before_update(&paths, true, &ui));
             }
             rt.block_on(update(&paths, &src, args, chooser.as_ref(), &ui, &RealSystem))
@@ -162,9 +162,9 @@ fn run(cli: Cli, just_updated: bool) -> anyhow::Result<i32> {
     }
 }
 
-/// O `update` de tudo também atualiza o próprio ulpio; o que cita pacotes mexe só neles.
+/// O `update` de tudo, ou que cita o `ulpio`, também atualiza o próprio; o que cita outros pacotes mexe só neles.
 fn updates_ulpio(c: &Command, just_updated: bool) -> bool {
-    !just_updated && matches!(c, Command::Update(a) if a.pkgs.is_empty())
+    !just_updated && matches!(c, Command::Update(a) if a.includes_ulpio())
 }
 
 /// Comandos que gravam `packages.toml`, `config.toml`, aliases ou instalam/removem algo.

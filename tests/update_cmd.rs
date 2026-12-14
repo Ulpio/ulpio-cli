@@ -753,3 +753,31 @@ async fn upgrade_switches_are_added() {
     let a = sys.local_args.lock().unwrap().clone();
     assert!(a.len() == 1 && a[0].ends_with(" /UPGRADE=1"), "{a:?} {}", ui.text());
 }
+
+/// O `main` já cuidou do próprio Ulpio; aqui ele nunca é tratado como pacote, nem se estiver na lista.
+#[tokio::test]
+async fn ulpio_itself_is_not_updated_as_a_package() {
+    for pkgs in [&[][..], &["ulpio"], &["Ulpio.Ulpio"]] {
+        let e = env().await;
+        let sys = sys_with(vec![fake::add_ulpio(&e).await]);
+        manage(&e, &[("Ulpio.Ulpio", false)]);
+        set_scope(&e, UpdateScope::All);
+        let ui = MemUi::yes();
+        let code = update(&e.paths, &e.src, args(pkgs), &NeverChooser, &ui, &sys).await.unwrap();
+        let t = ui.text();
+        assert_eq!(code, 0, "{pkgs:?}: {t}");
+        assert!(t.contains(":: Nada para atualizar"), "{pkgs:?}: {t}");
+    }
+}
+
+/// `ulpio update ulpio sqlite` não vira uma atualização de tudo nem ignora o outro pacote.
+#[tokio::test]
+async fn ulpio_named_with_a_package_updates_the_package() {
+    let e = env().await;
+    mount(&e, &sqlite(portable_zip())).await;
+    manage(&e, &[("SQLite.SQLite", false)]);
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![sqlite_entry(Some("3.40.0"))]));
+    let code = update(&e.paths, &e.src, args(&["ulpio", "SQLite.SQLite"]), &NeverChooser, &ui, &sys).await.unwrap();
+    assert_eq!(code, 0, "{}", ui.text());
+    assert!(ui.text().contains("+ SQLite.SQLite 3.45.0"), "{}", ui.text());
+}

@@ -22,6 +22,24 @@ pub const RELEASES_API: &str = "https://api.github.com/repos/Ulpio/ulpio-cli/rel
 const EXE_ASSET: &str = "ulpio.exe";
 const SHA_ASSET: &str = "ulpio.exe.sha256";
 
+/// O Ulpio no catálogo do winget.
+pub const PACKAGE_ID: &str = "Ulpio.Ulpio";
+
+/// `name` é o próprio Ulpio. Ele nunca é tratado como pacote: quem o atualiza é [`before_update`]
+/// (ou o winget), e o comando `ulpio` é reservado.
+pub fn is_ulpio(name: &str) -> bool {
+    name.eq_ignore_ascii_case("ulpio") || name.eq_ignore_ascii_case(PACKAGE_ID)
+}
+
+/// Linha dos pulados quando o próprio Ulpio é pedido como pacote.
+pub fn skipped_line() -> String {
+    format!("{PACKAGE_ID}: é o próprio Ulpio; para atualizá-lo, rode {}", update_command())
+}
+
+fn update_command() -> &'static str {
+    if Paths::self_from_winget() { "winget upgrade Ulpio.Ulpio" } else { "ulpio update" }
+}
+
 /// Endereço da API de releases: `ULPIO_RELEASES_URL` se definida, senão `RELEASES_API`.
 pub fn releases_url() -> String {
     match std::env::var("ULPIO_RELEASES_URL") {

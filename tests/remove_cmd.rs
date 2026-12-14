@@ -421,3 +421,15 @@ async fn name_finds_the_installed_variant() {
         assert!(t.contains(&format!("quis dizer {id}?")), "{name}: {t}");
     }
 }
+
+#[tokio::test]
+async fn ulpio_itself_is_not_removed_by_ulpio() {
+    let e = setup().await;
+    let (ui, sys) = (MemUi::yes(), sys_with(vec![fake::add_ulpio(&e).await, jq_entry()]));
+    manage(&e, &["jqlang.jq"]);
+    let code = remove(&e.paths, &e.src, args(&["ulpio", "jq"]), &NeverChooser, &ui, &sys, WAIT).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 1, "{t}");
+    assert!(t.contains("o Ulpio não remove a si mesmo"), "{t}");
+    assert!(t.contains("jqlang.jq removido"), "{t}");
+}

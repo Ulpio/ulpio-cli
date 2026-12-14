@@ -23,6 +23,7 @@ use crate::installed::ArpEntry;
 use crate::paths::Paths;
 use crate::resolve::{Chooser, resolve_all, settle};
 use crate::select::{InstallJob, JobAction, WingetMode, build_job, fallback_job, host_arch, select_installer};
+use crate::selfupdate::{is_ulpio, skipped_line};
 use crate::state::{AliasDb, ManagedPackage, PackageDb};
 use crate::ui::Ui;
 
@@ -470,12 +471,16 @@ pub async fn install(
     let index = ensure_index(&client, paths, src, DEFAULT_INDEX_MAX_AGE).await?;
     let mut aliases = AliasDb::load(&paths.aliases_file())?;
     let aliases_before = aliases.clone();
+    let names: Vec<String> = args.pkgs.iter().map(|a| split_version(a).0).collect();
+    let (own, names): (Vec<_>, Vec<_>) = names.into_iter().partition(|n| is_ulpio(n));
+    let mut asked_ulpio = !own.is_empty();
     let (resolved, unresolved) = {
         let cat = Catalog::open(&index)?;
-        let names: Vec<String> = args.pkgs.iter().map(|a| split_version(a).0).collect();
         let res = resolve_all(&cat, &aliases, &names)?;
         settle(res, chooser, &mut aliases)
     };
+    let (own, resolved): (Vec<_>, Vec<_>) = resolved.into_iter().partition(|(_, p)| is_ulpio(&p.id));
+    asked_ulpio |= !own.is_empty();
     if aliases != aliases_before {
         aliases.save(&paths.aliases_file())?;
     }
@@ -489,6 +494,9 @@ pub async fn install(
         args.pkgs.iter().map(|a| split_version(a)).filter_map(|(n, v)| Some((n, v?))).collect();
     let mut db = PackageDb::load(&paths.packages_file())?;
     let mut skipped: Vec<String> = Vec::new();
+    if asked_ulpio {
+        skipped.push(skipped_line());
+    }
     let mut to_plan = Vec::new();
     let mut pins: HashMap<String, (bool, bool)> = HashMap::new();
     let mut adopted = false;

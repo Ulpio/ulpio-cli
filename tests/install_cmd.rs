@@ -1083,3 +1083,24 @@ async fn managed_package_at_the_wanted_version_is_pinned() {
     let code = install(&e.paths, &e.src, args(&["SQLite.SQLite@3.40.0"]), &NeverChooser, &ui, &sys).await.unwrap();
     assert!(code == 0 && pinned(), "{}", ui.text());
 }
+
+/// O Ulpio não entra na própria lista: o `update` tentaria instalá-lo como um pacote e falharia.
+#[tokio::test]
+async fn ulpio_itself_is_not_a_package() {
+    for name in ["ulpio", "Ulpio.Ulpio", "ulpio@0.8.0"] {
+        for force in [false, true] {
+            let e = env().await;
+            let (ui, mut sys) = (MemUi::yes(), FakeSys::new(false));
+            sys.installed = vec![fake::add_ulpio(&e).await];
+            mount(&e, &sqlite(portable_zip())).await;
+            let mut a = args(&[name, "SQLite.SQLite"]);
+            a.force = force;
+            let code = install(&e.paths, &e.src, a, &NeverChooser, &ui, &sys).await.unwrap();
+            let t = ui.text();
+            assert_eq!(code, 0, "{t}");
+            assert!(t.contains("é o próprio Ulpio") && t.contains("rode ulpio update"), "{t}");
+            let db = PackageDb::load(&e.paths.packages_file()).unwrap();
+            assert!(db.get("Ulpio.Ulpio").is_none() && db.get("SQLite.SQLite").is_some(), "{t}");
+        }
+    }
+}

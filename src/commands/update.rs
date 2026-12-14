@@ -26,6 +26,7 @@ use crate::select::{
     InstallJob, JobAction, SelectError, Tech, WingetMode, build_job_for_scope, fallback_job, host_arch,
     select_installer_for,
 };
+use crate::selfupdate::is_ulpio;
 use crate::state::{AliasDb, PackageDb};
 use crate::ui::Ui;
 use crate::version::is_outdated;
@@ -49,6 +50,13 @@ pub struct UpdateArgs {
     /// Tolera hash divergente: sem valores, vale para todos os pacotes do comando
     #[arg(long, num_args = 0.., value_name = "IDS")]
     pub ignore_hash: Option<Vec<String>>,
+}
+
+impl UpdateArgs {
+    /// O comando inclui o próprio Ulpio: sem pacotes, ou com ele citado.
+    pub fn includes_ulpio(&self) -> bool {
+        self.pkgs.is_empty() || self.pkgs.iter().any(|p| is_ulpio(p))
+    }
 }
 
 /// Um pacote a examinar: nome digitado (ou o ID), ID do catálogo, se foi citado e se é gerenciado.
@@ -84,12 +92,20 @@ impl OnInstalled for NoStateChange {
 pub async fn update(
     paths: &Paths,
     src: &CatalogSource,
-    args: UpdateArgs,
+    mut args: UpdateArgs,
     chooser: &dyn Chooser,
     ui: &dyn Ui,
     sys: &dyn SystemOps,
 ) -> Result<i32> {
     let started = Instant::now();
+    if !args.pkgs.is_empty() {
+        // O `main` já cuidou do próprio Ulpio. Só ele citado não é pedido para atualizar tudo.
+        args.pkgs.retain(|p| !is_ulpio(p));
+        if args.pkgs.is_empty() {
+            ui.line(":: Nada para atualizar");
+            return Ok(0);
+        }
+    }
     paths.ensure_dirs()?;
     let client = http_client()?;
     let index = ensure_index(&client, paths, src, DEFAULT_INDEX_MAX_AGE).await?;
@@ -113,6 +129,7 @@ pub async fn update(
     let outdated = {
         let cat = Catalog::open(&index)?;
         let mut targets = collect_targets(&cat, &db, paths, &args.pkgs, chooser, &mut failures)?;
+        targets.retain(|t| !is_ulpio(&t.id));
         for t in targets.iter_mut().filter(|t| !t.managed && cfg.is_held(&t.id)) {
             t.pinned = true;
         }
@@ -318,7 +335,7 @@ fn cheap_checks(
         extra.sort_by(|a, b| a.0.cmp(&b.0));
         for (k, d) in extra {
             // Um app que o Ulpio não gerencia nunca é atualizado por uma tap.
-            if cat.find_by_id(&d.id)?.is_some_and(|p| p.tap.is_some()) {
+            if is_ulpio(&d.id) || cat.find_by_id(&d.id)?.is_some_and(|p| p.tap.is_some()) {
                 continue;
             }
             let pinned = cfg.is_held(&d.id);

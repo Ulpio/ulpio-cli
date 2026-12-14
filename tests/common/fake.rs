@@ -582,3 +582,35 @@ pub async fn env() -> Env {
     let src = CatalogSource { base_url: srv.uri() };
     Env { _dir: dir, paths, src, srv }
 }
+
+pub fn ulpio_pkg() -> Pkg {
+    Pkg { id: "Ulpio.Ulpio", version: "99.0.0", kind: Kind::Portable, body: portable_zip(), declared: None, expect_downloads: Some(0), deps: false, extra: "" }
+}
+
+/// Põe o próprio Ulpio no catálogo de teste e devolve a entrada que o winget grava ao instalá-lo.
+pub async fn add_ulpio(e: &Env) -> ArpEntry {
+    const KEY: &str = "Ulpio.Ulpio_Microsoft.Winget.Source_8wekyb3d8bbwe";
+    let conn = rusqlite::Connection::open(e.paths.index_db()).unwrap();
+    conn.execute(
+        "INSERT INTO packages(rowid,id,name,moniker,latest_version,hash) VALUES(110,'Ulpio.Ulpio','Ulpio','ulpio','99.0.0',?1)",
+        rusqlite::params![vec![0u8; 32]],
+    )
+    .unwrap();
+    conn.execute("INSERT INTO productcodes2 VALUES(?1,110)", rusqlite::params![KEY.to_lowercase()]).unwrap();
+    drop(conn);
+    mount(e, &ulpio_pkg()).await;
+    ArpEntry {
+        key_name: KEY.into(),
+        display_name: "Ulpio".into(),
+        display_version: Some("0.8.2".into()),
+        publisher: Some("Ulpio Netto".into()),
+        install_location: None,
+        display_icon: None,
+        scope: Scope::User,
+        ulpio_id: None,
+        msi: false,
+        wow32: false,
+        msix: None,
+        uninstall: Default::default(),
+    }
+}
