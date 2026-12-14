@@ -1,7 +1,7 @@
 //! `ulpio info`: detalhes de um pacote do catálogo e do estado local.
 
 use crate::{tr, ts};
-use anyhow::Result;
+use anyhow::{Result, bail};
 
 use crate::catalog::CatalogSource;
 use crate::catalog::index::{Catalog, CatalogPackage, DEFAULT_INDEX_MAX_AGE, ensure_index};
@@ -39,6 +39,9 @@ pub async fn info(
         aliases.save(&paths.aliases_file())?;
     }
     if let Some((input, reason)) = unresolved.into_iter().next() {
+        if json {
+            bail!("{input}: {reason}"); // vai para o stderr: o stdout de `--json` só tem JSON
+        }
         ui.line(&format!("{input}: {reason}"));
         return Ok(1);
     }

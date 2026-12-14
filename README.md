@@ -45,7 +45,7 @@ O Ulpio fala português se o seu Windows estiver em português, e inglês nos de
 
 Em `install`/`update`/`remove`/`restore`/`repair`: `-y/--yes` (sem confirmações) e `--dry-run` (só mostra o plano); em `install`/`update`/`restore`, `--ignore-hash [IDs...]` (tolera hash divergente do catálogo).
 
-`list`, `outdated`, `search`, `info` e `history` aceitam `--json`, para scripts:
+`list`, `outdated`, `search`, `info` e `history` aceitam `--json`, para scripts (campos, códigos de saída e arquivos em [docs/scripts.md](docs/scripts.md)):
 
 ```powershell
 ulpio outdated --json | ConvertFrom-Json | ForEach-Object id

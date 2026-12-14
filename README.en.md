@@ -45,7 +45,7 @@ If your PC is already set up, `ulpio adopt` shows the programs the catalog recog
 
 In `install`/`update`/`remove`/`restore`/`repair`: `-y/--yes` (no confirmations) and `--dry-run` (only shows the plan); in `install`/`update`/`restore`, `--ignore-hash [IDs...]` (accepts a hash that differs from the catalog).
 
-`list`, `outdated`, `search`, `info` and `history` take `--json`, for scripts. The JSON output does not change with the language:
+`list`, `outdated`, `search`, `info` and `history` take `--json`, for scripts. The fields, exit codes and files are in [docs/scripts.en.md](docs/scripts.en.md):
 
 ```powershell
 ulpio outdated --json | ConvertFrom-Json | ForEach-Object id
