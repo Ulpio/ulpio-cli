@@ -40,7 +40,11 @@ async fn setup(new: &[u8], checks: u64) -> Env {
 }
 
 async fn run(e: &Env, args: &[&str]) -> (Output, String) {
-    let mut cmd = std::process::Command::new(exe(e));
+    run_exe(e, exe(e), args).await
+}
+
+async fn run_exe(e: &Env, exe: PathBuf, args: &[&str]) -> (Output, String) {
+    let mut cmd = std::process::Command::new(exe);
     cmd.args(args)
         .env("ULPIO_HOME", e.paths.bin_dir().parent().unwrap())
         .env("ULPIO_CDN", e.srv.uri())
@@ -105,4 +109,19 @@ async fn named_packages_do_not_touch_ulpio() {
     let (_, text) = run(&e, &["update", "nao-existe-mesmo", "-y"]).await;
     assert!(!text.contains("99.0.0"), "{text}");
     assert_ne!(std::fs::read(exe(&e)).unwrap(), b"novo");
+}
+
+#[tokio::test]
+async fn copy_installed_by_winget_only_points_to_winget() {
+    let e = setup(b"novo", 1).await;
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join(r"WinGet\Packages\Ulpio.Ulpio__DefaultSource");
+    std::fs::create_dir_all(&dir).unwrap();
+    let copy = dir.join("ulpio.exe");
+    std::fs::copy(env!("CARGO_BIN_EXE_ulpio"), &copy).unwrap();
+    let (out, text) = run_exe(&e, copy.clone(), &["update", "-y"]).await;
+    assert!(text.contains(&format!(":: ulpio {CURRENT} → 99.0.0 disponível; quando chegar ao winget: winget upgrade Ulpio.Ulpio")), "{text}");
+    assert!(text.contains(":: Nada para atualizar"), "{text}");
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert_ne!(std::fs::read(&copy).unwrap(), b"novo");
 }

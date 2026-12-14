@@ -148,12 +148,15 @@ pub fn take_updated_mark() -> bool {
 }
 
 /// Atualiza o ulpio.exe (só a cópia instalada em `bin\`) e devolve o caminho dele se foi trocado.
-/// Com `dry_run`, só avisa que há versão nova. Falha vira aviso: os pacotes não dependem disso.
+/// Com `dry_run`, ou se quem cuida do exe é o winget, só avisa que há versão nova. Falha vira aviso: os pacotes não dependem disso.
 pub async fn before_update(paths: &Paths, dry_run: bool, ui: &dyn Ui) -> Option<PathBuf> {
-    let exe = paths.self_exe_in_bin()?;
-    match check_and_update(paths, &exe, dry_run, ui).await {
+    let exe = paths.self_exe_in_bin();
+    if exe.is_none() && !Paths::self_from_winget() {
+        return None;
+    }
+    match check_and_update(paths, exe.as_deref(), dry_run, ui).await {
         // Sem o prefixo `\\?\` do caminho canônico, que o processo novo herdaria como o dele.
-        Ok(updated) => updated.then(|| paths.bin_dir().join(exe.file_name().unwrap_or_default())),
+        Ok(updated) => exe.filter(|_| updated).map(|e| paths.bin_dir().join(e.file_name().unwrap_or_default())),
         Err(e) => {
             ui.line(&format!("aviso: não foi possível verificar/atualizar o ulpio: {e:#}"));
             None
@@ -161,18 +164,21 @@ pub async fn before_update(paths: &Paths, dry_run: bool, ui: &dyn Ui) -> Option<
     }
 }
 
-async fn check_and_update(paths: &Paths, exe: &Path, dry_run: bool, ui: &dyn Ui) -> Result<bool> {
+/// `exe`: a cópia a trocar; `None` se ela é do winget.
+async fn check_and_update(paths: &Paths, exe: Option<&Path>, dry_run: bool, ui: &dyn Ui) -> Result<bool> {
     let client = list_client()?;
     let release = tokio::time::timeout(CHECK_TIMEOUT, fetch_latest(&client, &releases_url()))
         .await
         .map_err(|_| anyhow::anyhow!("tempo esgotado consultando os releases"))??;
     let current = env!("CARGO_PKG_VERSION");
-    if dry_run {
+    let Some(exe) = exe.filter(|_| !dry_run) else {
         if compare(&release.version, current) == Ordering::Greater {
-            ui.line(&format!(":: ulpio {current} → {} disponível", release.version));
+            // O catálogo do winget pode receber a versão dias depois do GitHub.
+            let how = if exe.is_none() { "; quando chegar ao winget: winget upgrade Ulpio.Ulpio" } else { "" };
+            ui.line(&format!(":: ulpio {current} → {} disponível{how}", release.version));
         }
         return Ok(false);
-    }
+    };
     let updated = self_update(&client, &release, current, exe).await?;
     if let Some(new) = &updated {
         ui.line(&format!(":: ulpio atualizado: {current} → {new}"));

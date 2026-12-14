@@ -32,6 +32,6 @@ O `ulpio update` usa os mesmos assets (`ulpio.exe` e `ulpio.exe.sha256`) da últ
 
 3. O envio é um PR público no winget-pkgs e passa pela revisão da Microsoft.
 
-O Ulpio instalado pelo winget fica fora de `%LOCALAPPDATA%\ulpio\bin` e não se atualiza sozinho: quem o atualiza é o `winget upgrade Ulpio.Ulpio`.
+O Ulpio instalado pelo winget fica fora de `%LOCALAPPDATA%\ulpio\bin` e não se atualiza sozinho: o `ulpio update` só avisa que há versão nova, e quem atualiza é o `winget upgrade Ulpio.Ulpio`.
 
-A v0.8.1 não deve ser enviada: instalada pelo winget, ela cria atalhos de apps portáteis que quebram quando o winget remove o Ulpio. A correção entra na versão seguinte.
+A v0.8.1 não deve ser enviada: instalada pelo winget, ela cria atalhos de apps portáteis que quebram quando o winget remove o Ulpio. A primeira versão com a correção é a v0.8.2.
