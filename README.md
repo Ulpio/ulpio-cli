@@ -12,6 +12,8 @@ irm https://github.com/Ulpio/ulpio-cli/releases/latest/download/install.ps1 | ie
 
 O script baixa o `ulpio.exe` da última release, confere o SHA256, instala em `%LOCALAPPDATA%\ulpio\bin` e acrescenta essa pasta ao `Path` do usuário. Depois, abra um novo terminal e use, por exemplo, `ulpio install git vscode`. Para atualizar o Ulpio e seus pacotes, rode `ulpio update`.
 
+Se o PC já está montado, `ulpio adopt` mostra os programas que o catálogo reconhece e, se você confirmar, passa a gerenciá-los: eles entram no `ulpio update` e na lista que `ulpio export` salva para outro PC.
+
 ## Comandos
 
 | Comando | O que faz |
@@ -19,6 +21,8 @@ O script baixa o `ulpio.exe` da última release, confere o SHA256, instala em `%
 | `ulpio` / `ulpio update [pacotes...]` | Atualiza os pacotes desatualizados (todos no escopo configurado, ou só os citados). Sem citar pacotes, atualiza antes o próprio Ulpio, e a versão nova faz o resto; `ulpio update ulpio` atualiza só o Ulpio |
 | `ulpio install <pacotes...>` | Instala um ou mais pacotes (ID, moniker, nome ou alias). `pacote@versão` instala uma versão específica e a fixa; o que já está no PC só passa a ser gerenciado (`--force` instala de novo) |
 | `ulpio remove <pacotes...>` | Desinstala em silêncio e tira da lista |
+| `ulpio adopt [pacotes...]` | Passa a gerenciar programas que já estão no PC, sem instalar nada (todos os que o catálogo conhece, ou só os citados). Os que se atualizam sozinhos entram fixados |
+| `ulpio forget <pacotes...>` | Tira da lista sem desinstalar |
 | `ulpio search <termo>` | Procura no catálogo e marca os pacotes gerenciados |
 | `ulpio info <pacote>` | Detalhes: versões instalada e disponível, pin, descrição, editor, site e licença; `--versions` lista as versões do catálogo |
 | `ulpio list` | Lista os pacotes gerenciados com a versão realmente instalada |

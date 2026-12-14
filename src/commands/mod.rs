@@ -1,5 +1,6 @@
 //! Comandos do usuário.
 
+pub mod adopt;
 pub mod clean;
 pub mod config;
 pub mod export;

@@ -34,7 +34,7 @@ pub fn run_config(
         return Ok(0);
     };
     if !matches!(key.as_str(), "update-scope" | "sync-path" | "downloads") {
-        ui.line(&format!("erro: chave desconhecida: {key}"));
+        ui.line(&format!("erro: chave desconhecida: {key} (existem: update-scope, sync-path, downloads)"));
         return Ok(1);
     }
     let Some(value) = value else {

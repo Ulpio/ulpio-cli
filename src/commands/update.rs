@@ -16,7 +16,7 @@ use crate::catalog::manifest::{Manifest, fetch_manifest, fetch_version_entry};
 use crate::commands::install::{MANIFEST_FETCH_LIMIT, SystemOps, WingetAccess, http_client, ignore_set};
 use crate::commands::pipeline::{self, OnInstalled, Planned, Problems, RunOptions, via_winget};
 use crate::config::{Config, UpdateScope};
-use crate::detect::{arp_for, detect_all, detect_ids, legacy_portable};
+use crate::detect::{arp_for, detect_all, detect_ids, is_winget_portable, legacy_portable, winget_portable_reason};
 use crate::exec::winget::{INVALID_ARGS, not_found_reason};
 use crate::installed::ArpEntry;
 use crate::inuse::app_in_use;
@@ -247,7 +247,11 @@ pub async fn update(
     }
 
     if planned.is_empty() && failures.is_empty() {
+        let nothing = args.pkgs.is_empty() && db.packages.is_empty() && cfg.update_scope == UpdateScope::Ulpio;
         ui.line(":: Nada para atualizar");
+        if nothing {
+            ui.line(crate::commands::list::NOTHING_MANAGED);
+        }
         for s in &skipped {
             ui.line(&format!("  = {s}"));
         }
@@ -395,6 +399,15 @@ fn cheap_checks(
             }
             continue;
         };
+        if is_winget_portable(&d.entry) {
+            let why = winget_portable_reason(&pkg.id);
+            if t.named {
+                failures.push((pkg.id.clone(), why, None));
+            } else {
+                skipped.push(format!("{id}: {why}"));
+            }
+            continue;
+        }
         let latest = &pkg.latest_version;
         let arp = d.arp_for(&pkg.arp_versions);
         let installed = match d.version.as_deref() {
@@ -429,7 +442,7 @@ fn in_use(paths: &Paths, entry: &ArpEntry, job: &InstallJob, default_loc: Option
     app_in_use(entry, default_loc, dir.as_deref(), &links, running)
 }
 
-async fn latest_manifest(
+pub(crate) async fn latest_manifest(
     client: &reqwest::Client,
     paths: &Paths,
     src: &CatalogSource,

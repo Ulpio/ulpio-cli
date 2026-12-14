@@ -81,7 +81,7 @@ async fn list_empty() {
     mount(&e, &sqlite(portable_zip())).await;
     let ui = MemUi::default();
     list(&e.paths, &e.src, false, &ui, &FakeSys::new(false)).await.unwrap();
-    assert!(ui.text().contains("Nenhum pacote gerenciado pelo Ulpio."), "{}", ui.text());
+    assert!(ui.text().contains("Nenhum pacote gerenciado pelo Ulpio;"), "{}", ui.text());
 }
 
 #[tokio::test]

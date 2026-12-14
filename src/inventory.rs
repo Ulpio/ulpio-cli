@@ -73,7 +73,7 @@ pub fn unmanaged(cat: &Catalog, db: &PackageDb, held: impl Fn(&str) -> bool, sys
     for d in detect_all(cat, &sys.installed_apps())?.into_values() {
         // Um app que o Ulpio não gerencia nunca é atualizado por uma tap.
         let from_tap = cat.find_by_id(&d.id)?.is_some_and(|p| p.tap.is_some());
-        if db.get(&d.id).is_none() && !from_tap {
+        if db.get(&d.id).is_none() && !from_tap && !crate::selfupdate::is_ulpio(&d.id) {
             rows.push(row(cat, &d.id, Some(&d), None, held(&d.id))?);
         }
     }

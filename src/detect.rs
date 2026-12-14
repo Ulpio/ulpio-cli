@@ -19,6 +19,14 @@ pub fn is_winget_portable(e: &ArpEntry) -> bool {
     e.key_name.to_lowercase().ends_with(WINGET_PORTABLE_SUFFIX)
 }
 
+/// O Ulpio instalaria a cópia dele ao lado, e a do winget continuaria no PATH.
+pub fn winget_portable_reason(id: &str) -> String {
+    format!(
+        "é um portátil instalado pelo winget, que cuida dele (winget upgrade --id {id}); \
+         para passar ao Ulpio: winget uninstall --id {id} e ulpio install {id}"
+    )
+}
+
 /// Um pacote do catálogo encontrado instalado, com a entrada de maior versão.
 #[derive(Debug, Clone)]
 pub struct Detected {
@@ -124,6 +132,8 @@ fn newer(new: &Option<String>, old: &Option<String>) -> bool {
 fn offer(map: &mut HashMap<String, Detected>, id: &str, e: &ArpEntry) {
     let key = id.to_lowercase();
     let better = match map.get(&key) {
+        // Com uma cópia do winget e outra do Ulpio, vale a que o Ulpio pode mexer.
+        Some(cur) if is_winget_portable(&cur.entry) != is_winget_portable(e) => is_winget_portable(&cur.entry),
         Some(cur) => newer(&e.display_version, &cur.version),
         None => true,
     };
