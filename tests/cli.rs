@@ -74,3 +74,15 @@ fn help_and_errors_are_in_portuguese() {
         }
     }
 }
+
+/// Editor, produto e versão gravados no exe pelo `build.rs`.
+#[test]
+fn exe_says_who_it_is() {
+    let script = format!(
+        "$v = (Get-Item '{}').VersionInfo; \"$($v.CompanyName)|$($v.ProductName)|$($v.OriginalFilename)|$($v.ProductVersion)\"",
+        env!("CARGO_BIN_EXE_ulpio")
+    );
+    let out = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &script]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(text.trim(), format!("Ulpio Netto|Ulpio|ulpio.exe|{}", env!("CARGO_PKG_VERSION")));
+}

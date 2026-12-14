@@ -37,7 +37,7 @@ try {
   $old = Join-Path $repo 'target\v0.0.1\src-tree'
   if (Test-Path $old) { Remove-Item $old -Recurse -Force }
   New-Item -ItemType Directory -Force $old | Out-Null
-  Copy-Item src, .cargo, Cargo.toml, Cargo.lock $old -Recurse
+  Copy-Item src, .cargo, build.rs, ulpio.exe.manifest, Cargo.toml, Cargo.lock $old -Recurse
   $toml = [IO.File]::ReadAllText("$old\Cargo.toml")
   [IO.File]::WriteAllText("$old\Cargo.toml", ([regex]'(?m)^version\s*=\s*"[^"]+"').Replace($toml, 'version = "0.0.1"', 1))
   Push-Location $old
