@@ -15,7 +15,7 @@ use crate::catalog::manifest::{InstallerType, Manifest, Scope, fetch_manifest, f
 use crate::commands::install::{MANIFEST_FETCH_LIMIT, SystemOps, http_client};
 use crate::commands::update::UNKNOWN_VERSION;
 use crate::detect::{Detected, detect_ids, legacy_portable};
-use crate::elevate::{ElevationError, Executor};
+use crate::elevate::{ELEVATION_HINT, ElevationError, Executor, WAITING_UAC};
 use crate::exec::InstallOutcome;
 use crate::exec::portable::owned_links;
 use crate::exec::uninstall::{UninstallAction, UninstallJob, needs_installer_type, plan_uninstall};
@@ -133,6 +133,7 @@ pub async fn remove(
         } else if sys.is_elevated() {
             Some(Ok(local.clone()))
         } else {
+            ui.line(WAITING_UAC);
             Some(sys.start_elevated(&paths.root).await)
         };
 
@@ -205,6 +206,9 @@ pub async fn remove(
     }
 
     report_problems(ui, &failures[shown_failures..], if skipped_shown { &[] } else { &skipped });
+    if matches!(elevated, Some(Err(ElevationError::Denied))) {
+        ui.line(ELEVATION_HINT);
+    }
     ui.line(&format!(
         ":: Pronto: {}, {}, {} ({:.1}s)",
         count(removed, "removidos"),

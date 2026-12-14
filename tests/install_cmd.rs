@@ -15,6 +15,7 @@ use fake::{
 use ulpio::catalog::manifest::Scope;
 use ulpio::installed::ArpEntry;
 use ulpio::commands::install::{InstallArgs, http_client, install};
+use ulpio::elevate::{ELEVATION_HINT, WAITING_UAC};
 use ulpio::commands::pipeline::{self, OnInstalled, Planned, Problems, RunOptions};
 use ulpio::resolve::NeverChooser;
 use ulpio::select::{InstallJob, JobAction, Lane, WingetMode};
@@ -178,15 +179,53 @@ async fn elevated_jobs_share_one_elevation() {
 #[tokio::test]
 async fn elevation_denied_fails_only_elevated_job() {
     let e = env().await;
-    mount(&e, &go()).await;
+    // Sem a permissão, nem vale baixar.
+    let mut p = go();
+    p.expect_downloads = Some(0);
+    mount(&e, &p).await;
     mount(&e, &sqlite(portable_zip())).await;
     let (ui, sys) = (MemUi::yes(), FakeSys::new(true));
     let code = install(&e.paths, &e.src, args(&["GoLang.Go", "SQLite.SQLite"]), &NeverChooser, &ui, &sys).await.unwrap();
     assert_eq!(code, 1);
-    assert!(ui.text().contains("elevação negada"), "{}", ui.text());
+    let t = ui.text();
+    assert!(t.contains("  ! GoLang.Go: [elevação] permissão de administrador negada"), "{t}");
+    assert_eq!(t.matches(ELEVATION_HINT).count(), 1, "{t}");
+    let (waiting, done) = (t.find(WAITING_UAC).expect("sem aviso do UAC"), t.find(":: Pronto: 1 instalado, 1 falha").unwrap());
+    assert!(waiting < done, "{t}");
     let toml = std::fs::read_to_string(e.paths.packages_file()).unwrap();
     assert!(toml.contains("SQLite.SQLite") && !toml.contains("GoLang.Go"), "{toml}");
     assert!(sys.exec.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn elevation_denied_skips_the_download_of_dependents() {
+    let e = env().await;
+    add_vcredist(&e);
+    let mut dep = vcredist();
+    dep.expect_downloads = Some(0);
+    mount(&e, &dep).await;
+    let mut p = sqlite(portable_zip());
+    p.deps = true;
+    p.expect_downloads = Some(0);
+    mount(&e, &p).await;
+    let (ui, sys) = (MemUi::yes(), FakeSys::new(true));
+    let code = install(&e.paths, &e.src, args(&["SQLite.SQLite"]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 1, "{t}");
+    assert!(t.contains(&format!("{VCREDIST}: [elevação] permissão de administrador negada")), "{t}");
+    assert!(t.contains(&format!("SQLite.SQLite: [instalação] dependência {VCREDIST} falhou")), "{t}");
+    assert!(t.contains(":: Pronto: 0 instalados, 2 falhas"), "{t}");
+}
+
+#[tokio::test]
+async fn no_elevation_means_no_uac_lines() {
+    let e = env().await;
+    mount(&e, &sqlite(portable_zip())).await;
+    let (ui, sys) = (MemUi::yes(), FakeSys::new(true));
+    let code = install(&e.paths, &e.src, args(&["SQLite.SQLite"]), &NeverChooser, &ui, &sys).await.unwrap();
+    let t = ui.text();
+    assert_eq!(code, 0, "{t}");
+    assert!(!t.contains(WAITING_UAC) && !t.contains(ELEVATION_HINT), "{t}");
 }
 
 #[tokio::test]

@@ -97,9 +97,15 @@ pub struct Response {
     pub outcome: InstallOutcome,
 }
 
+/// Mostrado antes de abrir o UAC, que pode aparecer só piscando na barra de tarefas.
+pub const WAITING_UAC: &str = ":: aguardando a permissão de administrador na janela do Windows...";
+/// Mostrado uma vez no resumo quando o UAC foi recusado.
+pub const ELEVATION_HINT: &str = "dica: rode o mesmo comando de novo e aceite a janela do Windows para fazer o que faltou";
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ElevationError {
-    #[error("elevação negada")]
+    /// O usuário recusou o UAC ou a janela expirou sem resposta.
+    #[error("permissão de administrador negada")]
     Denied,
     #[error("falha ao iniciar o helper elevado: {0}")]
     Failed(String),

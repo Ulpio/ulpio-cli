@@ -249,7 +249,7 @@ async fn denied_elevation_fails_only_elevated_jobs() {
     match &res[0] {
         JobResult::Failed { id, stage: Stage::Elevation, reason } => {
             assert_eq!(id, "adm");
-            assert!(reason.contains("elevação negada"), "{reason}");
+            assert!(reason.contains("permissão de administrador negada"), "{reason}");
         }
         other => panic!("esperava falha de elevação, veio {other:?}"),
     }
@@ -337,6 +337,27 @@ async fn missing_terminal_event_fails_job_instead_of_hanging() {
     assert_eq!(res[0], installed("a"));
     assert!(matches!(&res[1], JobResult::Failed { stage: Stage::Download, .. }));
     assert_eq!(local.calls(), vec!["a"]);
+}
+
+#[tokio::test]
+async fn denied_elevation_needs_no_download_event() {
+    // "neto" depende de "pai", que depende de "adm": nenhum dos três é baixado.
+    let mut adm = job("adm", true, true);
+    adm.after = vec![];
+    let jobs = vec![after("neto", &["PAI"]), after("pai", &["adm"]), adm, job("usr", false, false)];
+    assert_eq!(scheduler::blocked_by_elevation(&jobs), vec![true, true, true, false]);
+    let rx = feed(vec![done("usr")]).await;
+    let local = Arc::new(FakeExec::new(5));
+    let sink = RecSink::default();
+    let res = scheduler::run(jobs, rx, local.clone(), Err(ElevationError::Denied), cfg(), &sink).await;
+    assert_eq!(res[0], JobResult::Failed { id: "neto".into(), stage: Stage::Install, reason: "dependência PAI falhou".into() });
+    assert_eq!(res[1], JobResult::Failed { id: "pai".into(), stage: Stage::Install, reason: "dependência adm falhou".into() });
+    assert!(matches!(&res[2], JobResult::Failed { stage: Stage::Elevation, .. }), "{res:?}");
+    assert_eq!(res[3], installed("usr"));
+    let ev = sink.events.lock().unwrap().clone();
+    for id in ["neto", "pai", "adm", "usr"] {
+        assert_eq!(ev.iter().filter(|e| **e == format!("finish:{id}")).count(), 1, "{ev:?}");
+    }
 }
 
 fn after(id: &str, deps: &[&str]) -> InstallJob {
