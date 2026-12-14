@@ -84,7 +84,7 @@ async fn fetch_version_data(client: &reqwest::Client, src: &CatalogSource, pkg: 
 }
 
 fn parse_version_data(yaml: &[u8]) -> Result<VersionData> {
-    serde_yaml::from_slice(yaml).context("versionData inválido")
+    std::str::from_utf8(yaml).map_err(Into::into).and_then(crate::yaml::from_str).context("versionData inválido")
 }
 
 fn find_entry(yaml: &[u8], pkg: &CatalogPackage) -> Result<VersionEntry> {
@@ -160,7 +160,7 @@ fn parse_bytes(b: &[u8]) -> Result<Manifest> {
 }
 
 pub fn parse_manifest(yaml: &str) -> Result<Manifest> {
-    serde_yaml::from_str(yaml).context("manifest inválido")
+    crate::yaml::from_str(yaml).context("manifest inválido")
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -237,8 +237,8 @@ where
     D: Deserializer<'de>,
     T: serde::de::DeserializeOwned,
 {
-    let v = Option::<serde_yaml::Value>::deserialize(d)?;
-    Ok(v.and_then(|v| serde_yaml::from_value(v).ok()))
+    let v = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(v.and_then(|v| serde_json::from_value(v).ok()))
 }
 
 impl Arch {
@@ -388,9 +388,9 @@ pub struct RawPackageDependency {
 
 /// Texto de um escalar: `MinimumVersion: 14.0` chega como número quando passa por `lenient`.
 fn scalar_text<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    Ok(match Option::<serde_yaml::Value>::deserialize(d)? {
-        Some(serde_yaml::Value::String(s)) => Some(s),
-        Some(serde_yaml::Value::Number(n)) => Some(n.to_string()),
+    Ok(match Option::<serde_json::Value>::deserialize(d)? {
+        Some(serde_json::Value::String(s)) => Some(s),
+        Some(serde_json::Value::Number(n)) => Some(n.to_string()),
         _ => None,
     })
 }

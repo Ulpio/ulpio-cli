@@ -2,6 +2,7 @@
 
 pub mod paths;
 pub mod net;
+pub mod yaml;
 pub mod catalog;
 pub mod state;
 pub mod taps;
