@@ -67,6 +67,29 @@ fn download_reason(f: &DownloadFailure) -> String {
     }
 }
 
+/// Por job: `true` se ele não instala sem elevação, por exigir admin ou por depender (mesmo
+/// indiretamente) de um job que exige.
+pub fn blocked_by_elevation(jobs: &[InstallJob]) -> Vec<bool> {
+    let mut blocked: Vec<bool> = jobs.iter().map(|j| j.elevated).collect();
+    loop {
+        let more: Vec<usize> = (0..jobs.len()).filter(|&i| !blocked[i] && blocked_dep(jobs, &blocked, i).is_some()).collect();
+        if more.is_empty() {
+            return blocked;
+        }
+        for i in more {
+            blocked[i] = true;
+        }
+    }
+}
+
+/// Primeira dependência bloqueada do job `idx`.
+fn blocked_dep<'a>(jobs: &'a [InstallJob], blocked: &[bool], idx: usize) -> Option<&'a String> {
+    jobs[idx]
+        .after
+        .iter()
+        .find(|dep| jobs.iter().enumerate().any(|(i, j)| i != idx && blocked[i] && j.package_id.eq_ignore_ascii_case(dep)))
+}
+
 fn outcome_result(id: String, outcome: InstallOutcome, hash_ignored: bool) -> JobResult {
     match outcome {
         InstallOutcome::Success => JobResult::Installed { id, reboot: false, hash_ignored },
@@ -171,6 +194,26 @@ impl State<'_> {
         }
     }
 
+    /// Sem elevação, falha já os jobs que dependem dela, sem esperar o download.
+    fn fail_blocked(&mut self) {
+        let Err(err) = &self.elevated else { return };
+        let reason = err.to_string();
+        let blocked = blocked_by_elevation(&self.jobs);
+        for idx in (0..self.jobs.len()).filter(|&i| blocked[i]) {
+            let id = self.jobs[idx].package_id.clone();
+            if let Some(q) = self.awaiting.get_mut(&id) {
+                q.retain(|&i| i != idx);
+            }
+            let r = if self.jobs[idx].elevated {
+                JobResult::Failed { id, stage: Stage::Elevation, reason: reason.clone() }
+            } else {
+                let dep = blocked_dep(&self.jobs, &blocked, idx).cloned().unwrap_or_default();
+                JobResult::Failed { id, stage: Stage::Install, reason: format!("dependência {dep} falhou") }
+            };
+            self.finish(idx, r);
+        }
+    }
+
     fn take(&mut self, id: &str) -> Option<usize> {
         self.awaiting.get_mut(id).and_then(|q| q.pop_front())
     }
@@ -257,7 +300,8 @@ impl State<'_> {
 }
 
 /// Instala os jobs conforme os downloads terminam. Devolve um resultado por job, na ordem
-/// original. O canal de downloads é drenado continuamente (nunca espera instalações).
+/// original. O canal de downloads é drenado continuamente (nunca espera instalações). Com
+/// `elevated` em erro, os jobs de [`blocked_by_elevation`] falham sem precisar de download.
 pub async fn run(
     jobs: Vec<InstallJob>,
     downloads: mpsc::Receiver<DownloadEvent>,
@@ -305,6 +349,7 @@ pub async fn run_cancellable(
         cancelled: Arc::new(AtomicBool::new(false)),
     };
 
+    st.fail_blocked();
     let mut downloads_open = true;
     // Sem remetente (ou já cancelado) o ramo do cancelamento sai do select.
     let mut cancel_open = true;

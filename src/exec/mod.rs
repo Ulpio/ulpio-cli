@@ -169,7 +169,7 @@ fn run_installer_logged(
                 Ok(code) => outcome_of(code as i32, success_codes),
                 Err(crate::elevate::ElevationError::Denied) => InstallOutcome::Failed {
                     code: None,
-                    reason: "o instalador exige administrador e a elevação foi negada".into(),
+                    reason: "o instalador exige administrador e a permissão foi negada".into(),
                 },
                 Err(e) => InstallOutcome::Failed { code: None, reason: format!("o instalador exige administrador: {e}") },
             };

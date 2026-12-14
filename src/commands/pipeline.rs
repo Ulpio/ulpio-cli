@@ -10,7 +10,7 @@ use crate::catalog::index::Catalog;
 use crate::commands::install::SystemOps;
 use crate::detect::{detect_ids, left_no_trace};
 use crate::download::{DownloadEvent, DownloadFailure, DownloadOptions, spawn_downloads};
-use crate::elevate::{ElevationError, Executor};
+use crate::elevate::{ELEVATION_HINT, ElevationError, Executor, WAITING_UAC};
 use crate::exec::arp::PortableArp;
 use crate::history::Action;
 use crate::paths::{Paths, safe_segment};
@@ -231,6 +231,7 @@ pub async fn execute(
 
     let mut installed_lines: Vec<String> = Vec::new();
     let mut installed_count = 0usize;
+    let mut denied = false;
     let mut no_trace: Vec<String> = Vec::new();
     let mut not_updated: Vec<String> = Vec::new();
     let mut rebooting: Vec<String> = Vec::new();
@@ -245,12 +246,23 @@ pub async fn execute(
         } else if already_elevated {
             Ok(local.clone())
         } else {
+            ui.line(WAITING_UAC);
             sys.start_elevated(&paths.root).await
         };
+        // Sem a permissão, o que precisa dela nem é baixado.
+        let to_download: Vec<InstallJob> = match &elevated {
+            Ok(_) => jobs.clone(),
+            Err(e) => {
+                denied = *e == ElevationError::Denied;
+                let blocked = scheduler::blocked_by_elevation(&jobs);
+                jobs.iter().zip(blocked).filter(|(_, b)| !b).map(|(j, _)| j.clone()).collect()
+            }
+        };
+        let installs = to_download.len();
         let (rx, mut downloads_finished) = spawn_downloads(
             client.clone(),
             paths,
-            jobs.clone(),
+            to_download,
             DownloadOptions { concurrency: opts.concurrency, ignore_hash: opts.ignore_hash },
         )
         .split();
@@ -258,7 +270,7 @@ pub async fn execute(
         for (i, j) in jobs.iter().enumerate() {
             pending.entry(j.package_id.clone()).or_default().push_back(i);
         }
-        ui.begin_installs(jobs.len());
+        ui.begin_installs(installs);
         let tee = Tee {
             ui,
             paths,
@@ -355,6 +367,9 @@ pub async fn execute(
         ));
     }
     report_problems(ui, &failures[shown_failures..], if skipped_shown { &[] } else { &skipped });
+    if denied {
+        ui.line(ELEVATION_HINT);
+    }
     ui.line(&format!(
         ":: Pronto: {}, {}, {} ({:.1}s)",
         count(installed_count, opts.done_verb),
