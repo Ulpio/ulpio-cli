@@ -26,9 +26,9 @@ Quase tudo foi testado no Windows Sandbox e num PC só.
 
 A partir da 1.0, uma versão nova não quebra scripts nem arquivos de quem já usa.
 
-- [ ] Revisar nomes de comandos e opções, e mudar agora o que precisar mudar.
-- [ ] Documentar a saída `--json` e os códigos de saída, com testes que acusem mudanças.
-- [ ] Documentar `config.toml`, `packages.toml` e a lista exportada, e garantir que os arquivos antigos continuem sendo lidos.
+- [x] Revisar nomes de comandos e opções. Ficam como estão.
+- [x] Documentar a saída `--json` e os códigos de saída, com testes que acusem mudanças ([guia](scripts.md)).
+- [x] Documentar `config.toml`, `packages.toml` e a lista exportada, e garantir que os arquivos antigos continuem sendo lidos.
 
 ## Decisões em aberto
 
