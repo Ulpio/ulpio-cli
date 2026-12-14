@@ -104,10 +104,10 @@ fn run(cli: Cli, just_updated: bool) -> anyhow::Result<i32> {
             clap_complete::generate(shell, &mut ulpio::cli::visible(), "ulpio", &mut std::io::stdout());
             Ok(0)
         }
-        Command::Search { terms, json } => {
+        Command::Search(args) => {
             let paths = Paths::from_env()?;
             let src = CatalogSource::from_env();
-            rt.block_on(ulpio::commands::search::search(&paths, &src, &terms, json, &RealUi::new()))
+            rt.block_on(ulpio::commands::search::search(&paths, &src, args, &ulpio::select::user_locale(), &RealUi::new()))
         }
         Command::Info { pkg, versions, json } => {
             let paths = Paths::from_env()?;
@@ -200,6 +200,6 @@ fn changes_state(c: &Command) -> bool {
         | Command::History { .. }
         | Command::Doctor
         | Command::Completions { .. }
-        | Command::Search { .. } | Command::Info { .. } | Command::Elevated { .. } => false,
+        | Command::Search(_) | Command::Info { .. } | Command::Elevated { .. } => false,
     }
 }

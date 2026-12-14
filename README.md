@@ -23,7 +23,7 @@ Se o PC já está montado, `ulpio adopt` mostra os programas que o catálogo rec
 | `ulpio remove <pacotes...>` | Desinstala em silêncio e tira da lista |
 | `ulpio adopt [pacotes...]` | Passa a gerenciar programas que já estão no PC, sem instalar nada (todos os que o catálogo conhece, ou só os citados). Os que se atualizam sozinhos entram fixados |
 | `ulpio forget <pacotes...>` | Tira da lista sem desinstalar |
-| `ulpio search <termo>` | Procura no catálogo e marca os pacotes gerenciados |
+| `ulpio search <termo>` | Procura no catálogo e marca os pacotes gerenciados. Das traduções de um app, mostra a do idioma do seu Windows; `--all` mostra todas |
 | `ulpio info <pacote>` | Detalhes: versões instalada e disponível, pin, descrição, editor, site e licença; `--versions` lista as versões do catálogo |
 | `ulpio list` | Lista os pacotes gerenciados com a versão realmente instalada |
 | `ulpio tap [add\|remove\|check]` | Repositórios de terceiros com receitas próprias ([como usar e publicar](docs/taps.md)) |

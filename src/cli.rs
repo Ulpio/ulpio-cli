@@ -9,6 +9,7 @@ use crate::commands::install::InstallArgs;
 use crate::commands::remove::RemoveArgs;
 use crate::commands::repair::RepairArgs;
 use crate::commands::restore::RestoreArgs;
+use crate::commands::search::SearchArgs;
 use crate::commands::tap::TapCommand;
 use crate::commands::update::UpdateArgs;
 
@@ -202,13 +203,7 @@ pub enum Command {
         shell: clap_complete::Shell,
     },
     /// Procura pacotes no catálogo (marca os gerenciados)
-    Search {
-        #[arg(required = true)]
-        terms: Vec<String>,
-        /// Saída em JSON, para scripts
-        #[arg(long)]
-        json: bool,
-    },
+    Search(SearchArgs),
     /// Mostra detalhes de um pacote
     Info {
         /// ID, moniker, nome ou alias
