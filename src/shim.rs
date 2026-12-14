@@ -52,25 +52,19 @@ pub fn run_waiting(mut cmd: std::process::Command) -> std::io::Result<i32> {
 }
 
 /// Roda `target` com `tail` como argumentos crus, herdando console e diretório, e devolve o
-/// código de saída dele (1 se não conseguiu iniciar).
-pub fn run_shim(target: &Path, tail: &str) -> i32 {
+/// código de saída dele; `Err` se não conseguiu iniciar.
+pub fn run_shim(target: &Path, tail: &str) -> std::io::Result<i32> {
     use std::os::windows::process::CommandExt;
     let mut cmd = std::process::Command::new(target);
     if !tail.is_empty() {
         cmd.raw_arg(tail);
     }
-    match run_waiting(cmd) {
-        Ok(code) => code,
-        Err(e) => {
-            crate::lang::init(); // o `main` ainda não escolheu o idioma
-            eprintln!("{}", tr!("ulpio: não foi possível executar {}: {e}", "ulpio: could not run {}: {e}", target.display()));
-            1
-        }
-    }
+    run_waiting(cmd)
 }
 
 /// Se este processo é um atalho (`bin\<alias>.exe` com `<alias>.shim` ao lado), roda o exe real
-/// e devolve o código de saída. `None`: é o ulpio de verdade.
+/// e devolve o código de saída. `None`: é o ulpio de verdade. Só o `main` chama: numa falha, escolhe
+/// o idioma do processo, que nenhum comando escolheu ainda.
 pub fn run_if_shim() -> Option<i32> {
     let exe = std::env::current_exe().ok()?;
     if exe.file_stem()?.to_string_lossy().eq_ignore_ascii_case("ulpio") {
@@ -78,5 +72,9 @@ pub fn run_if_shim() -> Option<i32> {
     }
     let target = read_shim(&exe.with_extension(SHIM_EXT))?;
     let cmdline = unsafe { windows::Win32::System::Environment::GetCommandLineW().to_string() }.unwrap_or_default();
-    Some(run_shim(&target, args_tail(&cmdline)))
+    Some(run_shim(&target, args_tail(&cmdline)).unwrap_or_else(|e| {
+        crate::lang::init();
+        eprintln!("{}", tr!("ulpio: não foi possível executar {}: {e}", "ulpio: could not run {}: {e}", target.display()));
+        1
+    }))
 }
