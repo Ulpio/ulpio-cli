@@ -6,7 +6,7 @@ Os comandos previstos na [spec](superpowers/specs/2026-11-30-ulpio-design.md) j�
 
 ### 1. v0.9.0: inglês
 
-- [ ] Publicar a v0.9.0, com o Ulpio em português e inglês.
+- [x] Publicar a v0.9.0, com o Ulpio em português e inglês.
 
 ### 2. Catálogo do winget
 
