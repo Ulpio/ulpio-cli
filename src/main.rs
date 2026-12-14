@@ -116,7 +116,9 @@ fn run(cli: Cli, just_updated: bool) -> anyhow::Result<i32> {
         Command::Info { pkg, versions, json } => {
             let paths = Paths::from_env()?;
             let src = CatalogSource::from_env();
-            rt.block_on(ulpio::commands::info::info(&paths, &src, &pkg, versions, json, &TerminalChooser, &RealUi::new(), &RealSystem))
+            // Um script não responde ao menu de escolha.
+            let chooser: Box<dyn Chooser> = if json { Box::new(NeverChooser) } else { Box::new(TerminalChooser) };
+            rt.block_on(ulpio::commands::info::info(&paths, &src, &pkg, versions, json, chooser.as_ref(), &RealUi::new(), &RealSystem))
         }
         Command::Adopt(args) => {
             let paths = Paths::from_env()?;
