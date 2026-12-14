@@ -26,8 +26,9 @@ pub async fn list(paths: &Paths, src: &CatalogSource, json: bool, ui: &dyn Ui, s
         ui.line(&serde_json::to_string_pretty(&rows)?);
         return Ok(0);
     }
+    let id_w = rows.iter().map(|r| r.id.chars().count()).max().unwrap_or(0);
     for r in &rows {
-        let mut line = r.id.clone();
+        let mut line = format!("{:<id_w$}", r.id);
         if r.found {
             line.push_str(&format!("  {}", r.installed_version.as_deref().unwrap_or(UNKNOWN_VERSION)));
             if let (true, Some(v)) = (r.outdated, &r.latest_version) {

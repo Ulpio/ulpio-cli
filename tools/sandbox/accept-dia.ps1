@@ -31,6 +31,14 @@ Check "update leva para a ultima ($v)" ($code -eq 0 -and $v -notmatch '1\.7\.1')
 Invoke-Ulpio outdated
 Check 'nada a atualizar' ($out -match 'Tudo em dia')
 
+Step '2b. historico, busca e sugestoes'
+Invoke-Ulpio history jq
+Check 'history mostra install e update' ($code -eq 0 -and $out -match 'instalado\s+jqlang\.jq\s+1\.7\.1' -and $out -match 'atualizado\s+jqlang\.jq\s+1\.7\.1')
+Invoke-Ulpio search visual studio code
+Check 'a frase inteira vem primeiro' ($out.TrimStart() -match '^Microsoft\.VisualStudioCode\s')
+Invoke-Ulpio install spotfy -y
+Check 'erro de digitacao sugere, nao instala' ($code -eq 1 -and $out -match 'quis dizer Spotify\.Spotify')
+
 Step '3. adota o que ja esta no PC'
 # Um 7-Zip instalado por fora do Ulpio.
 $msi = "$env:TEMP\7z.msi"

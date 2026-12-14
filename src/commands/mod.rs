@@ -3,6 +3,7 @@
 pub mod clean;
 pub mod config;
 pub mod export;
+pub mod history;
 pub mod info;
 pub mod list;
 pub mod doctor;

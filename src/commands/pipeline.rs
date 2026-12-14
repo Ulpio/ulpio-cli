@@ -12,11 +12,12 @@ use crate::detect::{detect_ids, left_no_trace};
 use crate::download::{DownloadEvent, DownloadFailure, DownloadOptions, spawn_downloads};
 use crate::elevate::{ElevationError, Executor};
 use crate::exec::arp::PortableArp;
+use crate::history::Action;
 use crate::paths::{Paths, safe_segment};
 use crate::installed::ArpEntry;
 use crate::scheduler::{self, JobResult, ProgressSink, SchedulerConfig, Stage};
 use crate::select::{InstallJob, JobAction};
-use crate::ui::Ui;
+use crate::ui::{Ui, count, plan_total};
 
 /// Um pacote do plano. `line` é a linha do plano, já formatada pelo comando.
 pub struct Planned {
@@ -216,10 +217,9 @@ pub async fn execute(
         for p in &planned {
             ui.line(&p.line);
         }
-        let uac = if admin > 0 && !already_elevated { " (1 UAC)" } else { "" };
         report_problems(ui, &failures, &skipped);
         (shown_failures, skipped_shown) = (failures.len(), true);
-        ui.line(&format!(":: {} pacotes, {admin} exigem admin{uac}", planned.len()));
+        ui.line(&plan_total(planned.len(), admin, already_elevated));
         if opts.dry_run {
             return Ok(RunOutcome { code: i32::from(!failures.is_empty()), cancelled: false });
         }
@@ -283,10 +283,12 @@ pub async fn execute(
         }
 
         let mut portable_installed = false;
+        let mut done: HashSet<String> = HashSet::new();
         for (p, r) in planned.iter().zip(results) {
             match r {
                 JobResult::Installed { id, reboot, hash_ignored } => {
                     installed_count += 1;
+                    done.insert(id.clone());
                     if runs_installer(p) {
                         ran.push(id.clone());
                     }
@@ -313,6 +315,15 @@ pub async fn execute(
         no_trace = unregistered(paths, sys, &before, &ran).await;
         ran.retain(|id| !rebooting.contains(id));
         not_updated = unchanged(paths, sys, &opts.previous, &ran).await;
+        for (p, id) in planned.iter().filter_map(|p| Some((p, done.get(&p.job.package_id)?))) {
+            // Não mudou de versão: o aviso do resumo conta o que houve.
+            if not_updated.contains(id) {
+                continue;
+            }
+            let from = opts.previous.get(&id.to_lowercase()).map(String::as_str);
+            let action = if from.is_some() { Action::Update } else { Action::Install };
+            crate::history::record(paths, ui, action, id, from, Some(&p.job.version));
+        }
         // Falha ao gravar o estado não impede o resumo: vira uma linha de falha (exit 1).
         for e in tee.hook_errors.into_inner().unwrap() {
             failures.push(("packages.toml".into(), e, None));
@@ -345,10 +356,10 @@ pub async fn execute(
     }
     report_problems(ui, &failures[shown_failures..], if skipped_shown { &[] } else { &skipped });
     ui.line(&format!(
-        ":: Pronto: {installed_count} {}, {} falhas, {} pulados ({:.1}s)",
-        opts.done_verb,
-        failures.len(),
-        skipped.len(),
+        ":: Pronto: {}, {}, {} ({:.1}s)",
+        count(installed_count, opts.done_verb),
+        count(failures.len(), "falhas"),
+        count(skipped.len(), "pulados"),
         started.elapsed().as_secs_f32()
     ));
     Ok(RunOutcome { code: i32::from(!failures.is_empty()), cancelled: false })

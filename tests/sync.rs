@@ -227,7 +227,7 @@ fn export_to_sync_path_merges_but_explicit_file_does_not() {
     let ui = MemUi::default();
     assert_eq!(ulpio::commands::export::export(&paths, None, &ui).unwrap(), 0);
     assert_eq!(ids_in(&target), ["Git.Git", "SQLite.SQLite"]);
-    assert!(ui.lines.lock().unwrap().join("\n").contains("Exportados 2 pacotes"));
+    assert!(ui.lines.lock().unwrap().join("\n").contains("Lista exportada (2 pacotes)"));
 
     let file = d.path().join("so-esta.toml");
     ulpio::commands::export::export(&paths, Some(file.clone()), &ui).unwrap();

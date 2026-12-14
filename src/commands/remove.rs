@@ -10,7 +10,7 @@ use anyhow::Result;
 use futures_util::StreamExt;
 
 use crate::catalog::CatalogSource;
-use crate::catalog::index::{Catalog, DEFAULT_INDEX_MAX_AGE, ensure_index};
+use crate::catalog::index::{Catalog, CatalogPackage, DEFAULT_INDEX_MAX_AGE, ensure_index};
 use crate::catalog::manifest::{InstallerType, Manifest, Scope, fetch_manifest, fetch_version_entry};
 use crate::commands::install::{MANIFEST_FETCH_LIMIT, SystemOps, http_client};
 use crate::commands::update::UNKNOWN_VERSION;
@@ -19,13 +19,14 @@ use crate::elevate::{ElevationError, Executor};
 use crate::exec::InstallOutcome;
 use crate::exec::portable::owned_links;
 use crate::exec::uninstall::{UninstallAction, UninstallJob, needs_installer_type, plan_uninstall};
+use crate::history::Action;
 use crate::installed::{ArpEntry, ArpKey};
 use crate::inuse::app_in_use;
 use crate::paths::{Paths, safe_segment};
-use crate::resolve::{Chooser, Resolution, resolve_all, settle};
+use crate::resolve::{Chooser, Resolution, Via, resolve_all, settle};
 use crate::select::{Tech, host_arch, select_installer_for};
 use crate::state::{AliasDb, PackageDb};
-use crate::ui::Ui;
+use crate::ui::{Ui, count, plan_total};
 
 /// Quanto o `remove` espera a entrada sumir do registro depois do desinstalador terminar
 /// (desinstaladores NSIS se copiam para `%TEMP%` e o processo original sai antes).
@@ -101,8 +102,7 @@ pub async fn remove(
         }
         report_problems(ui, &failures, &skipped);
         (shown_failures, skipped_shown) = (failures.len(), true);
-        let uac = if admin > 0 && !already_elevated { " (1 UAC)" } else { "" };
-        ui.line(&format!(":: {} pacotes, {admin} exigem admin{uac}", works.len()));
+        ui.line(&plan_total(works.len(), admin, already_elevated));
         if args.dry_run {
             return Ok(i32::from(!failures.is_empty()));
         }
@@ -137,7 +137,7 @@ pub async fn remove(
         };
 
     for w in works {
-        let (job, managed, entry) = match w {
+        let (job, version, managed, entry) = match w {
             Work::Drop { id } => {
                 drop_from_list(&id, &mut failures);
                 ui.line(&format!("  - {id} removido da lista; a instalação não foi encontrada no Windows"));
@@ -145,7 +145,7 @@ pub async fn remove(
                 removed += 1;
                 continue;
             }
-            Work::Uninstall { job, managed, entry, .. } => (job, managed, entry),
+            Work::Uninstall { job, version, managed, entry } => (job, version, managed, entry),
         };
         let id = job.package_id.clone();
         let exec = match (&elevated, job.elevated) {
@@ -177,6 +177,8 @@ pub async fn remove(
         let kept = safe_segment(&id).ok().map(|s| paths.apps_dir().join(s)).filter(|d| portable && d.is_dir());
         let suffix = if reboot { " (reinicialização necessária)" } else { "" };
         ui.line(&format!("  - {id} removido{suffix}"));
+        let from = Some(version.as_str()).filter(|v| *v != UNKNOWN_VERSION);
+        crate::history::record(paths, ui, Action::Remove, &id, from, None);
         if let Some(dir) = kept {
             ui.line(&format!(
                 "    arquivos que o app gravou continuam em {}; apague a pasta se não precisar deles",
@@ -204,9 +206,10 @@ pub async fn remove(
 
     report_problems(ui, &failures[shown_failures..], if skipped_shown { &[] } else { &skipped });
     ui.line(&format!(
-        ":: Pronto: {removed} removidos, {} falhas, {} pulados ({:.1}s)",
-        failures.len(),
-        skipped.len(),
+        ":: Pronto: {}, {}, {} ({:.1}s)",
+        count(removed, "removidos"),
+        count(failures.len(), "falhas"),
+        count(skipped.len(), "pulados"),
         started.elapsed().as_secs_f32()
     ));
     Ok(i32::from(!failures.is_empty()))
@@ -256,8 +259,14 @@ fn resolve_targets(
     Ok(out)
 }
 
+/// Quantos resultados da busca são conferidos contra o que está instalado: bem mais que os do
+/// menu do `install`, porque o instalado pode ser uma versão antiga ou uma tradução.
+const REMOVE_CANDIDATES: usize = 500;
+
 /// Só instalado ou gerenciado pode ser removido: o menu de um nome ambíguo fica limitado a
-/// esses candidatos e, sem nenhum, o nome vira falha direta (`NotFound` também).
+/// esses candidatos e, sem nenhum, o nome vira falha direta (`NotFound` também). Um nome que
+/// aponta para um pacote ausente (`firefox`, com só o `Mozilla.Firefox.pt-BR` no PC) também
+/// procura entre os instalados.
 fn keep_installed_candidates(
     cat: &Catalog,
     db: &PackageDb,
@@ -266,17 +275,30 @@ fn keep_installed_candidates(
 ) -> Result<(Vec<Resolution>, Failures)> {
     let mut kept = Vec::new();
     let mut unknown: Failures = Vec::new();
+    let installed_among = |candidates: Vec<CatalogPackage>| -> Result<Vec<CatalogPackage>> {
+        let ids: Vec<String> = candidates.iter().map(|c| c.id.clone()).collect();
+        let installed = detect_ids(cat, entries, &ids)?;
+        let present = |c: &CatalogPackage| db.get(&c.id).is_some() || installed.contains_key(&c.id.to_lowercase());
+        Ok(candidates.into_iter().filter(present).collect())
+    };
     for r in res {
         let unmanaged = |input: String| (input, "não está instalado nem é gerenciado pelo Ulpio".to_string());
         match r {
-            Resolution::NotFound { input } => unknown.push(unmanaged(input)),
-            Resolution::Ambiguous { input, candidates } => {
-                let ids: Vec<String> = candidates.iter().map(|c| c.id.clone()).collect();
-                let installed = detect_ids(cat, entries, &ids)?;
-                let candidates: Vec<_> = candidates
-                    .into_iter()
-                    .filter(|c| db.get(&c.id).is_some() || installed.contains_key(&c.id.to_lowercase()))
-                    .collect();
+            Resolution::NotFound { input, .. } => unknown.push(unmanaged(input)),
+            Resolution::Found { input, pkg, via: via @ (Via::Moniker | Via::ExactName) } => {
+                let candidates = if installed_among(vec![pkg.clone()])?.is_empty() {
+                    installed_among(cat.search(&input, REMOVE_CANDIDATES)?)?
+                } else {
+                    Vec::new()
+                };
+                kept.push(if candidates.is_empty() {
+                    Resolution::Found { input, pkg, via }
+                } else {
+                    Resolution::Ambiguous { input, candidates }
+                });
+            }
+            Resolution::Ambiguous { input, .. } => {
+                let candidates = installed_among(cat.search(&input, REMOVE_CANDIDATES)?)?;
                 if candidates.is_empty() {
                     unknown.push(unmanaged(input));
                 } else {

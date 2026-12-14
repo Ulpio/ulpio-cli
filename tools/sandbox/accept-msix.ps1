@@ -9,7 +9,7 @@ Check 'exit 0' ($code -eq 0)
 Check 'Terminal registrado' ([bool](Get-AppxPackage Microsoft.WindowsTerminal))
 Check 'dependencia UI.Xaml registrada' ([bool](Get-AppxPackage 'Microsoft.UI.Xaml*'))
 Invoke-Ulpio list
-Check 'no list com versao' ($out -match '(?m)^Microsoft\.WindowsTerminal  \d')
+Check 'no list com versao' ($out -match '(?m)^Microsoft\.WindowsTerminal {2,}\d')
 Check 'dependencia fora do list' ($out -notmatch 'UI\.Xaml')
 
 Step '2. remove'

@@ -6,6 +6,7 @@ use crate::catalog::CatalogSource;
 use crate::catalog::index::{Catalog, DEFAULT_INDEX_MAX_AGE, ensure_index};
 use crate::commands::install::http_client;
 use crate::paths::Paths;
+use crate::resolve::{MAX_SUGGESTIONS, did_you_mean};
 use crate::state::PackageDb;
 use crate::ui::Ui;
 
@@ -39,7 +40,8 @@ pub async fn search(paths: &Paths, src: &CatalogSource, terms: &[String], json: 
         return Ok(i32::from(rows.is_empty()));
     }
     if found.is_empty() {
-        ui.line(&format!("Nada encontrado para '{term}'"));
+        let similar = cat.suggest(&term, MAX_SUGGESTIONS)?;
+        ui.line(&format!("Nada encontrado para '{term}'{}", did_you_mean(&similar)));
         return Ok(1);
     }
     let db = PackageDb::load(&paths.packages_file())?;
