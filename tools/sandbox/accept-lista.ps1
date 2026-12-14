@@ -55,7 +55,7 @@ Check 'restore exit 0' ($code -eq 0)
 Check 'sem aviso de app nao registrado' ($out -notmatch 'aviso: o instalador de')
 Invoke-Ulpio list
 foreach ($id in 'Discord.Discord', 'jqlang.jq', 'SQLite.SQLite') {
-  Check "$id restaurado" ($out -match "(?m)^$([regex]::Escape($id))  \d")
+  Check "$id restaurado" ($out -match "(?m)^$([regex]::Escape($id)) {2,}\d")
 }
 Check 'pin segue a lista (Discord solto)' ($out -notmatch 'Discord\.Discord.*fixado')
 Invoke-Ulpio restore $lista -y

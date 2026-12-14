@@ -19,7 +19,7 @@ foreach ($p in 'ESBConsultancy.ESBUnitConv', 'ApSIC.Xbench', 'Valve.SteamLink') 
   Check "$p exit 0" ($code -eq 0)
   Check "$p via winget" ($out -match 'via winget')
   Invoke-Ulpio list
-  Check "$p no list com versao" ($out -match "(?m)^$([regex]::Escape($p))  \d")
+  Check "$p no list com versao" ($out -match "(?m)^$([regex]::Escape($p)) {2,}\d")
 }
 
 Step '3. winget instalado'
