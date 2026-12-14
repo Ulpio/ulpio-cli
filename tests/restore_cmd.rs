@@ -310,3 +310,14 @@ async fn restore_reads_utf16_list() {
     assert_eq!(code, 0, "{}", ui.text());
     assert!(PackageDb::load(&e.paths.packages_file()).unwrap().get("SQLite.SQLite").is_some());
 }
+
+#[tokio::test]
+async fn ulpio_itself_is_left_out() {
+    let e = env().await;
+    let (ui, mut sys) = (MemUi::yes(), FakeSys::new(false));
+    sys.installed = vec![fake::add_ulpio(&e).await];
+    let f = list_file(&e, &format!("format = 1\n{}", pkg_toml("Ulpio.Ulpio", false, false)));
+    let code = restore(&e.paths, &e.src, args(Some(f)), &ui, &sys).await.unwrap();
+    assert_eq!(code, 0, "{}", ui.text());
+    assert!(PackageDb::load(&e.paths.packages_file()).unwrap().get("Ulpio.Ulpio").is_none(), "{}", ui.text());
+}

@@ -25,6 +25,7 @@ use crate::inuse::app_in_use;
 use crate::paths::{Paths, safe_segment};
 use crate::resolve::{Chooser, Resolution, Via, resolve_all, settle};
 use crate::select::{Tech, host_arch, select_installer_for};
+use crate::selfupdate::is_ulpio;
 use crate::state::{AliasDb, PackageDb};
 use crate::ui::{Ui, count, plan_total};
 
@@ -84,7 +85,16 @@ pub async fn remove(
     let mut skipped: Vec<String> = Vec::new();
     // Inventário (registro + MSIX) lido uma vez para resolver os nomes e planejar.
     let entries = sys.installed_apps();
-    let targets = resolve_targets(&cat, &db, paths, &args.pkgs, chooser, &entries, &mut failures)?;
+    let (own, pkgs): (Vec<String>, Vec<String>) = args.pkgs.iter().cloned().partition(|p| is_ulpio(p));
+    if !own.is_empty() {
+        let how = if Paths::self_from_winget() {
+            "rode winget uninstall Ulpio.Ulpio"
+        } else {
+            "veja como em https://github.com/Ulpio/ulpio-cli#desinstalar-o-ulpio"
+        };
+        failures.push(("ulpio".into(), format!("o Ulpio não remove a si mesmo; {how}")));
+    }
+    let targets = resolve_targets(&cat, &db, paths, &pkgs, chooser, &entries, &mut failures)?;
     let works = plan(&cat, &client, paths, src, sys, &entries, targets, &mut failures, &mut skipped).await?;
 
     let mut shown_failures = 0usize;

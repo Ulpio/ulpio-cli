@@ -20,10 +20,17 @@ Check "comeca na $From" ("$(& $u --version)" -eq "ulpio $($From.TrimStart('v'))"
 Invoke-Ulpio config update-scope ulpio
 Invoke-Ulpio install jq SQLite.SQLite -y
 Check 'pacotes instalados' ($code -eq 0)
+# Desatualizado: quem deve atualiza-lo e a versao nova, no mesmo comando.
+Invoke-Ulpio install BurntSushi.ripgrep.MSVC@14.1.0 -y
+Check 'ripgrep 14.1.0 instalado' ($code -eq 0)
+Invoke-Ulpio unpin BurntSushi.ripgrep.MSVC
 
 Step "1. ulpio update leva para a $To"
 Invoke-Ulpio update -y
 Check 'exit 0' ($code -eq 0)
+$self = $out.IndexOf(':: ulpio atualizado')
+$rg = $out.IndexOf('+ BurntSushi.ripgrep.MSVC')
+Check 'o ulpio se atualizou antes, e o ripgrep no mesmo comando' ($self -ge 0 -and $rg -gt $self)
 Check "chegou na $To" ("$(& $u --version)" -eq "ulpio $($To.TrimStart('v'))")
 $new = "$env:TEMP\published.exe"
 Get-Release $To $new
@@ -38,7 +45,7 @@ Check 'jq responde' ("$(jq --version)" -match '^jq-')
 Check 'sqlite3 responde' ("$(sqlite3 --version)" -match '^3\.')
 Invoke-Ulpio update -y
 Check 'segundo update exit 0' ($code -eq 0)
-Invoke-Ulpio remove jq SQLite.SQLite -y
+Invoke-Ulpio remove jq SQLite.SQLite BurntSushi.ripgrep.MSVC -y
 Check 'remove exit 0' ($code -eq 0)
 
 Stop-Accept

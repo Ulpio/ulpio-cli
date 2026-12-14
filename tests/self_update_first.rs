@@ -125,3 +125,15 @@ async fn copy_installed_by_winget_only_points_to_winget() {
     assert_eq!(out.status.code(), Some(0), "{text}");
     assert_ne!(std::fs::read(&copy).unwrap(), b"novo");
 }
+
+#[tokio::test]
+async fn naming_ulpio_updates_it() {
+    let mut new = std::fs::read(env!("CARGO_BIN_EXE_ulpio")).unwrap();
+    new.extend_from_slice(b"nova");
+    let e = setup(&new, 1).await;
+    let (out, text) = run(&e, &["update", "ulpio", "-y"]).await;
+    assert!(text.contains(&format!(":: ulpio atualizado: {CURRENT} → 99.0.0")), "{text}");
+    assert!(text.contains(":: Nada para atualizar"), "{text}");
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert_eq!(std::fs::read(exe(&e)).unwrap(), new);
+}

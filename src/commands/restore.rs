@@ -17,6 +17,7 @@ use crate::detect::detect_ids;
 use crate::paths::Paths;
 use crate::state::{ManagedPackage, PackageDb};
 use crate::sync::{ExportFile, parse};
+use crate::selfupdate::{is_ulpio, skipped_line};
 use crate::ui::Ui;
 
 /// Tamanho máximo aceito para a lista baixada.
@@ -132,6 +133,10 @@ pub async fn restore(
         let wanted: Vec<String> = entries.iter().map(|p| p.id.clone()).collect();
         let installed = detect_ids(&cat, &apps, &wanted)?;
         for p in entries {
+            if is_ulpio(&p.id) {
+                skipped.push(skipped_line());
+                continue;
+            }
             pins.insert(p.id.to_lowercase(), (p.pinned, p.auto_pinned));
             let is_installed = installed.contains_key(&p.id.to_lowercase());
             if let (Some(m), true) = (db.get(&p.id), is_installed) {
