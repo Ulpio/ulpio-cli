@@ -1,5 +1,6 @@
 //! `ulpio restore`: instala os pacotes de uma lista exportada e aplica os pins do arquivo.
 
+use crate::{tr, ts};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -41,19 +42,19 @@ pub struct RestoreArgs {
 pub async fn fetch_list(client: &reqwest::Client, url: &str) -> Result<String> {
     let resp = crate::net::retry(|| client.get(url).send())
         .await
-        .with_context(|| format!("erro ao baixar a lista: {url}"))?;
+        .with_context(|| tr!("erro ao baixar a lista: {url}", "error downloading the list: {url}"))?;
     if !resp.status().is_success() {
-        bail!("erro ao baixar a lista: HTTP {}", resp.status().as_u16());
+        bail!(tr!("erro ao baixar a lista: HTTP {}", "error downloading the list: HTTP {}", resp.status().as_u16()));
     }
     if resp.content_length().is_some_and(|n| n > MAX_LIST_BYTES as u64) {
-        bail!("a lista é grande demais (limite de {} KiB)", MAX_LIST_BYTES / 1024);
+        bail!(tr!("a lista é grande demais (limite de {} KiB)", "the list is too large (limit: {} KiB)", MAX_LIST_BYTES / 1024));
     }
     let mut body: Vec<u8> = Vec::new();
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
-        body.extend_from_slice(&chunk.context("erro ao baixar a lista")?);
+        body.extend_from_slice(&chunk.context(ts!("erro ao baixar a lista", "error downloading the list"))?);
         if body.len() > MAX_LIST_BYTES {
-            bail!("a lista é grande demais (limite de {} KiB)", MAX_LIST_BYTES / 1024);
+            bail!(tr!("a lista é grande demais (limite de {} KiB)", "the list is too large (limit: {} KiB)", MAX_LIST_BYTES / 1024));
         }
     }
     crate::sync::decode_text(body)
@@ -63,9 +64,9 @@ pub async fn fetch_list(client: &reqwest::Client, url: &str) -> Result<String> {
 pub(crate) fn list_client() -> Result<reqwest::Client> {
     let policy = reqwest::redirect::Policy::custom(|attempt| {
         if attempt.url().scheme() != "https" {
-            attempt.error("redirecionamento para um endereço que não é https")
+            attempt.error(ts!("redirecionamento para um endereço que não é https", "redirect to an address that is not https"))
         } else if attempt.previous().len() >= 10 {
-            attempt.error("redirecionamentos demais")
+            attempt.error(ts!("redirecionamentos demais", "too many redirects"))
         } else {
             attempt.follow()
         }
@@ -84,12 +85,12 @@ fn has_scheme(s: &str, scheme: &str) -> bool {
 
 async fn load_list(paths: &Paths, source: Option<&str>) -> Result<ExportFile> {
     let text = match source {
-        Some(s) if has_scheme(s, "http://") => bail!("só aceito URLs https"),
+        Some(s) if has_scheme(s, "http://") => bail!(tr!("só aceito URLs https", "only https URLs are accepted")),
         Some(s) if has_scheme(s, "https://") => fetch_list(&list_client()?, s).await?,
         Some(s) => crate::sync::read_list_file(std::path::Path::new(s))?,
         None => {
             let Some(p) = Config::load(&paths.config_file())?.sync_path else {
-                bail!("informe o arquivo ou configure ulpio config sync-path <caminho>");
+                bail!(tr!("informe o arquivo ou configure ulpio config sync-path <caminho>", "give a file or set ulpio config sync-path <path>"));
             };
             crate::sync::read_list_file(&p)?
         }
@@ -112,7 +113,7 @@ pub async fn restore(
     let list = match load_list(paths, args.source.as_deref()).await {
         Ok(l) => l,
         Err(e) => {
-            ui.line(&format!("erro: {e:#}"));
+            ui.line(&tr!("erro: {e:#}", "error: {e:#}"));
             return Ok(1);
         }
     };
@@ -149,9 +150,9 @@ pub async fn restore(
                     (m.pinned, m.auto_pinned) = (p.pinned, p.auto_pinned);
                     db.upsert(m);
                     adopted = true;
-                    skipped.push(format!("{}: já gerenciado; pins aplicados da lista", p.id));
+                    skipped.push(tr!("{}: já gerenciado; pins aplicados da lista", "{}: already managed; pins applied from the list", p.id));
                 } else {
-                    skipped.push(format!("{}: já gerenciado pelo Ulpio", p.id));
+                    skipped.push(tr!("{}: já gerenciado pelo Ulpio", "{}: already managed by Ulpio", p.id));
                 }
             } else if is_installed {
                 db.upsert(ManagedPackage {
@@ -162,28 +163,28 @@ pub async fn restore(
                     auto_pinned: p.auto_pinned,
                 });
                 adopted = true;
-                skipped.push(format!("{}: já instalado; adicionado à lista", p.id));
+                skipped.push(tr!("{}: já instalado; adicionado à lista", "{}: already installed; added to the list", p.id));
             } else {
                 match cat.find_by_id(&p.id)? {
                     Some(pkg) if !pkg.source().eq_ignore_ascii_case(&p.source) => failures.push((
                         p.id.clone(),
-                        format!("a lista pede o de {}, mas aqui ele vem de {}", p.source, pkg.source()),
-                        Some(format!("ulpio install --force {} aceita a troca", p.id)),
+                        tr!("a lista pede o de {}, mas aqui ele vem de {}", "the list wants the one from {}, but here it comes from {}", p.source, pkg.source()),
+                        Some(tr!("ulpio install --force {} aceita a troca", "ulpio install --force {} accepts the change", p.id)),
                     )),
                     Some(pkg) => to_plan.push(pkg),
                     None if p.source != WINGET_SOURCE => failures.push((
                         p.id.clone(),
-                        format!("vem da tap {}, que não está adicionada", p.source),
+                        tr!("vem da tap {}, que não está adicionada", "comes from the tap {}, which is not added", p.source),
                         Some(format!("ulpio tap add {}", p.source)),
                     )),
-                    None => failures.push((p.id.clone(), "não existe mais no catálogo".into(), None)),
+                    None => failures.push((p.id.clone(), ts!("não existe mais no catálogo", "is no longer in the catalog").into(), None)),
                 }
             }
         }
     }
     if adopted && !args.dry_run {
         db.save(&paths.packages_file())
-            .with_context(|| format!("não foi possível gravar {}", paths.packages_file().display()))?;
+            .with_context(|| tr!("não foi possível gravar {}", "could not write {}", paths.packages_file().display()))?;
     }
 
     let roots = to_plan.into_iter().map(|pkg| (pkg.id.clone(), pkg)).collect();
@@ -204,7 +205,7 @@ pub async fn restore(
         dry_run: args.dry_run,
         concurrency: Config::load(&paths.config_file())?.concurrency(),
         ignore_hash: ignore_set(args.ignore_hash.as_deref(), &planned),
-        done_verb: "instalados",
+        done_verb: ts!("instalados", "installed"),
         hint_command: Some("restore"),
         previous: Default::default(),
     };

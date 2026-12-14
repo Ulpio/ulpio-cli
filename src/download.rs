@@ -2,6 +2,7 @@
 //! nunca fica no caminho final: o stream vai para `.part` e só é renomeado se o hash bater
 //! (ou se o ID estiver em `ignore_hash`).
 
+use crate::{tr, ts};
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -94,14 +95,14 @@ pub fn spawn_downloads(
             let inner = tokio::spawn(async move {
                 match sem.acquire_owned().await {
                     // Ninguém mais escuta (Ctrl-C): não começa o download.
-                    Ok(_) if tx2.is_closed() => Err(DownloadFailure::Network("cancelado".into())),
+                    Ok(_) if tx2.is_closed() => Err(DownloadFailure::Network(ts!("cancelado", "cancelled").into())),
                     Ok(_permit) => run_job(&client, &cache, &job, ignored, &tx2).await,
-                    Err(e) => Err(DownloadFailure::Network(format!("Falha interna: {e}"))),
+                    Err(e) => Err(DownloadFailure::Network(tr!("Falha interna: {e}", "Internal failure: {e}"))),
                 }
             });
             let result = match inner.await {
                 Ok(r) => r,
-                Err(e) => Err(DownloadFailure::Network(format!("Falha interna na tarefa de download: {e}"))),
+                Err(e) => Err(DownloadFailure::Network(tr!("Falha interna na tarefa de download: {e}", "Internal failure in the download task: {e}"))),
             };
             let ev = match result {
                 Ok((path, hash_ignored)) => DownloadEvent::Done { package_id: id, path, hash_ignored },
@@ -132,7 +133,7 @@ async fn run_job(
 
     tokio::fs::create_dir_all(&dir)
         .await
-        .map_err(|e| DownloadFailure::Network(format!("Falha ao criar diretório de cache: {e}")))?;
+        .map_err(|e| DownloadFailure::Network(tr!("Falha ao criar diretório de cache: {e}", "Could not create the cache folder: {e}")))?;
 
     // Cache: só confia se o hash bate; caso contrário apaga e baixa de novo.
     if final_path.exists() {
@@ -144,7 +145,7 @@ async fn run_job(
         }
     }
 
-    let mut last_err = DownloadFailure::Network("Falha desconhecida".into());
+    let mut last_err = DownloadFailure::Network(ts!("Falha desconhecida", "Unknown failure").into());
     for delay in [None].into_iter().chain(crate::net::RETRY_DELAYS.map(Some)) {
         if let Some(d) = delay {
             tokio::select! {
@@ -154,12 +155,12 @@ async fn run_job(
         }
         let _ = tokio::fs::remove_file(&part_path).await;
         if tx.is_closed() {
-            return Err(DownloadFailure::Network("cancelado".into()));
+            return Err(DownloadFailure::Network(ts!("cancelado", "cancelled").into()));
         }
         // Ctrl-C: larga o download na hora, mesmo com o servidor parado.
         let fetched = tokio::select! {
             r = fetch_to_part(client, job, &part_path, tx) => r,
-            _ = tx.closed() => Err(Fetch::fatal("cancelado")),
+            _ = tx.closed() => Err(Fetch::fatal(ts!("cancelado", "cancelled"))),
         };
         match fetched {
             Ok(actual) => {
@@ -173,7 +174,7 @@ async fn run_job(
                 }
                 if let Err(e) = tokio::fs::rename(&part_path, &final_path).await {
                     let _ = tokio::fs::remove_file(&part_path).await;
-                    return Err(DownloadFailure::Network(format!("Falha ao finalizar o arquivo: {e}")));
+                    return Err(DownloadFailure::Network(tr!("Falha ao finalizar o arquivo: {e}", "Could not finish the file: {e}")));
                 }
                 return Ok((final_path, mismatch));
             }
@@ -215,14 +216,14 @@ async fn fetch_to_part(
     let status = resp.status();
     if !status.is_success() {
         return Err(Fetch {
-            reason: format!("O servidor respondeu com HTTP {}", status.as_u16()),
+            reason: tr!("O servidor respondeu com HTTP {}", "The server answered with HTTP {}", status.as_u16()),
             retry: crate::net::transient_status(status),
         });
     }
     let total = resp.content_length();
     let mut file = tokio::fs::File::create(part)
         .await
-        .map_err(|e| Fetch::fatal(format!("Falha ao criar arquivo temporário: {e}")))?;
+        .map_err(|e| Fetch::fatal(tr!("Falha ao criar arquivo temporário: {e}", "Could not create a temporary file: {e}")))?;
     let mut hasher = Sha256::new();
     let mut stream = resp.bytes_stream();
     let (mut bytes, mut reported, mut last) = (0u64, 0u64, Instant::now());
@@ -231,7 +232,7 @@ async fn fetch_to_part(
         hasher.update(&chunk);
         file.write_all(&chunk)
             .await
-            .map_err(|e| Fetch::fatal(format!("Falha ao gravar o arquivo: {e}")))?;
+            .map_err(|e| Fetch::fatal(tr!("Falha ao gravar o arquivo: {e}", "Could not write the file: {e}")))?;
         bytes += chunk.len() as u64;
         if bytes - reported >= PROGRESS_BYTES || last.elapsed() >= PROGRESS_INTERVAL {
             reported = bytes;
@@ -241,7 +242,7 @@ async fn fetch_to_part(
                 .await;
         }
     }
-    file.flush().await.map_err(|e| Fetch::fatal(format!("Falha ao gravar o arquivo: {e}")))?;
+    file.flush().await.map_err(|e| Fetch::fatal(tr!("Falha ao gravar o arquivo: {e}", "Could not write the file: {e}")))?;
     drop(file);
     if bytes != reported {
         let _ = tx.send(DownloadEvent::Progress { package_id: job.package_id.clone(), bytes, total }).await;

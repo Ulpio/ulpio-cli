@@ -1,6 +1,7 @@
 //! Lista exportada de pacotes: formato TOML estável, sem versões nem aliases, e a
 //! cópia sincronizada em `sync_path` (ex.: OneDrive).
 
+use crate::{tr, ts};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
@@ -45,17 +46,17 @@ pub fn export_of(db: &PackageDb) -> ExportFile {
 }
 
 pub fn render(f: &ExportFile) -> Result<String> {
-    let body = toml::to_string_pretty(f).context("serializando a lista")?;
-    Ok(format!("# Lista de pacotes do Ulpio. Restaure com: ulpio restore <arquivo>\n{body}"))
+    let body = toml::to_string_pretty(f).context(ts!("serializando a lista", "serializing the list"))?;
+    Ok(tr!("# Lista de pacotes do Ulpio. Restaure com: ulpio restore <arquivo>\n{body}", "# Ulpio package list. Restore it with: ulpio restore <file>\n{body}"))
 }
 
 pub fn parse(text: &str) -> Result<ExportFile> {
-    let f: ExportFile = toml::from_str(text).context("arquivo de lista inválido")?;
+    let f: ExportFile = toml::from_str(text).context(ts!("arquivo de lista inválido", "invalid list file"))?;
     if f.format != EXPORT_FORMAT {
-        bail!("formato de lista {} não suportado; atualize o ulpio", f.format);
+        bail!(tr!("formato de lista {} não suportado; atualize o ulpio", "unsupported list format {}; update ulpio", f.format));
     }
     if f.packages.iter().any(|p| p.id.trim().is_empty()) {
-        bail!("arquivo de lista inválido: pacote sem id");
+        bail!(tr!("arquivo de lista inválido: pacote sem id", "invalid list file: package without an id"));
     }
     Ok(f)
 }
@@ -66,23 +67,23 @@ pub fn decode_text(bytes: Vec<u8>) -> Result<String> {
     let utf16 = |rest: &[u8], le: bool| -> Result<String> {
         let (pairs, tail) = rest.as_chunks::<2>();
         if !tail.is_empty() {
-            bail!("a lista não é um texto UTF-16 válido");
+            bail!(tr!("a lista não é um texto UTF-16 válido", "the list is not valid UTF-16 text"));
         }
         let units: Vec<u16> =
             pairs.iter().map(|&c| if le { u16::from_le_bytes(c) } else { u16::from_be_bytes(c) }).collect();
-        String::from_utf16(&units).context("a lista não é um texto UTF-16 válido")
+        String::from_utf16(&units).context(ts!("a lista não é um texto UTF-16 válido", "the list is not valid UTF-16 text"))
     };
     match bytes.as_slice() {
         [0xFF, 0xFE, rest @ ..] => utf16(rest, true),
         [0xFE, 0xFF, rest @ ..] => utf16(rest, false),
-        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8(rest.to_vec()).context("a lista não é um texto UTF-8 válido"),
-        _ => String::from_utf8(bytes).context("a lista não é um texto UTF-8 válido"),
+        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8(rest.to_vec()).context(ts!("a lista não é um texto UTF-8 válido", "the list is not valid UTF-8 text")),
+        _ => String::from_utf8(bytes).context(ts!("a lista não é um texto UTF-8 válido", "the list is not valid UTF-8 text")),
     }
 }
 
 /// Lê uma lista do disco com [`decode_text`].
 pub fn read_list_file(path: &std::path::Path) -> Result<String> {
-    let bytes = std::fs::read(path).with_context(|| format!("não foi possível ler {}", path.display()))?;
+    let bytes = std::fs::read(path).with_context(|| tr!("não foi possível ler {}", "could not read {}", path.display()))?;
     decode_text(bytes)
 }
 
@@ -148,8 +149,7 @@ pub fn write_sync(paths: &Paths, ui: &dyn Ui) -> Option<usize> {
         match read_list_file(&target).and_then(|t| parse(&t)) {
             Ok(f) => Some(f),
             Err(_) => {
-                ui.line(&format!(
-                    "aviso: {} existe e não é uma lista do Ulpio; a lista sincronizada não foi atualizada",
+                ui.line(&tr!("aviso: {} existe e não é uma lista do Ulpio; a lista sincronizada não foi atualizada", "warning: {} exists and is not an Ulpio list; the synced list was not updated",
                     target.display()
                 ));
                 return None;
@@ -172,8 +172,7 @@ pub fn write_sync(paths: &Paths, ui: &dyn Ui) -> Option<usize> {
     match result {
         Ok(n) => Some(n),
         Err(e) => {
-            ui.line(&format!(
-                "aviso: não foi possível atualizar a lista sincronizada {}: {e:#}",
+            ui.line(&tr!("aviso: não foi possível atualizar a lista sincronizada {}: {e:#}", "warning: could not update the synced list {}: {e:#}",
                 target.display()
             ));
             None

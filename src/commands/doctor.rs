@@ -1,5 +1,6 @@
 //! `ulpio doctor`: confere a instalação do Ulpio e diz como corrigir cada problema. Só lê.
 
+use crate::{tr, ts};
 use std::path::Path;
 use std::time::Duration;
 
@@ -31,12 +32,12 @@ impl Report<'_> {
     /// Algo não funciona.
     fn error(&mut self, s: &str, fix: &str) {
         self.errors += 1;
-        self.ui.line(&format!("  erro   {s}\n         {fix}"));
+        self.ui.line(&tr!("  erro   {s}\n         {fix}", "  error  {s}\n         {fix}"));
     }
     /// Funciona, mas merece atenção.
     fn warn(&mut self, s: &str, fix: &str) {
         self.warnings += 1;
-        self.ui.line(&format!("  aviso  {s}\n         {fix}"));
+        self.ui.line(&tr!("  aviso  {s}\n         {fix}", "  warn   {s}\n         {fix}"));
     }
 }
 
@@ -45,23 +46,23 @@ pub async fn doctor(paths: &Paths, src: &CatalogSource, ui: &dyn Ui, sys: &dyn S
     let mut r = Report { ui, errors: 0, warnings: 0 };
 
     match paths.ensure_dirs().and_then(|()| writable(&paths.root)) {
-        Ok(()) => r.ok(&format!("pasta de dados: {}", paths.root.display())),
+        Ok(()) => r.ok(&tr!("pasta de dados: {}", "data folder: {}", paths.root.display())),
         Err(e) => r.error(
-            &format!("não dá para gravar em {}: {e:#}", paths.root.display()),
-            "confira as permissões e o espaço em disco; um antivírus também pode estar bloqueando",
+            &tr!("não dá para gravar em {}: {e:#}", "cannot write to {}: {e:#}", paths.root.display()),
+            ts!("confira as permissões e o espaço em disco; um antivírus também pode estar bloqueando", "check the permissions and the disk space; an antivirus may also be blocking it"),
         ),
     }
     let bin = paths.bin_dir();
     match sys.is_on_path(&bin) {
-        Ok(true) => r.ok("a pasta dos comandos está no PATH"),
+        Ok(true) => r.ok(ts!("a pasta dos comandos está no PATH", "the commands folder is on the PATH")),
         Ok(false) => r.warn(
-            &format!("{} não está no PATH", bin.display()),
-            "acrescente a pasta ao Path do usuário; a próxima instalação de um app portátil também faz isso",
+            &tr!("{} não está no PATH", "{} is not on the PATH", bin.display()),
+            ts!("acrescente a pasta ao Path do usuário; a próxima instalação de um app portátil também faz isso", "add the folder to the user Path; the next portable app you install also does it"),
         ),
-        Err(e) => r.error(&format!("não foi possível ler o PATH do usuário: {e:#}"), "confira HKCU\\Environment no regedit"),
+        Err(e) => r.error(&tr!("não foi possível ler o PATH do usuário: {e:#}", "could not read the user PATH: {e:#}"), ts!("confira HKCU\\Environment no regedit", "check HKCU\\Environment in regedit")),
     }
 
-    let reset = |f: &Path| format!("corrija {} ou renomeie o arquivo para começar do zero", f.display());
+    let reset = |f: &Path| tr!("corrija {} ou renomeie o arquivo para começar do zero", "fix {} or rename the file to start over", f.display());
     let cfg = match Config::load(&paths.config_file()) {
         Ok(c) => Some(c),
         Err(e) => {
@@ -74,7 +75,7 @@ pub async fn doctor(paths: &Paths, src: &CatalogSource, ui: &dyn Ui, sys: &dyn S
     }
     let db = match PackageDb::load(&paths.packages_file()) {
         Ok(db) => {
-            r.ok(&count(db.packages.len(), "pacotes gerenciados"));
+            r.ok(&count(db.packages.len(), ts!("pacotes gerenciados", "managed packages")));
             Some(db)
         }
         Err(e) => {
@@ -88,13 +89,13 @@ pub async fn doctor(paths: &Paths, src: &CatalogSource, ui: &dyn Ui, sys: &dyn S
         } else if target.parent().is_some_and(Path::is_dir) {
             Ok(())
         } else {
-            Err(anyhow::anyhow!("a pasta não existe"))
+            Err(anyhow::anyhow!(tr!("a pasta não existe", "the folder does not exist")))
         };
         match list {
-            Ok(()) => r.ok(&format!("lista sincronizada: {}", target.display())),
+            Ok(()) => r.ok(&tr!("lista sincronizada: {}", "synced list: {}", target.display())),
             Err(e) => r.error(
-                &format!("lista sincronizada {}: {e:#}", target.display()),
-                "corrija o arquivo ou aponte outro com ulpio config sync-path <arquivo>",
+                &tr!("lista sincronizada {}: {e:#}", "synced list {}: {e:#}", target.display()),
+                ts!("corrija o arquivo ou aponte outro com ulpio config sync-path <arquivo>", "fix the file or point to another one with ulpio config sync-path <file>"),
             ),
         }
     }
@@ -109,23 +110,23 @@ pub async fn doctor(paths: &Paths, src: &CatalogSource, ui: &dyn Ui, sys: &dyn S
             let age = std::fs::metadata(paths.index_db()).and_then(|m| m.modified()).ok().and_then(|m| m.elapsed().ok());
             match age {
                 Some(a) if a > STALE_INDEX => r.warn(
-                    &format!("o catálogo tem {} dias", a.as_secs() / 86_400),
-                    "confira a internet e rode ulpio repair catalog",
+                    &tr!("o catálogo tem {} dias", "the catalog is {} days old", a.as_secs() / 86_400),
+                    ts!("confira a internet e rode ulpio repair catalog", "check your internet connection and run ulpio repair catalog"),
                 ),
-                _ => r.ok(&format!("catálogo: {n} pacotes")),
+                _ => r.ok(&tr!("catálogo: {n} pacotes", "catalog: {n} packages")),
             }
         }
-        Err(e) => r.error(&format!("catálogo: {e:#}"), "confira a internet e rode ulpio repair catalog"),
+        Err(e) => r.error(&tr!("catálogo: {e:#}", "catalog: {e:#}"), ts!("confira a internet e rode ulpio repair catalog", "check your internet connection and run ulpio repair catalog")),
     }
     match sys.winget_version() {
-        Some(v) => r.ok(&format!("winget {v} (usado só nos pacotes que o Ulpio não instala sozinho)")),
-        None => r.warn("winget não encontrado: alguns pacotes dependem dele", "rode ulpio repair winget"),
+        Some(v) => r.ok(&tr!("winget {v} (usado só nos pacotes que o Ulpio não instala sozinho)", "winget {v} (only used for packages Ulpio cannot install by itself)")),
+        None => r.warn(ts!("winget não encontrado: alguns pacotes dependem dele", "winget not found: some packages depend on it"), ts!("rode ulpio repair winget", "run ulpio repair winget")),
     }
 
     for (alias, target) in broken_shims(&bin) {
         r.error(
-            &format!("o comando {alias} aponta para {}, que não existe", target.display()),
-            "reinstale o pacote com ulpio install --force <pacote>",
+            &tr!("o comando {alias} aponta para {}, que não existe", "the command {alias} points to {}, which does not exist", target.display()),
+            ts!("reinstale o pacote com ulpio install --force <pacote>", "reinstall the package with ulpio install --force <package>"),
         );
     }
     if let (Some(db), Ok(cat)) = (&db, &cat) {
@@ -133,13 +134,13 @@ pub async fn doctor(paths: &Paths, src: &CatalogSource, ui: &dyn Ui, sys: &dyn S
             let id = &row.id;
             let tap = db.get(id).map(|p| p.source.as_str()).filter(|s| *s != WINGET_SOURCE);
             if let (None, Some(tap)) = (&row.name, tap) {
-                r.warn(&format!("{id} vem da tap {tap}, que não está adicionada: não recebe atualizações"), &format!("ulpio tap add {tap}"));
+                r.warn(&tr!("{id} vem da tap {tap}, que não está adicionada: não recebe atualizações", "{id} comes from the tap {tap}, which is not added: it gets no updates"), &format!("ulpio tap add {tap}"));
             } else if row.name.is_none() {
-                r.warn(&format!("{id} não está mais no catálogo: não recebe atualizações"), &format!("ulpio remove {id} tira da lista"));
+                r.warn(&tr!("{id} não está mais no catálogo: não recebe atualizações", "{id} is no longer in the catalog: it gets no updates"), &tr!("ulpio remove {id} tira da lista", "ulpio remove {id} takes it off the list"));
             } else if !row.found {
                 r.warn(
-                    &format!("{id} está na lista, mas não foi encontrado no Windows"),
-                    &format!("ulpio install {id} instala de novo; ulpio remove {id} tira da lista"),
+                    &tr!("{id} está na lista, mas não foi encontrado no Windows", "{id} is on the list, but was not found in Windows"),
+                    &tr!("ulpio install {id} instala de novo; ulpio remove {id} tira da lista", "ulpio install {id} installs it again; ulpio remove {id} takes it off the list"),
                 );
             }
         }
@@ -147,8 +148,8 @@ pub async fn doctor(paths: &Paths, src: &CatalogSource, ui: &dyn Ui, sys: &dyn S
 
     let code = i32::from(r.errors > 0);
     ui.line(&match (r.errors, r.warnings) {
-        (0, 0) => ":: Tudo certo".to_string(),
-        (e, w) => format!(":: {}, {}", count(e, "erros"), count(w, "avisos")),
+        (0, 0) => ts!(":: Tudo certo", ":: All good").to_string(),
+        (e, w) => format!(":: {}, {}", count(e, ts!("erros", "errors")), count(w, ts!("avisos", "warnings"))),
     });
     Ok(code)
 }

@@ -1,5 +1,6 @@
 //! Plano e execução de desinstalações silenciosas.
 
+use crate::{tr, ts};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -65,7 +66,7 @@ pub fn plan_uninstall(e: &ArpEntry, installer_type: Option<&InstallerType>) -> R
         return Ok(UninstallAction::Portable);
     }
     if is_winget_portable(e) {
-        return Err("portátil instalado pelo winget (use winget uninstall --id <id>)".into());
+        return Err(ts!("portátil instalado pelo winget (use winget uninstall --id <id>)", "portable app installed by winget (use winget uninstall --id <id>)").into());
     }
     if e.uninstall.quiet.is_some() {
         return Ok(UninstallAction::Quiet { key: e.key() });
@@ -80,9 +81,9 @@ pub fn plan_uninstall(e: &ArpEntry, installer_type: Option<&InstallerType>) -> R
         return Ok(UninstallAction::Command { key: e.key(), switches: s.into() });
     }
     if e.uninstall.command.is_none() {
-        Err("entrada sem comando de desinstalação".into())
+        Err(ts!("entrada sem comando de desinstalação", "entry without an uninstall command").into())
     } else {
-        Err("sem desinstalação silenciosa conhecida para este instalador".into())
+        Err(ts!("sem desinstalação silenciosa conhecida para este instalador", "no known silent uninstall for this installer").into())
     }
 }
 
@@ -109,7 +110,7 @@ pub fn split_command(cmd: &str) -> Option<(PathBuf, String)> {
 
 /// Expande `%VAR%` (valores REG_EXPAND_SZ chegam crus do registro).
 fn expand_env(s: &str) -> Result<String, String> {
-    let unknown = || "variável de ambiente desconhecida no comando de desinstalação".to_string();
+    let unknown = || ts!("variável de ambiente desconhecida no comando de desinstalação", "unknown environment variable in the uninstall command").to_string();
     let mut out = String::new();
     let mut rest = s;
     while let Some(i) = rest.find('%') {
@@ -129,17 +130,17 @@ pub fn uninstall_command(
     info: Option<&UninstallInfo>,
     log: &Path,
 ) -> Result<(PathBuf, String), String> {
-    let gone = || "o app não está mais registrado".to_string();
+    let gone = || ts!("o app não está mais registrado", "the app is no longer registered").to_string();
     let parse = |c: &str| {
         let (prog, args) =
-            split_command(c).ok_or_else(|| format!("comando de desinstalação não reconhecido: {c}"))?;
+            split_command(c).ok_or_else(|| tr!("comando de desinstalação não reconhecido: {c}", "unrecognized uninstall command: {c}"))?;
         Ok::<_, String>((PathBuf::from(expand_env(&prog.to_string_lossy())?), args))
     };
     match &job.action {
-        UninstallAction::Portable => Err("desinstalação portátil não usa comando".into()),
-        UninstallAction::Msix { .. } => Err("desinstalação MSIX não usa comando".into()),
+        UninstallAction::Portable => Err(ts!("desinstalação portátil não usa comando", "a portable uninstall does not use a command").into()),
+        UninstallAction::Msix { .. } => Err(ts!("desinstalação MSIX não usa comando", "an MSIX uninstall does not use a command").into()),
         UninstallAction::Msi { product_code } if !is_guid(product_code) => {
-            Err(format!("código de produto inválido: {product_code}"))
+            Err(tr!("código de produto inválido: {product_code}", "invalid product code: {product_code}"))
         }
         UninstallAction::Msi { product_code } => Ok((
             super::msiexec_path(),
@@ -150,7 +151,7 @@ pub fn uninstall_command(
             parse(q)
         }
         UninstallAction::Command { switches, .. } if !KNOWN_UNINSTALL_SWITCHES.contains(&switches.as_str()) => {
-            Err("switches de desinstalação não permitidos".into())
+            Err(ts!("switches de desinstalação não permitidos", "uninstall switches not allowed").into())
         }
         UninstallAction::Command { switches, .. } => {
             let c = info.ok_or_else(gone)?.command.as_deref().ok_or_else(gone)?;

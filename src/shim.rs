@@ -6,6 +6,7 @@
 //! caminho do exe real: rodando com outro nome, o ulpio só repassa a linha de comando, a
 //! entrada/saída e o código de saída.
 
+use crate::tr;
 use std::path::{Path, PathBuf};
 
 /// Extensão do arquivo com o caminho do exe real, ao lado do atalho.
@@ -61,7 +62,8 @@ pub fn run_shim(target: &Path, tail: &str) -> i32 {
     match run_waiting(cmd) {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("ulpio: não foi possível executar {}: {e}", target.display());
+            crate::lang::init(); // o `main` ainda não escolheu o idioma
+            eprintln!("{}", tr!("ulpio: não foi possível executar {}: {e}", "ulpio: could not run {}: {e}", target.display()));
             1
         }
     }

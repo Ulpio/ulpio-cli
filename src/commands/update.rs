@@ -2,6 +2,7 @@
 //! reinstala por cima os pacotes desatualizados, no mesmo escopo da instalação existente.
 //! O próprio ulpio é atualizado antes, pelo `main` ([`crate::selfupdate::before_update`]).
 
+use crate::{tr, ts};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -32,9 +33,15 @@ use crate::ui::Ui;
 use crate::version::is_outdated;
 
 /// Texto para versão instalada desconhecida (mesmo em `list` e `info`).
-pub const UNKNOWN_VERSION: &str = "versão desconhecida";
+pub const UNKNOWN_VERSION: crate::lang::Text = crate::lang::Text::new(
+    "versão desconhecida",
+    "unknown version",
+);
 
-const FIRST_RUN_PROMPT: &str = "Incluir todos os programas do PC nas atualizações em massa? [s/N]";
+const FIRST_RUN_PROMPT: crate::lang::Text = crate::lang::Text::new(
+    "Incluir todos os programas do PC nas atualizações em massa? [s/N]",
+    "Include every program on this PC when updating everything? [y/N]",
+);
 
 #[derive(Debug, Clone, clap::Args)]
 pub struct UpdateArgs {
@@ -102,7 +109,7 @@ pub async fn update(
         // O `main` já cuidou do próprio Ulpio. Só ele citado não é pedido para atualizar tudo.
         args.pkgs.retain(|p| !is_ulpio(p));
         if args.pkgs.is_empty() {
-            ui.line(":: Nada para atualizar");
+            ui.line(ts!(":: Nada para atualizar", ":: Nothing to update"));
             return Ok(0);
         }
     }
@@ -113,7 +120,7 @@ pub async fn update(
     let cfg_file = paths.config_file();
     let mut cfg = Config::load(&cfg_file)?;
     if !cfg.first_run_asked && !args.yes && args.pkgs.is_empty() && ui.interactive() {
-        cfg.update_scope = if ui.confirm_default_no(FIRST_RUN_PROMPT) { UpdateScope::All } else { UpdateScope::Ulpio };
+        cfg.update_scope = if ui.confirm_default_no(&FIRST_RUN_PROMPT) { UpdateScope::All } else { UpdateScope::Ulpio };
         cfg.first_run_asked = true;
         cfg.save(&cfg_file)?;
     }
@@ -180,11 +187,11 @@ pub async fn update(
         let (job, default_loc) = match select_installer_for(&m, host_arch(), Some(scope), Some(tech)) {
             Ok(inst) => {
                 if !o.managed && !o.named && inst.require_explicit_upgrade {
-                    skipped.push(format!("{id}: se atualiza sozinho"));
+                    skipped.push(tr!("{id}: se atualiza sozinho", "{id}: updates itself"));
                     continue;
                 }
                 if inst.denies_upgrade {
-                    let reason = format!("o instalador não atualiza por cima; rode ulpio remove {id} e ulpio install {id}");
+                    let reason = tr!("o instalador não atualiza por cima; rode ulpio remove {id} e ulpio install {id}", "the installer cannot update over the old version; run ulpio remove {id} and ulpio install {id}");
                     if o.named {
                         failures.push((id, reason, None));
                     } else {
@@ -201,7 +208,7 @@ pub async fn update(
             }
             // Na atualização em massa, falta de instalador compatível com a instalação é pulo, não falha.
             Err(SelectError::NoInstallerForScope(s)) if !o.named => {
-                skipped.push(format!("{id}: sem instalador para o escopo {s}"));
+                skipped.push(tr!("{id}: sem instalador para o escopo {s}", "{id}: no installer for the {s} scope"));
                 continue;
             }
             Err(e @ SelectError::NoInstallerForTech(_)) if !o.named => {
@@ -219,7 +226,7 @@ pub async fn update(
         };
         // Portátil antigo: só se o latest ainda for portátil (instalado por usuário, sem UAC).
         if o.installed.is_none() && (job.elevated || !matches!(job.action, JobAction::Portable { .. })) {
-            skipped.push(format!("{id}: não encontrado no sistema"));
+            skipped.push(tr!("{id}: não encontrado no sistema", "{id}: not found on the system"));
             continue;
         }
         let running = running.get_or_insert_with(|| sys.running_executables());
@@ -231,7 +238,7 @@ pub async fn update(
         job.auto_pin = false;
         let mut line = format!(
             "  {id}  {} → {}{} [{}]",
-            o.installed.as_deref().unwrap_or(UNKNOWN_VERSION),
+            o.installed.as_deref().unwrap_or(&UNKNOWN_VERSION),
             job.version,
             via_winget(&job),
             if job.elevated { "admin" } else { "user" }
@@ -248,9 +255,9 @@ pub async fn update(
 
     if planned.is_empty() && failures.is_empty() {
         let nothing = args.pkgs.is_empty() && db.packages.is_empty() && cfg.update_scope == UpdateScope::Ulpio;
-        ui.line(":: Nada para atualizar");
+        ui.line(ts!(":: Nada para atualizar", ":: Nothing to update"));
         if nothing {
-            ui.line(crate::commands::list::NOTHING_MANAGED);
+            ui.line(&crate::commands::list::NOTHING_MANAGED);
         }
         for s in &skipped {
             ui.line(&format!("  = {s}"));
@@ -262,7 +269,7 @@ pub async fn update(
         dry_run: args.dry_run,
         concurrency: cfg.concurrency(),
         ignore_hash: ignore_set(args.ignore_hash.as_deref(), &planned),
-        done_verb: "atualizados",
+        done_verb: ts!("atualizados", "updated"),
         hint_command: Some("update"),
         previous,
     };
@@ -352,25 +359,24 @@ fn cheap_checks(
     for t in targets {
         let id = &t.id;
         if t.pinned {
-            skipped.push(format!("{id}: fixado (ulpio unpin {id} para liberar)"));
+            skipped.push(tr!("{id}: fixado (ulpio unpin {id} para liberar)", "{id}: pinned (ulpio unpin {id} to release it)"));
             continue;
         }
         if !t.managed && !t.named && KNOWN_SELF_UPDATING.iter().any(|k| k.eq_ignore_ascii_case(id)) {
-            skipped.push(format!("{id}: se atualiza sozinho"));
+            skipped.push(tr!("{id}: se atualiza sozinho", "{id}: updates itself"));
             continue;
         }
         let Some(pkg) = cat.find_by_id(id)? else {
             // `detect_all` pode trazer um ID de marcador `UlpioPackageId` fora do catálogo.
             if t.managed || t.named {
-                skipped.push(format!("{id}: não encontrado no catálogo"));
+                skipped.push(tr!("{id}: não encontrado no catálogo", "{id}: not found in the catalog"));
             }
             continue;
         };
         if let Some(m) = db.get(id)
             && !m.source.eq_ignore_ascii_case(pkg.source())
         {
-            skipped.push(format!(
-                "{id}: instalado de {}, mas agora vem de {}; ulpio install --force {id} aceita a troca",
+            skipped.push(tr!("{id}: instalado de {}, mas agora vem de {}; ulpio install --force {id} aceita a troca", "{id}: installed from {}, but it now comes from {}; ulpio install --force {id} accepts the change",
                 m.source,
                 pkg.source()
             ));
@@ -379,8 +385,8 @@ fn cheap_checks(
         if !t.managed && let Some(tap) = &pkg.tap {
             failures.push((
                 pkg.id.clone(),
-                format!("vem da tap {tap} e não é gerenciado pelo Ulpio"),
-                Some(format!("ulpio install {id} passa a gerenciá-lo")),
+                tr!("vem da tap {tap} e não é gerenciado pelo Ulpio", "comes from the tap {tap} and is not managed by Ulpio"),
+                Some(tr!("ulpio install {id} passa a gerenciá-lo", "ulpio install {id} starts managing it")),
             ));
             continue;
         }
@@ -393,9 +399,9 @@ fn cheap_checks(
                 continue;
             }
             if t.named {
-                failures.push((pkg.id.clone(), "não está instalado (use ulpio install)".into(), None));
+                failures.push((pkg.id.clone(), ts!("não está instalado (use ulpio install)", "is not installed (use ulpio install)").into(), None));
             } else {
-                skipped.push(format!("{id}: não encontrado no sistema"));
+                skipped.push(tr!("{id}: não encontrado no sistema", "{id}: not found on the system"));
             }
             continue;
         };
@@ -415,7 +421,7 @@ fn cheap_checks(
                 Some(true) => v.to_string(),
                 Some(false) => continue,
                 None => {
-                    skipped.push(format!("{id}: versão não comparável ({v} / {latest})"));
+                    skipped.push(tr!("{id}: versão não comparável ({v} / {latest})", "{id}: versions cannot be compared ({v} / {latest})"));
                     continue;
                 }
             },

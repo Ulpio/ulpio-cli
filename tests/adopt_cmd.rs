@@ -234,7 +234,7 @@ async fn empty_list_is_not_reported_as_up_to_date() {
     let sys = sys_with(vec![entry("sqlite-code", "3.40.0", Scope::User)]);
     let ui = MemUi::yes();
     outdated(&e.paths, &e.src, false, &ui, &sys).await.unwrap();
-    assert_eq!(ui.text(), NOTHING_MANAGED);
+    assert_eq!(ui.text(), &*NOTHING_MANAGED);
     let ui = MemUi::yes();
     outdated(&e.paths, &e.src, true, &ui, &sys).await.unwrap();
     assert_eq!(ui.text(), "[]");

@@ -1,5 +1,6 @@
 //! Manifests do winget: busca (`versionData` → `rP`), verificação de SHA256, cache e parse.
 
+use crate::{tr, ts};
 use std::path::{Component, Path};
 
 use anyhow::{Context, Result, bail};
@@ -74,17 +75,16 @@ async fn fetch_version_data(client: &reqwest::Client, src: &CatalogSource, pkg: 
     // `packages.hash` do índice é o SHA256 do arquivo versionData bruto.
     let got = Sha256::digest(&bytes);
     if got.as_slice() != pkg.hash {
-        bail!(
-            "SHA256 do versionData diverge do índice: esperado {}, obtido {}",
+        bail!(tr!("SHA256 do versionData diverge do índice: esperado {}, obtido {}", "versionData SHA256 does not match the index: expected {}, got {}",
             hex::encode(pkg.hash),
             hex::encode(got)
-        );
+        ));
     }
-    mszip::decompress(&bytes).with_context(|| format!("decodificando {url}"))
+    mszip::decompress(&bytes).with_context(|| tr!("decodificando {url}", "decoding {url}"))
 }
 
 fn parse_version_data(yaml: &[u8]) -> Result<VersionData> {
-    std::str::from_utf8(yaml).map_err(Into::into).and_then(crate::yaml::from_str).context("versionData inválido")
+    std::str::from_utf8(yaml).map_err(Into::into).and_then(crate::yaml::from_str).context(ts!("versionData inválido", "invalid versionData"))
 }
 
 fn find_entry(yaml: &[u8], pkg: &CatalogPackage) -> Result<VersionEntry> {
@@ -92,10 +92,10 @@ fn find_entry(yaml: &[u8], pkg: &CatalogPackage) -> Result<VersionEntry> {
     let Some(i) = vd.entries.iter().position(|e| e.v.eq_ignore_ascii_case(&pkg.latest_version)) else {
         let mut known = newest_first(&vd);
         known.truncate(5);
-        bail!("a versão {} não existe no catálogo; as mais novas: {}", pkg.latest_version, known.join(", "));
+        bail!(tr!("a versão {} não existe no catálogo; as mais novas: {}", "version {} is not in the catalog; the newest ones: {}", pkg.latest_version, known.join(", ")));
     };
     let e = vd.entries.into_iter().nth(i).expect("posição achada acima");
-    Ok(VersionEntry { version: e.v, rel_path: e.rp, sha256: parse_sha(&e.s256h).context("s256H inválido")?, yaml: None })
+    Ok(VersionEntry { version: e.v, rel_path: e.rp, sha256: parse_sha(&e.s256h).context(ts!("s256H inválido", "invalid s256H"))?, yaml: None })
 }
 
 /// Baixa o manifest (`{base}/{rel_path}`), confere o SHA256 e guarda em `manifest_cache()/{rel_path}`.
@@ -121,7 +121,7 @@ pub async fn fetch_manifest(
     let bytes = crate::net::get_bytes(client, &url).await?;
     let got = Sha256::digest(&bytes);
     if got.as_slice() != e.sha256 {
-        bail!("SHA256 do manifest diverge: esperado {}, obtido {}", hex::encode(e.sha256), hex::encode(got));
+        bail!(tr!("SHA256 do manifest diverge: esperado {}, obtido {}", "manifest SHA256 mismatch: expected {}, got {}", hex::encode(e.sha256), hex::encode(got)));
     }
     let m = parse_bytes(&bytes)?;
     // O cache é só atalho: falhar ao gravá-lo (antivírus, disco, outro processo) não derruba o pacote.
@@ -145,22 +145,22 @@ fn write_cache(cached: &Path, bytes: &[u8]) -> std::io::Result<()> {
 fn check_rel_path(p: &str) -> Result<()> {
     let ok = !p.is_empty() && Path::new(p).components().all(|c| matches!(c, Component::Normal(_)));
     if !ok || p.contains('\\') || p.contains(':') {
-        bail!("caminho de manifest inválido: {p}");
+        bail!(tr!("caminho de manifest inválido: {p}", "invalid manifest path: {p}"));
     }
     Ok(())
 }
 
 fn parse_sha(s: &str) -> Result<[u8; 32]> {
-    let v = hex::decode(s.trim()).context("hex inválido")?;
-    v.try_into().map_err(|_| anyhow::anyhow!("SHA256 deve ter 32 bytes"))
+    let v = hex::decode(s.trim()).context(ts!("hex inválido", "invalid hex"))?;
+    v.try_into().map_err(|_| anyhow::anyhow!(tr!("SHA256 deve ter 32 bytes", "SHA256 must be 32 bytes long")))
 }
 
 fn parse_bytes(b: &[u8]) -> Result<Manifest> {
-    parse_manifest(std::str::from_utf8(b).context("manifest não é UTF-8")?)
+    parse_manifest(std::str::from_utf8(b).context(ts!("manifest não é UTF-8", "the manifest is not UTF-8"))?)
 }
 
 pub fn parse_manifest(yaml: &str) -> Result<Manifest> {
-    crate::yaml::from_str(yaml).context("manifest inválido")
+    crate::yaml::from_str(yaml).context(ts!("manifest inválido", "invalid manifest"))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -510,26 +510,26 @@ impl Manifest {
         self.installers
             .iter()
             .enumerate()
-            .map(|(n, i)| self.resolve(i).map_err(|r| format!("instalador #{}: {r}", n + 1)))
+            .map(|(n, i)| self.resolve(i).map_err(|r| tr!("instalador #{}: {r}", "installer #{}: {r}", n + 1)))
             .collect()
     }
 
     fn resolve(&self, i: &Installer) -> Result<EffectiveInstaller, String> {
         let arch = match i.architecture.as_deref() {
-            None => return Err("sem Architecture".into()),
-            Some(a) => Arch::parse(a).ok_or_else(|| format!("arquitetura desconhecida '{a}'"))?,
+            None => return Err(ts!("sem Architecture", "no Architecture").into()),
+            Some(a) => Arch::parse(a).ok_or_else(|| tr!("arquitetura desconhecida '{a}'", "unknown architecture '{a}'"))?,
         };
         let installer_type = i
             .installer_type
             .clone()
             .or_else(|| self.installer_type.clone())
-            .ok_or("sem InstallerType")?;
-        let url = i.installer_url.clone().ok_or("sem InstallerUrl")?;
+            .ok_or(ts!("sem InstallerType", "no InstallerType"))?;
+        let url = i.installer_url.clone().ok_or(ts!("sem InstallerUrl", "no InstallerUrl"))?;
         let sha256 = i
             .installer_sha256
             .as_deref()
             .and_then(|s| parse_sha(s).ok())
-            .ok_or("InstallerSha256 inválido")?;
+            .ok_or(ts!("InstallerSha256 inválido", "invalid InstallerSha256"))?;
         let sw = |f: fn(&InstallerSwitches) -> &Option<String>| {
             i.installer_switches
                 .as_ref()

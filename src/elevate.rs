@@ -5,6 +5,7 @@
 //! `Request { job_id, work }` (instalação ou desinstalação) → `Response { job_id, outcome }`.
 //! As respostas podem chegar fora de ordem; o cliente as casa pelo `job_id`.
 
+use crate::{tr, ts};
 use std::collections::HashMap;
 use std::io::Read;
 use std::os::windows::ffi::OsStrExt;
@@ -50,7 +51,10 @@ const EXIT_POLL: Duration = Duration::from_millis(250);
 /// nunca personificá-lo (o cliente aqui é o processo elevado).
 const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
 const FILE_SHARE_READ: u32 = 0x0000_0001;
-pub const CHANGED_AFTER_DOWNLOAD: &str = "arquivo alterado após download";
+pub const CHANGED_AFTER_DOWNLOAD: crate::lang::Text = crate::lang::Text::new(
+    "arquivo alterado após download",
+    "file changed after the download",
+);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Request {
@@ -64,8 +68,14 @@ pub enum Work {
     Uninstall(UninstallJob),
 }
 
-pub const INVALID_UNINSTALL: &str = "requisição de desinstalação inválida para o helper elevado";
-pub const INVALID_INSTALL: &str = "requisição de instalação inválida para o helper elevado";
+pub const INVALID_UNINSTALL: crate::lang::Text = crate::lang::Text::new(
+    "requisição de desinstalação inválida para o helper elevado",
+    "invalid uninstall request for the elevated helper",
+);
+pub const INVALID_INSTALL: crate::lang::Text = crate::lang::Text::new(
+    "requisição de instalação inválida para o helper elevado",
+    "invalid install request for the elevated helper",
+);
 
 /// MSIX é por usuário: nunca no helper. Um job do winget só passa com ID e versão válidos
 /// (a linha de comando é montada pelo `exec::winget`, nunca vem do pipe).
@@ -98,18 +108,24 @@ pub struct Response {
 }
 
 /// Mostrado antes de abrir o UAC, que pode aparecer só piscando na barra de tarefas.
-pub const WAITING_UAC: &str = ":: aguardando a permissão de administrador na janela do Windows...";
+pub const WAITING_UAC: crate::lang::Text = crate::lang::Text::new(
+    ":: aguardando a permissão de administrador na janela do Windows...",
+    ":: waiting for administrator permission in the Windows prompt...",
+);
 /// Mostrado uma vez no resumo quando o UAC foi recusado.
-pub const ELEVATION_HINT: &str = "dica: rode o mesmo comando de novo e aceite a janela do Windows para fazer o que faltou";
+pub const ELEVATION_HINT: crate::lang::Text = crate::lang::Text::new(
+    "dica: rode o mesmo comando de novo e aceite a janela do Windows para fazer o que faltou",
+    "tip: run the same command again and accept the Windows prompt to do what is left",
+);
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ElevationError {
     /// O usuário recusou o UAC ou a janela expirou sem resposta.
-    #[error("permissão de administrador negada")]
+    #[error("{}", crate::ts!("permissão de administrador negada", "administrator permission denied"))]
     Denied,
-    #[error("falha ao iniciar o helper elevado: {0}")]
+    #[error("{msg}: {0}", msg = crate::ts!("falha ao iniciar o helper elevado", "could not start the elevated helper"))]
     Failed(String),
-    #[error("o helper elevado não conectou em 120 s")]
+    #[error("{}", crate::ts!("o helper elevado não conectou em 120 s", "the elevated helper did not connect within 120 s"))]
     Timeout,
 }
 
@@ -137,14 +153,14 @@ impl Executor for LocalExecutor {
         let paths = self.paths.clone();
         tokio::task::spawn_blocking(move || execute_blocking(&paths, &job, &file, verify_hash))
             .await
-            .unwrap_or_else(|e| InstallOutcome::Failed { code: None, reason: format!("falha interna na instalação: {e}") })
+            .unwrap_or_else(|e| InstallOutcome::Failed { code: None, reason: tr!("falha interna na instalação: {e}", "internal failure during the installation: {e}") })
     }
 
     async fn uninstall(&self, job: UninstallJob) -> InstallOutcome {
         let paths = self.paths.clone();
         tokio::task::spawn_blocking(move || run_uninstall(&paths, &job))
             .await
-            .unwrap_or_else(|e| InstallOutcome::Failed { code: None, reason: format!("falha interna na desinstalação: {e}") })
+            .unwrap_or_else(|e| InstallOutcome::Failed { code: None, reason: tr!("falha interna na desinstalação: {e}", "internal failure during the uninstallation: {e}") })
     }
 }
 
@@ -159,7 +175,7 @@ fn execute_blocking(paths: &Paths, job: &InstallJob, file: &Path, verify_hash: b
             Err(e) => {
                 return InstallOutcome::Failed {
                     code: None,
-                    reason: format!("não foi possível abrir o arquivo baixado: {e}"),
+                    reason: tr!("não foi possível abrir o arquivo baixado: {e}", "could not open the downloaded file: {e}"),
                 };
             }
         };
@@ -169,7 +185,7 @@ fn execute_blocking(paths: &Paths, job: &InstallJob, file: &Path, verify_hash: b
             Err(e) => {
                 return InstallOutcome::Failed {
                     code: None,
-                    reason: format!("não foi possível verificar o arquivo baixado: {e}"),
+                    reason: tr!("não foi possível verificar o arquivo baixado: {e}", "could not verify the downloaded file: {e}"),
                 };
             }
         }
@@ -280,22 +296,22 @@ impl ElevatedExecutor {
     async fn send(&self, job_id: u64, work: Work) -> InstallOutcome {
         let mut line = match serde_json::to_string(&Request { job_id, work }) {
             Ok(l) => l,
-            Err(e) => return lost(&format!("falha ao serializar o job: {e}")),
+            Err(e) => return lost(&tr!("falha ao serializar o job: {e}", "could not serialize the job: {e}")),
         };
         line.push('\n');
         let (tx, rx) = oneshot::channel();
         {
             let mut g = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             if g.closed {
-                return lost("o helper elevado não está mais disponível");
+                return lost(ts!("o helper elevado não está mais disponível", "the elevated helper is no longer available"));
             }
             g.waiting.insert(job_id, tx);
         }
         if self.out.send(line).is_err() {
             self.pending.lock().unwrap_or_else(|e| e.into_inner()).waiting.remove(&job_id);
-            return lost("o helper elevado não está mais disponível");
+            return lost(ts!("o helper elevado não está mais disponível", "the elevated helper is no longer available"));
         }
-        rx.await.unwrap_or_else(|_| lost("conexão com o helper elevado perdida"))
+        rx.await.unwrap_or_else(|_| lost(ts!("conexão com o helper elevado perdida", "lost the connection to the elevated helper")))
     }
 }
 
@@ -337,7 +353,7 @@ where
             });
             let outcome = inner.await.unwrap_or_else(|e| InstallOutcome::Failed {
                 code: None,
-                reason: format!("falha interna no helper elevado: {e}"),
+                reason: tr!("falha interna no helper elevado: {e}", "internal failure in the elevated helper: {e}"),
             });
             let _ = tx.send(Response { job_id, outcome });
         });
@@ -352,10 +368,10 @@ where
 /// Raiz de dados repassada ao helper: precisa ser absoluta e existir como diretório.
 pub fn validate_root(root: &Path) -> anyhow::Result<()> {
     if !root.is_absolute() {
-        bail!("raiz de dados não é um caminho absoluto: {}", root.display());
+        bail!(tr!("raiz de dados não é um caminho absoluto: {}", "the data root is not an absolute path: {}", root.display()));
     }
     if !root.is_dir() {
-        bail!("raiz de dados não existe: {}", root.display());
+        bail!(tr!("raiz de dados não existe: {}", "the data root does not exist: {}", root.display()));
     }
     Ok(())
 }
@@ -365,19 +381,19 @@ pub fn validate_root(root: &Path) -> anyhow::Result<()> {
 /// (`ULPIO_HOME`) e, com elevação por outra conta, nem o mesmo `%LOCALAPPDATA%`.
 pub async fn run_elevated_helper(pipe_name: &str, root: PathBuf) -> anyhow::Result<()> {
     if !pipe_name.starts_with(PIPE_PREFIX) {
-        bail!("nome de pipe inválido");
+        bail!(tr!("nome de pipe inválido", "invalid pipe name"));
     }
     validate_root(&root)?;
     let client = ClientOptions::new()
         .security_qos_flags(SECURITY_IDENTIFICATION)
         .open(pipe_name)
-        .context("não foi possível conectar ao pipe do ulpio")?;
+        .context(ts!("não foi possível conectar ao pipe do ulpio", "could not connect to the ulpio pipe"))?;
     let mut server_pid = 0u32;
     unsafe { GetNamedPipeServerProcessId(HANDLE(client.as_raw_handle()), &mut server_pid) }
-        .context("não foi possível identificar o servidor do pipe")?;
+        .context(ts!("não foi possível identificar o servidor do pipe", "could not identify the pipe server"))?;
     let parent = parent_pid()?;
     if server_pid != parent {
-        bail!("o servidor do pipe não é o processo pai; encerrando sem executar nada");
+        bail!(tr!("o servidor do pipe não é o processo pai; encerrando sem executar nada", "the pipe server is not the parent process; exiting without running anything"));
     }
     serve_requests(client, Arc::new(LocalExecutor::new(Paths::with_root(root)))).await
 }
@@ -405,7 +421,7 @@ fn parent_pid() -> anyhow::Result<u32> {
             return Ok(e.th32ParentProcessID);
         }
         if unsafe { Process32NextW(snap.0, &mut e) }.is_err() {
-            bail!("processo pai não encontrado");
+            bail!(tr!("processo pai não encontrado", "parent process not found"));
         }
     }
 }
@@ -434,7 +450,7 @@ fn launch_runas(exe: &Path, params: &str) -> Result<OwnedHandle, ElevationError>
     }
     match r {
         Ok(()) if !info.hProcess.is_invalid() => Ok(OwnedHandle(info.hProcess)),
-        Ok(()) => Err(ElevationError::Failed("o processo elevado não foi criado".into())),
+        Ok(()) => Err(ElevationError::Failed(ts!("o processo elevado não foi criado", "the elevated process was not created").into())),
         Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => Err(ElevationError::Denied),
         Err(e) => Err(ElevationError::Failed(e.message())),
     }
@@ -481,8 +497,8 @@ pub fn helper_params(pipe_name: &str, root: &Path) -> Result<String, ElevationEr
     validate_root(root).map_err(|e| ElevationError::Failed(e.to_string()))?;
     let root = root
         .to_str()
-        .ok_or_else(|| ElevationError::Failed("raiz de dados com caracteres não Unicode".into()))?;
-    Ok(format!("__elevated --pipe {} --root {}", quote_arg(pipe_name), quote_arg(root)))
+        .ok_or_else(|| ElevationError::Failed(ts!("raiz de dados com caracteres não Unicode", "the data root has non-Unicode characters").into()))?;
+    Ok(format!("__elevated --pipe {} --root {} --lang {}", quote_arg(pipe_name), quote_arg(root), crate::lang::current().as_str()))
 }
 
 /// `true` se o token do processo atual está elevado; qualquer erro conta como não elevado.
@@ -518,11 +534,11 @@ pub async fn start_elevated(root: &Path) -> Result<ElevatedExecutor, ElevationEr
         .max_instances(1)
         .reject_remote_clients(true)
         .create(&name)
-        .map_err(|e| fail(format!("não foi possível criar o pipe: {e}")))?;
-    let exe = std::env::current_exe().map_err(|e| fail(format!("executável atual desconhecido: {e}")))?;
+        .map_err(|e| fail(tr!("não foi possível criar o pipe: {e}", "could not create the pipe: {e}")))?;
+    let exe = std::env::current_exe().map_err(|e| fail(tr!("executável atual desconhecido: {e}", "unknown current executable: {e}")))?;
     let proc = tokio::task::spawn_blocking(move || launch_runas(&exe, &params))
         .await
-        .map_err(|e| fail(format!("falha interna: {e}")))??;
+        .map_err(|e| fail(tr!("falha interna: {e}", "internal failure: {e}")))??;
     let child_pid = unsafe { GetProcessId(proc.0) };
 
     {
@@ -534,13 +550,13 @@ pub async fn start_elevated(root: &Path) -> Result<ElevatedExecutor, ElevationEr
             tokio::select! {
                 biased;
                 r = &mut connect => {
-                    r.map_err(|e| fail(format!("falha na conexão do pipe: {e}")))?;
+                    r.map_err(|e| fail(tr!("falha na conexão do pipe: {e}", "pipe connection failed: {e}")))?;
                     break;
                 }
                 _ = &mut deadline => return Err(ElevationError::Timeout),
                 _ = tokio::time::sleep(EXIT_POLL) => {
                     if unsafe { WaitForSingleObject(proc.0, 0) } == WAIT_OBJECT_0 {
-                        return Err(fail("o helper elevado encerrou antes de conectar".into()));
+                        return Err(fail(ts!("o helper elevado encerrou antes de conectar", "the elevated helper exited before connecting").into()));
                     }
                 }
             }
@@ -550,9 +566,9 @@ pub async fn start_elevated(root: &Path) -> Result<ElevatedExecutor, ElevationEr
     // Quem conectou tem de ser o processo que acabamos de abrir.
     let mut client_pid = 0u32;
     unsafe { GetNamedPipeClientProcessId(HANDLE(server.as_raw_handle()), &mut client_pid) }
-        .map_err(|e| fail(format!("não foi possível identificar o cliente do pipe: {e}")))?;
+        .map_err(|e| fail(tr!("não foi possível identificar o cliente do pipe: {e}", "could not identify the pipe client: {e}")))?;
     if child_pid == 0 || client_pid != child_pid {
-        return Err(fail("um processo inesperado conectou ao pipe".into()));
+        return Err(fail(ts!("um processo inesperado conectou ao pipe", "an unexpected process connected to the pipe").into()));
     }
     Ok(ElevatedExecutor::from_stream(server))
 }

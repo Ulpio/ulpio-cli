@@ -1,5 +1,6 @@
 //! Pipeline comum a `install` e `update`: mostra o plano, confirma, baixa, instala e resume.
 
+use crate::{tr, ts};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -112,7 +113,7 @@ impl ProgressSink for Tee<'_> {
             && matches!(self.planned[idx].job.action, JobAction::Portable { .. })
             && let Err(e) = self.register(&self.planned[idx])
         {
-            self.arp_warnings.lock().unwrap().push(format!("aviso: não foi possível registrar {id} no Windows: {e:#}"));
+            self.arp_warnings.lock().unwrap().push(tr!("aviso: não foi possível registrar {id} no Windows: {e:#}", "warning: could not register {id} in Windows: {e:#}"));
         }
         if let (JobResult::Installed { reboot, .. }, Some(idx)) = (r, idx)
             && let Err(e) = self.hook.installed(&self.planned[idx], *reboot)
@@ -135,8 +136,8 @@ pub fn via_winget(job: &InstallJob) -> &'static str {
 fn stage_name(s: Stage) -> &'static str {
     match s {
         Stage::Download => "download",
-        Stage::Elevation => "elevação",
-        Stage::Install => "instalação",
+        Stage::Elevation => ts!("elevação", "elevation"),
+        Stage::Install => ts!("instalação", "install"),
     }
 }
 
@@ -204,7 +205,7 @@ pub async fn execute(
     // O winget confere o hash por conta própria: `--ignore-hash` citando o pacote não vale.
     for p in &planned {
         if matches!(p.job.action, JobAction::Winget { .. }) && opts.ignore_hash.remove(&p.job.package_id.to_lowercase()) {
-            ui.line(&format!("aviso: --ignore-hash não vale para {} (instalado pelo winget)", p.job.package_id));
+            ui.line(&tr!("aviso: --ignore-hash não vale para {} (instalado pelo winget)", "warning: --ignore-hash does not apply to {} (installed by winget)", p.job.package_id));
         }
     }
 
@@ -223,8 +224,8 @@ pub async fn execute(
         if opts.dry_run {
             return Ok(RunOutcome { code: i32::from(!failures.is_empty()), cancelled: false });
         }
-        if !opts.yes && !ui.confirm("Continuar? [S/n]") {
-            ui.line("Cancelado.");
+        if !opts.yes && !ui.confirm(ts!("Continuar? [S/n]", "Continue? [Y/n]")) {
+            ui.line(ts!("Cancelado.", "Cancelled."));
             return Ok(RunOutcome { code: 1, cancelled: true });
         }
     }
@@ -242,11 +243,11 @@ pub async fn execute(
         let jobs: Vec<InstallJob> = planned.iter().map(|p| p.job.clone()).collect();
         let local: Arc<dyn Executor> = sys.local_executor(paths);
         let elevated: Result<Arc<dyn Executor>, ElevationError> = if !jobs.iter().any(|j| j.elevated) {
-            Err(ElevationError::Failed("nenhum job exige elevação".into()))
+            Err(ElevationError::Failed(ts!("nenhum job exige elevação", "no job needs elevation").into()))
         } else if already_elevated {
             Ok(local.clone())
         } else {
-            ui.line(WAITING_UAC);
+            ui.line(&WAITING_UAC);
             sys.start_elevated(&paths.root).await
         };
         // Sem a permissão, o que precisa dela nem é baixado.
@@ -311,10 +312,10 @@ pub async fn execute(
                     }
                     if reboot {
                         rebooting.push(id.clone());
-                        line.push_str(" (reinicialização necessária)");
+                        line.push_str(ts!(" (reinicialização necessária)", " (restart required)"));
                     }
                     if hash_ignored {
-                        line.push_str(" (hash ignorado)");
+                        line.push_str(ts!(" (hash ignorado)", " (hash ignored)"));
                     }
                     installed_lines.push(line);
                 }
@@ -342,10 +343,9 @@ pub async fn execute(
         }
         if portable_installed {
             match sys.ensure_on_path(&paths.bin_dir()) {
-                Ok(true) => ui.line("PATH atualizado: abra um novo terminal para usar os comandos instalados."),
+                Ok(true) => ui.line(ts!("PATH atualizado: abra um novo terminal para usar os comandos instalados.", "PATH updated: open a new terminal to use the installed commands.")),
                 Ok(false) => {}
-                Err(e) => ui.line(&format!(
-                    "aviso: não foi possível adicionar {} ao PATH: {e:#}",
+                Err(e) => ui.line(&tr!("aviso: não foi possível adicionar {} ao PATH: {e:#}", "warning: could not add {} to the PATH: {e:#}",
                     paths.bin_dir().display()
                 )),
             }
@@ -356,25 +356,22 @@ pub async fn execute(
         ui.line(l);
     }
     for id in &no_trace {
-        ui.line(&format!(
-            "aviso: o instalador de {id} terminou sem erro, mas o app não apareceu em Apps & Features; confira se ele foi instalado"
+        ui.line(&tr!("aviso: o instalador de {id} terminou sem erro, mas o app não apareceu em Apps & Features; confira se ele foi instalado", "warning: the installer of {id} finished without errors, but the app did not show up in Apps & Features; check whether it was installed"
         ));
     }
     for id in &not_updated {
-        ui.line(&format!(
-            "aviso: o instalador de {id} terminou sem erro, mas o Windows ainda mostra a versão {}; feche o app e tente de novo, ou use ulpio pin {id}",
+        ui.line(&tr!("aviso: o instalador de {id} terminou sem erro, mas o Windows ainda mostra a versão {}; feche o app e tente de novo, ou use ulpio pin {id}", "warning: the installer of {id} finished without errors, but Windows still shows version {}; close the app and try again, or use ulpio pin {id}",
             opts.previous[&id.to_lowercase()]
         ));
     }
     report_problems(ui, &failures[shown_failures..], if skipped_shown { &[] } else { &skipped });
     if denied {
-        ui.line(ELEVATION_HINT);
+        ui.line(&ELEVATION_HINT);
     }
-    ui.line(&format!(
-        ":: Pronto: {}, {}, {} ({:.1}s)",
+    ui.line(&tr!(":: Pronto: {}, {}, {} ({:.1}s)", ":: Done: {}, {}, {} ({:.1}s)",
         count(installed_count, opts.done_verb),
-        count(failures.len(), "falhas"),
-        count(skipped.len(), "pulados"),
+        count(failures.len(), ts!("falhas", "failures")),
+        count(skipped.len(), ts!("pulados", "skipped")),
         started.elapsed().as_secs_f32()
     ));
     Ok(RunOutcome { code: i32::from(!failures.is_empty()), cancelled: false })
@@ -387,7 +384,7 @@ fn report_problems(ui: &dyn Ui, failures: &[(String, String, Option<String>)], s
     for (name, reason, hint) in failures {
         ui.line(&format!("  ! {name}: {reason}"));
         if let Some(h) = hint {
-            ui.line(&format!("      dica: {h}"));
+            ui.line(&tr!("      dica: {h}", "      tip: {h}"));
         }
     }
 }

@@ -1,5 +1,6 @@
 //! Resolução de nomes digitados pelo usuário para pacotes do catálogo.
 
+use crate::tr;
 use std::io::IsTerminal;
 
 use anyhow::Result;
@@ -34,7 +35,7 @@ fn join_ids(pkgs: &[CatalogPackage]) -> String {
 
 /// "; quis dizer A, B?", ou nada se não há sugestão.
 pub fn did_you_mean(similar: &[CatalogPackage]) -> String {
-    if similar.is_empty() { String::new() } else { format!("; quis dizer {}?", join_ids(similar)) }
+    if similar.is_empty() { String::new() } else { tr!("; quis dizer {}?", "; did you mean {}?", join_ids(similar)) }
 }
 
 fn found(input: &str, pkg: CatalogPackage, via: Via) -> Resolution {
@@ -140,8 +141,7 @@ impl Chooser for TerminalChooser {
         }
         if let [p] = candidates {
             return dialoguer::Confirm::new()
-                .with_prompt(format!(
-                    "Nenhum pacote se chama exatamente '{input}'. Usar {}?",
+                .with_prompt(tr!("Nenhum pacote se chama exatamente '{input}'. Usar {}?", "No package is called exactly '{input}'. Use {}?",
                     menu_line(p)
                 ))
                 .default(true)
@@ -152,7 +152,7 @@ impl Chooser for TerminalChooser {
         }
         let items: Vec<String> = candidates.iter().map(menu_line).collect();
         dialoguer::Select::new()
-            .with_prompt(format!("Vários pacotes correspondem a '{input}'. Qual instalar?"))
+            .with_prompt(tr!("Vários pacotes correspondem a '{input}'. Qual instalar?", "Several packages match '{input}'. Which one?"))
             .items(&items)
             .default(0)
             .interact_opt()
@@ -175,7 +175,7 @@ pub fn settle(
         match r {
             Resolution::Found { .. } => settled.push(r),
             Resolution::NotFound { input, similar } => {
-                failed.push((input, format!("não encontrado no catálogo{}", did_you_mean(&similar))));
+                failed.push((input, tr!("não encontrado no catálogo{}", "not found in the catalog{}", did_you_mean(&similar))));
             }
             Resolution::Ambiguous { input, candidates } => {
                 match chooser.choose(&input, &candidates).filter(|&i| i < candidates.len()) {
@@ -185,14 +185,14 @@ pub fn settle(
                         settled.push(Resolution::Found { input, pkg, via: Via::UserChoice });
                     }
                     None if candidates.len() == 1 => {
-                        let why = format!("nome não exato; quis dizer {}? use o ID", candidates[0].id);
+                        let why = tr!("nome não exato; quis dizer {}? use o ID", "not an exact name; did you mean {}? use the ID", candidates[0].id);
                         failed.push((input, why));
                     }
                     None => {
                         let shown = &candidates[..candidates.len().min(MAX_SUGGESTIONS)];
-                        let mut why = format!("nome ambíguo; use o ID exato: {}", join_ids(shown));
+                        let mut why = tr!("nome ambíguo; use o ID exato: {}", "ambiguous name; use the exact ID: {}", join_ids(shown));
                         if candidates.len() > shown.len() {
-                            why.push_str(&format!(", ... (ulpio search {input} mostra mais)"));
+                            why.push_str(&tr!(", ... (ulpio search {input} mostra mais)", ", ... (ulpio search {input} shows more)"));
                         }
                         failed.push((input, why));
                     }

@@ -1,5 +1,6 @@
 //! Casa as entradas de Apps & Features com os pacotes do catálogo do winget.
 
+use crate::tr;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
@@ -21,9 +22,9 @@ pub fn is_winget_portable(e: &ArpEntry) -> bool {
 
 /// O Ulpio instalaria a cópia dele ao lado, e a do winget continuaria no PATH.
 pub fn winget_portable_reason(id: &str) -> String {
-    format!(
-        "é um portátil instalado pelo winget, que cuida dele (winget upgrade --id {id}); \
-         para passar ao Ulpio: winget uninstall --id {id} e ulpio install {id}"
+    tr!("é um portátil instalado pelo winget, que cuida dele (winget upgrade --id {id}); \
+         para passar ao Ulpio: winget uninstall --id {id} e ulpio install {id}", "is a portable app installed by winget, which takes care of it (winget upgrade --id {id}); \
+         to move it to Ulpio: winget uninstall --id {id} and ulpio install {id}"
     )
 }
 

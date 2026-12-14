@@ -244,8 +244,8 @@ async fn denied_elevation_fails_only_machine_jobs() {
     assert_eq!(code, 1, "{t}");
     assert!(t.contains("  - jqlang.jq removido"), "{t}");
     assert!(t.contains("  ! 7zip.7zip: [elevação] permissão de administrador negada"), "{t}");
-    assert_eq!(t.matches(ulpio::elevate::ELEVATION_HINT).count(), 1, "{t}");
-    assert!(t.contains(ulpio::elevate::WAITING_UAC), "{t}");
+    assert_eq!(t.matches(&*ulpio::elevate::ELEVATION_HINT).count(), 1, "{t}");
+    assert!(t.contains(&*ulpio::elevate::WAITING_UAC), "{t}");
     assert!(t.contains(":: Pronto: 1 removido, 1 falha, 0 pulados"), "{t}");
     assert_eq!(sys.start_calls.load(Ordering::SeqCst), 1);
     assert!(managed_ids(&e).is_empty());

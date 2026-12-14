@@ -1,6 +1,7 @@
 //! Quais arquivos de `apps\<id>` são do usuário (config, perfis, bancos que o app portátil grava
 //! ao lado do exe) e não do pacote: o update os leva para a versão nova e o remove os mantém.
 
+use crate::tr;
 use std::collections::BTreeMap;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -93,12 +94,12 @@ pub fn move_link(rel: &Path, from: &Path, to: &Path) -> Result<()> {
         } else {
             std::fs::remove_file(&dst)
         }
-        .with_context(|| format!("guardando {}", dst.display()))?;
+        .with_context(|| tr!("guardando {}", "setting {} aside", dst.display()))?;
     }
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::rename(&src, &dst).with_context(|| format!("mantendo {}", src.display()))
+    std::fs::rename(&src, &dst).with_context(|| tr!("mantendo {}", "keeping {}", src.display()))
 }
 
 /// O que há em `dir` logo depois da extração.
@@ -166,7 +167,7 @@ pub fn user_files(paths: &Paths, id: &str, dir: &Path, links: &[PathBuf]) -> Res
     if !dir.is_dir() {
         return Ok(Vec::new());
     }
-    let files = walk(dir).with_context(|| format!("lendo {}", dir.display()))?;
+    let files = walk(dir).with_context(|| tr!("lendo {}", "reading {}", dir.display()))?;
     let record = load_record(paths, id);
     let end = if record.is_some() { 0 } else { install_end(links, &files) };
     Ok(files
@@ -194,13 +195,13 @@ pub fn carry(files: &[PathBuf], from: &Path, to: &Path) -> Result<()> {
             }
             let mut aside = dst.clone().into_os_string();
             aside.push(format!(".{NEW_SUFFIX}"));
-            std::fs::rename(&dst, &aside).with_context(|| format!("guardando {}", dst.display()))?;
+            std::fs::rename(&dst, &aside).with_context(|| tr!("guardando {}", "setting {} aside", dst.display()))?;
         }
         if let Some(parent) = dst.parent() {
             std::fs::create_dir_all(parent)?;
         }
         if std::fs::hard_link(&src, &dst).is_err() {
-            std::fs::copy(&src, &dst).with_context(|| format!("mantendo {}", src.display()))?;
+            std::fs::copy(&src, &dst).with_context(|| tr!("mantendo {}", "keeping {}", src.display()))?;
         }
     }
     Ok(())

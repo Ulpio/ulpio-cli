@@ -1,6 +1,7 @@
 //! Estado gerenciado pelo Ulpio: pacotes (`packages.toml`) e aliases (`aliases.toml`).
 //! Nunca grava versão instalada; a verdade sobre versões é o registro do Windows.
 
+use crate::{tr, ts};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -36,7 +37,7 @@ pub(crate) fn read_optional(path: &Path) -> Result<Option<String>> {
     match std::fs::read_to_string(path) {
         Ok(s) => Ok(Some(s)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e).with_context(|| format!("lendo {}", path.display())),
+        Err(e) => Err(e).with_context(|| tr!("lendo {}", "reading {}", path.display())),
     }
 }
 
@@ -55,7 +56,7 @@ pub fn unique_tmp(path: &Path) -> std::path::PathBuf {
 pub(crate) fn atomic_write(path: &Path, content: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
-            .with_context(|| format!("criando {}", parent.display()))?;
+            .with_context(|| tr!("criando {}", "creating {}", parent.display()))?;
     }
     let tmp = unique_tmp(path);
     let write = || -> std::io::Result<()> {
@@ -66,7 +67,7 @@ pub(crate) fn atomic_write(path: &Path, content: &str) -> Result<()> {
     };
     if let Err(e) = write() {
         let _ = std::fs::remove_file(&tmp);
-        return Err(e).with_context(|| format!("gravando {}", tmp.display()));
+        return Err(e).with_context(|| tr!("gravando {}", "writing {}", tmp.display()));
     }
     // Outro processo pode estar lendo o destino neste instante: algumas tentativas curtas.
     let mut last = None;
@@ -84,7 +85,7 @@ pub(crate) fn atomic_write(path: &Path, content: &str) -> Result<()> {
         }
     }
     let _ = std::fs::remove_file(&tmp);
-    Err(last.expect("ao menos uma tentativa")).with_context(|| format!("substituindo {}", path.display()))
+    Err(last.expect("ao menos uma tentativa")).with_context(|| tr!("substituindo {}", "replacing {}", path.display()))
 }
 
 impl PackageDb {
@@ -92,12 +93,12 @@ impl PackageDb {
         match read_optional(path)? {
             None => Ok(Self::default()),
             Some(s) => toml::from_str(&s)
-                .with_context(|| format!("arquivo de estado corrompido: {}", path.display())),
+                .with_context(|| tr!("arquivo de estado corrompido: {}", "corrupted state file: {}", path.display())),
         }
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        let s = toml::to_string_pretty(self).context("serializando pacotes")?;
+        let s = toml::to_string_pretty(self).context(ts!("serializando pacotes", "serializing the packages"))?;
         atomic_write(path, &s)
     }
 
@@ -118,12 +119,12 @@ impl AliasDb {
         match read_optional(path)? {
             None => Ok(Self::default()),
             Some(s) => toml::from_str(&s)
-                .with_context(|| format!("arquivo de aliases corrompido: {}", path.display())),
+                .with_context(|| tr!("arquivo de aliases corrompido: {}", "corrupted aliases file: {}", path.display())),
         }
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        let s = toml::to_string_pretty(self).context("serializando aliases")?;
+        let s = toml::to_string_pretty(self).context(ts!("serializando aliases", "serializing the aliases"))?;
         atomic_write(path, &s)
     }
 

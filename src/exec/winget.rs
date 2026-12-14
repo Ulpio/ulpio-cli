@@ -2,6 +2,7 @@
 //! saída é lido (a saída sai no idioma do Windows). A linha de comando é montada aqui, com o
 //! ID e a versão validados: o helper elevado nunca executa argumentos vindos do pipe.
 
+use crate::{tr, ts};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
@@ -17,38 +18,40 @@ const REBOOT_TO_FINISH: u32 = 0x8A15_0109;
 const REBOOT_INITIATED: u32 = 0x8A15_010B;
 
 /// Códigos conhecidos do winget (`doc/windows/package-manager/winget/returnCodes.md`).
-const KNOWN_CODES: &[(u32, &str)] = &[
-    (0x8A15_0010, "nenhum instalador aplicável a este sistema"),
-    (0x8A15_0011, "hash do instalador diverge do manifest"),
-    (0x8A15_0014, "pacote não encontrado"),
-    (0x8A15_002B, "nenhuma atualização aplicável"),
-    (0x8A15_003A, "bloqueado por política de grupo"),
-    (0x8A15_0056, "o instalador não pode rodar como administrador"),
-    (0x8A15_0061, "o pacote já está instalado"),
-    (0x8A15_0101, "o aplicativo está em execução"),
-    (0x8A15_0103, "arquivo em uso"),
-    (0x8A15_0104, "dependência ausente"),
-    (0x8A15_0105, "disco cheio"),
-    (0x8A15_0107, "sem conexão com a internet"),
-    (0x8A15_010A, "reinicie o PC e tente de novo"),
-    (0x8A15_010B, "reinicialização iniciada"),
-    (0x8A15_010C, "instalação cancelada"),
-    (0x8A15_010D, "outra versão já está instalada"),
-    (0x8A15_010E, "uma versão mais nova já está instalada"),
-    (0x8A15_010F, "bloqueado por política da organização"),
-    (0x8A15_0110, "falha ao instalar as dependências"),
+const KNOWN_CODES: &[(u32, crate::lang::Text)] = &[
+    (0x8A15_0010, crate::lang::Text::new("nenhum instalador aplicável a este sistema", "no installer applies to this system")),
+    (0x8A15_0011, crate::lang::Text::new("hash do instalador diverge do manifest", "the installer hash does not match the manifest")),
+    (0x8A15_0014, crate::lang::Text::new("pacote não encontrado", "package not found")),
+    (0x8A15_002B, crate::lang::Text::new("nenhuma atualização aplicável", "no applicable update")),
+    (0x8A15_003A, crate::lang::Text::new("bloqueado por política de grupo", "blocked by group policy")),
+    (0x8A15_0056, crate::lang::Text::new("o instalador não pode rodar como administrador", "the installer cannot run as administrator")),
+    (0x8A15_0061, crate::lang::Text::new("o pacote já está instalado", "the package is already installed")),
+    (0x8A15_0101, crate::lang::Text::new("o aplicativo está em execução", "the application is running")),
+    (0x8A15_0103, crate::lang::Text::new("arquivo em uso", "file in use")),
+    (0x8A15_0104, crate::lang::Text::new("dependência ausente", "missing dependency")),
+    (0x8A15_0105, crate::lang::Text::new("disco cheio", "disk full")),
+    (0x8A15_0107, crate::lang::Text::new("sem conexão com a internet", "no internet connection")),
+    (0x8A15_010A, crate::lang::Text::new("reinicie o PC e tente de novo", "restart the PC and try again")),
+    (0x8A15_010B, crate::lang::Text::new("reinicialização iniciada", "restart started")),
+    (0x8A15_010C, crate::lang::Text::new("instalação cancelada", "installation cancelled")),
+    (0x8A15_010D, crate::lang::Text::new("outra versão já está instalada", "another version is already installed")),
+    (0x8A15_010E, crate::lang::Text::new("uma versão mais nova já está instalada", "a newer version is already installed")),
+    (0x8A15_010F, crate::lang::Text::new("bloqueado por política da organização", "blocked by organization policy")),
+    (0x8A15_0110, crate::lang::Text::new("falha ao instalar as dependências", "could not install the dependencies")),
 ];
 
 /// Motivo de falha de um job do fallback cujo ID ou versão o winget não aceitaria.
-pub const INVALID_ARGS: &str = "ID ou versão inválidos para o winget";
+pub const INVALID_ARGS: crate::lang::Text = crate::lang::Text::new(
+    "ID ou versão inválidos para o winget",
+    "invalid ID or version for winget",
+);
 
 /// ID do pacote do winget no catálogo (o App Installer, que provê o `winget.exe`).
 pub const WINGET_PACKAGE_ID: &str = "Microsoft.AppInstaller";
 
 /// Motivo de falha de um job do fallback quando o winget não existe.
 pub fn not_found_reason(reason: &str) -> String {
-    format!(
-        "instalador não suportado ({reason}) e o winget não foi encontrado para o fallback; rode ulpio repair winget"
+    tr!("instalador não suportado ({reason}) e o winget não foi encontrado para o fallback; rode ulpio repair winget", "unsupported installer ({reason}) and winget was not found for the fallback; run ulpio repair winget"
     )
 }
 
@@ -153,10 +156,10 @@ pub fn outcome(code: i64) -> InstallOutcome {
         0 => InstallOutcome::Success,
         REBOOT_TO_FINISH | REBOOT_INITIATED => InstallOutcome::SuccessRebootRequired,
         _ => {
-            let mut reason = format!("winget falhou (0x{code:08X})");
+            let mut reason = tr!("winget falhou (0x{code:08X})", "winget failed (0x{code:08X})");
             if let Some((_, name)) = KNOWN_CODES.iter().find(|(c, _)| *c == code) {
                 reason.push_str(": ");
-                reason.push_str(name);
+                reason.push_str(name.get());
             }
             InstallOutcome::Failed { code: Some(i64::from(code)), reason }
         }
@@ -169,7 +172,7 @@ pub fn run(job: &InstallJob) -> InstallOutcome {
         return InstallOutcome::Failed { code: None, reason: INVALID_ARGS.into() };
     };
     let Some(winget) = winget_path() else {
-        let reason = job.fallback_reason.as_deref().unwrap_or("motivo desconhecido");
+        let reason = job.fallback_reason.as_deref().unwrap_or(ts!("motivo desconhecido", "unknown reason"));
         return InstallOutcome::Failed { code: None, reason: not_found_reason(reason) };
     };
     let status = Command::new(&winget)
@@ -182,8 +185,8 @@ pub fn run(job: &InstallJob) -> InstallOutcome {
     match status {
         Ok(s) => match s.code() {
             Some(c) => outcome(i64::from(c)),
-            None => InstallOutcome::Failed { code: None, reason: "winget encerrado sem código de saída".into() },
+            None => InstallOutcome::Failed { code: None, reason: ts!("winget encerrado sem código de saída", "winget ended without an exit code").into() },
         },
-        Err(e) => InstallOutcome::Failed { code: None, reason: format!("não foi possível executar o winget: {e}; rode ulpio repair winget") },
+        Err(e) => InstallOutcome::Failed { code: None, reason: tr!("não foi possível executar o winget: {e}; rode ulpio repair winget", "could not run winget: {e}; run ulpio repair winget") },
     }
 }

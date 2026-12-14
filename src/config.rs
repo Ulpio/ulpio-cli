@@ -1,5 +1,6 @@
 //! Configuração do usuário em `config.toml`.
 
+use crate::{tr, ts};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -39,6 +40,9 @@ pub struct Config {
     /// Downloads simultâneos (1 a 16); ausente = padrão.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub downloads: Option<usize>,
+    /// Idioma das mensagens; ausente = o do Windows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<crate::lang::Lang>,
     /// Pacotes NÃO gerenciados fixados com `ulpio pin <ID>`: o update (escopo `all`) não mexe.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hold: Vec<String>,
@@ -62,12 +66,12 @@ impl Config {
         match read_optional(path)? {
             None => Ok(Config::default()),
             Some(s) => toml::from_str(&s)
-                .with_context(|| format!("arquivo de configuração corrompido: {}", path.display())),
+                .with_context(|| tr!("arquivo de configuração corrompido: {}", "corrupted configuration file: {}", path.display())),
         }
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        let s = toml::to_string_pretty(self).context("serializando configuração")?;
+        let s = toml::to_string_pretty(self).context(ts!("serializando configuração", "serializing the configuration"))?;
         atomic_write(path, &s)
     }
 }

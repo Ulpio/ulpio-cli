@@ -1,5 +1,6 @@
 //! Índice local do catálogo do winget (`index.db`, schema v2), aberto somente para leitura.
 
+use crate::{tr, ts};
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
@@ -91,12 +92,12 @@ fn escape_like(s: &str) -> String {
 impl Catalog {
     pub fn open(path: &Path) -> Result<Catalog> {
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .with_context(|| format!("abrindo índice {}", path.display()))?;
+            .with_context(|| tr!("abrindo índice {}", "opening index {}", path.display()))?;
         let major: Option<String> = conn
             .query_row("SELECT value FROM metadata WHERE name='majorVersion'", [], |r| r.get(0))
-            .with_context(|| format!("{} não parece um índice do winget", path.display()))?;
+            .with_context(|| tr!("{} não parece um índice do winget", "{} does not look like a winget index", path.display()))?;
         if major.as_deref() != Some("2") {
-            bail!("versão de índice não suportada (majorVersion={:?}, esperado 2)", major);
+            bail!(tr!("versão de índice não suportada (majorVersion={:?}, esperado 2)", "unsupported index version (majorVersion={:?}, expected 2)", major));
         }
         let mut cat = Catalog { conn, taps: Vec::new() };
         if let Some(dir) = path.parent() {
@@ -165,9 +166,9 @@ impl Catalog {
 
     /// `PRAGMA quick_check`: estrutura do banco íntegra (pega um arquivo truncado ou com buracos).
     pub fn quick_check(self) -> Result<()> {
-        let r: String = self.conn.query_row("PRAGMA quick_check", [], |r| r.get(0)).context("verificando o índice")?;
+        let r: String = self.conn.query_row("PRAGMA quick_check", [], |r| r.get(0)).context(ts!("verificando o índice", "checking the index"))?;
         if r != "ok" {
-            bail!("índice corrompido: {r}");
+            bail!(tr!("índice corrompido: {r}", "corrupted index: {r}"));
         }
         Ok(())
     }
@@ -492,7 +493,7 @@ async fn ensure_winget_index(
             Ok(db)
         }
         Err(e) if existing.is_some() => {
-            eprintln!("aviso: não foi possível atualizar o catálogo ({e:#}); usando o índice local existente");
+            eprintln!("{}", tr!("aviso: não foi possível atualizar o catálogo ({e:#}); usando o índice local existente", "warning: could not update the catalog ({e:#}); using the existing local index"));
             let _ = std::fs::write(&failed, b"");
             Ok(db)
         }
@@ -523,8 +524,8 @@ pub(crate) fn is_recent(p: &Path, within: Duration) -> bool {
 async fn download_index(client: &reqwest::Client, paths: &Paths, src: &CatalogSource) -> Result<()> {
     let url = format!("{}/source2.msix", src.base_url.trim_end_matches('/'));
     let bytes = crate::net::get_bytes(client, &url).await?;
-    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).context("source2.msix não é um ZIP válido")?;
-    let mut entry = zip.by_name("Public/index.db").context("Public/index.db ausente em source2.msix")?;
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).context(ts!("source2.msix não é um ZIP válido", "source2.msix is not a valid ZIP"))?;
+    let mut entry = zip.by_name("Public/index.db").context(ts!("Public/index.db ausente em source2.msix", "Public/index.db is missing from source2.msix"))?;
     let dir = paths.catalog_dir();
     std::fs::create_dir_all(&dir)?;
     // Temporário único: dois ulpio atualizando ao mesmo tempo não escrevem no mesmo arquivo.
@@ -536,16 +537,16 @@ async fn download_index(client: &reqwest::Client, paths: &Paths, src: &CatalogSo
     })();
     if let Err(e) = extracted {
         let _ = std::fs::remove_file(&tmp);
-        return Err(e).context("extraindo index.db");
+        return Err(e).context(ts!("extraindo index.db", "extracting index.db"));
     }
     // Valida o arquivo extraído (cabeçalho e estrutura) antes de substituir o índice bom.
     if let Err(e) = Catalog::open(&tmp).and_then(|c| c.quick_check()) {
         let _ = std::fs::remove_file(&tmp);
-        return Err(e.context("índice baixado é inválido"));
+        return Err(e.context(ts!("índice baixado é inválido", "the downloaded index is invalid")));
     }
     if let Err(e) = std::fs::rename(&tmp, paths.index_db()) {
         let _ = std::fs::remove_file(&tmp);
-        return Err(e).context("substituindo index.db");
+        return Err(e).context(ts!("substituindo index.db", "replacing index.db"));
     }
     Ok(())
 }

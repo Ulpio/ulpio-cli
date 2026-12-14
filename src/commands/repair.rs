@@ -3,6 +3,7 @@
 //! `ulpio repair catalog`: baixa o índice do catálogo agora (ignora a idade e a espera depois de
 //! uma falha de rede).
 
+use crate::{tr, ts};
 use std::cmp::Ordering;
 use std::time::Instant;
 
@@ -19,12 +20,28 @@ use crate::paths::Paths;
 use crate::ui::Ui;
 use crate::version;
 
-#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy)]
 pub enum RepairTarget {
     /// O winget (App Installer), usado como fallback
     Winget,
     /// O índice do catálogo: baixa de novo agora
     Catalog,
+}
+
+/// À mão, e não com `derive`, para a ajuda dos valores sair no idioma atual.
+impl clap::ValueEnum for RepairTarget {
+    fn value_variants<'a>() -> &'a [Self] {
+        &[RepairTarget::Winget, RepairTarget::Catalog]
+    }
+
+    fn to_possible_value(&self) -> Option<clap::builder::PossibleValue> {
+        Some(match self {
+            RepairTarget::Winget => clap::builder::PossibleValue::new("winget")
+                .help(ts!("O winget (App Installer), usado como fallback", "winget (App Installer), used as a fallback")),
+            RepairTarget::Catalog => clap::builder::PossibleValue::new("catalog")
+                .help(ts!("O índice do catálogo: baixa de novo agora", "The catalog index: download it again now")),
+        })
+    }
 }
 
 #[derive(Debug, Clone, clap::Args)]
@@ -56,7 +73,7 @@ pub async fn repair(
     if !args.force
         && let Some(v) = sys.winget_version()
     {
-        ui.line(&format!(":: winget {v} já funciona (use --force para reinstalar)"));
+        ui.line(&tr!(":: winget {v} já funciona (use --force para reinstalar)", ":: winget {v} already works (use --force to reinstall it)"));
         return Ok(0);
     }
 
@@ -66,14 +83,14 @@ pub async fn repair(
     let index = ensure_index(&client, paths, src, DEFAULT_INDEX_MAX_AGE).await?;
     let pkg = Catalog::open(&index)?.find_winget_by_id(WINGET_PACKAGE_ID)?;
     let Some(pkg) = pkg else {
-        ui.line(&format!("! {WINGET_PACKAGE_ID} não está no catálogo"));
+        ui.line(&tr!("! {WINGET_PACKAGE_ID} não está no catálogo", "! {WINGET_PACKAGE_ID} is not in the catalog"));
         return Ok(1);
     };
 
     // Sem --force: se o App Installer já está na versão do catálogo, reinstalar não resolve
     // (o problema é o alias de execução), então só orienta.
     if !args.force && app_installer_current(&pkg.latest_version, sys) {
-        ui.line(ALIAS_HINT);
+        ui.line(&ALIAS_HINT);
         return Ok(1);
     }
 
@@ -96,7 +113,7 @@ pub async fn repair(
         dry_run: args.dry_run,
         concurrency: Config::load(&paths.config_file())?.concurrency(),
         ignore_hash: ignore_set(None, &planned),
-        done_verb: "instalados",
+        done_verb: ts!("instalados", "installed"),
         hint_command: None,
         previous: Default::default(),
     };
@@ -118,17 +135,17 @@ pub async fn repair(
     let version = sys.winget_version();
     if run.code != 0 {
         if version.is_none() {
-            ui.line(ALIAS_HINT);
+            ui.line(&ALIAS_HINT);
         }
         return Ok(run.code);
     }
     match version {
         Some(v) => {
-            ui.line(&format!(":: winget {v} pronto"));
+            ui.line(&tr!(":: winget {v} pronto", ":: winget {v} ready"));
             Ok(0)
         }
         None => {
-            ui.line(ALIAS_HINT);
+            ui.line(&ALIAS_HINT);
             Ok(1)
         }
     }
@@ -136,7 +153,7 @@ pub async fn repair(
 
 async fn repair_catalog(paths: &Paths, src: &CatalogSource, dry_run: bool, ui: &dyn Ui) -> Result<i32> {
     if dry_run {
-        ui.line(&format!(":: baixaria o índice do catálogo de {}", src.base_url));
+        ui.line(&tr!(":: baixaria o índice do catálogo de {}", ":: would download the catalog index from {}", src.base_url));
         return Ok(0);
     }
     let started = Instant::now();
@@ -144,17 +161,20 @@ async fn repair_catalog(paths: &Paths, src: &CatalogSource, dry_run: bool, ui: &
     match refresh_index(&http_client()?, paths, src).await {
         Ok(index) => {
             let n = Catalog::open(&index)?.package_count()?;
-            ui.line(&format!(":: catálogo atualizado: {n} pacotes ({:.1}s)", started.elapsed().as_secs_f32()));
+            ui.line(&tr!(":: catálogo atualizado: {n} pacotes ({:.1}s)", ":: catalog updated: {n} packages ({:.1}s)", started.elapsed().as_secs_f32()));
             Ok(0)
         }
         Err(e) => {
-            ui.line(&format!("erro: não foi possível baixar o catálogo: {e:#}"));
+            ui.line(&tr!("erro: não foi possível baixar o catálogo: {e:#}", "error: could not download the catalog: {e:#}"));
             Ok(1)
         }
     }
 }
 
-const ALIAS_HINT: &str = "! winget.exe ainda não encontrado; ative o alias em Configurações > Aplicativos > Configurações avançadas de aplicativos > Aliases de execução de aplicativo";
+const ALIAS_HINT: crate::lang::Text = crate::lang::Text::new(
+    "! winget.exe ainda não encontrado; ative o alias em Configurações > Aplicativos > Configurações avançadas de aplicativos > Aliases de execução de aplicativo",
+    "! winget.exe still not found; turn on its alias in Settings > Apps > Advanced app settings > App execution aliases",
+);
 
 /// O App Installer (pelo PFN) já está instalado em versão >= a do catálogo.
 fn app_installer_current(latest: &str, sys: &dyn SystemOps) -> bool {

@@ -1,5 +1,6 @@
 //! `ulpio info`: detalhes de um pacote do catálogo e do estado local.
 
+use crate::{tr, ts};
 use anyhow::Result;
 
 use crate::catalog::CatalogSource;
@@ -84,22 +85,22 @@ pub async fn info(
     }
     let installed = match d {
         Some(d) => d.version.unwrap_or_else(|| UNKNOWN_VERSION.into()),
-        None => "não instalado".into(),
+        None => ts!("não instalado", "not installed").into(),
     };
     let pinned = match managed {
-        Some(m) if m.pinned && m.auto_pinned => "sim (auto)",
-        Some(m) if m.pinned => "sim",
+        Some(m) if m.pinned && m.auto_pinned => ts!("sim (auto)", "yes (auto)"),
+        Some(m) if m.pinned => ts!("sim", "yes"),
         // Fixado sem ser gerenciado (`hold` no config.toml).
-        None if Config::load(&paths.config_file())?.is_held(&pkg.id) => "sim",
-        _ => "não",
+        None if Config::load(&paths.config_file())?.is_held(&pkg.id) => ts!("sim", "yes"),
+        _ => ts!("não", "no"),
     };
     ui.line(&format!("ID: {}", pkg.id));
-    ui.line(&format!("Nome: {}", pkg.name));
-    ui.line(&format!("Versão instalada: {installed}"));
-    ui.line(&format!("Versão disponível: {}", pkg.latest_version));
-    ui.line(&format!("Fonte: {}", pkg.source()));
-    ui.line(&format!("Gerenciado: {}", if managed.is_some() { "sim" } else { "não" }));
-    ui.line(&format!("Fixado: {pinned}"));
+    ui.line(&tr!("Nome: {}", "Name: {}", pkg.name));
+    ui.line(&tr!("Versão instalada: {installed}", "Installed version: {installed}"));
+    ui.line(&tr!("Versão disponível: {}", "Available version: {}", pkg.latest_version));
+    ui.line(&tr!("Fonte: {}", "Source: {}", pkg.source()));
+    ui.line(&tr!("Gerenciado: {}", "Managed: {}", if managed.is_some() { ts!("sim", "yes") } else { ts!("não", "no") }));
+    ui.line(&tr!("Fixado: {pinned}", "Pinned: {pinned}"));
     // Os detalhes vêm do manifest (rede ou cache); sem eles, o resto do `info` continua valendo.
     if let Ok(m) = manifest(&client, paths, src, &pkg).await {
         show_details(&m, &user_locale(), ui);
@@ -115,11 +116,11 @@ async fn manifest(client: &reqwest::Client, paths: &Paths, src: &CatalogSource, 
 pub fn show_details(m: &Manifest, locale: &str, ui: &dyn Ui) {
     let site = m.text(locale, |t| t.package_url.as_ref()).or_else(|| m.text(locale, |t| t.publisher_url.as_ref()));
     for (label, value) in [
-        ("Descrição", m.text(locale, |t| t.short_description.as_ref())),
-        ("Editor", m.text(locale, |t| t.publisher.as_ref())),
-        ("Site", site),
-        ("Licença", m.text(locale, |t| t.license.as_ref())),
-        ("Novidades", m.text(locale, |t| t.release_notes_url.as_ref())),
+        (ts!("Descrição", "Description"), m.text(locale, |t| t.short_description.as_ref())),
+        (ts!("Editor", "Publisher"), m.text(locale, |t| t.publisher.as_ref())),
+        (ts!("Site", "Website"), site),
+        (ts!("Licença", "License"), m.text(locale, |t| t.license.as_ref())),
+        (ts!("Novidades", "Release notes"), m.text(locale, |t| t.release_notes_url.as_ref())),
     ] {
         if let Some(v) = value {
             ui.line(&format!("{label}: {v}"));

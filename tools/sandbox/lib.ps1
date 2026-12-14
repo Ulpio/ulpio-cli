@@ -7,6 +7,7 @@ $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 . C:\ulpio\no-quickedit.ps1
 $u = 'C:\ulpio\ulpio.exe'
+$env:ULPIO_LANG = 'pt' # os aceites conferem os textos em portugues
 $root = Join-Path $env:LOCALAPPDATA 'ulpio'
 $bin = Join-Path $root 'bin'
 $wingetExe = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\winget.exe'

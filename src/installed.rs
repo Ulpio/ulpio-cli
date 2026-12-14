@@ -1,6 +1,7 @@
 //! Inventário dos apps instalados (chaves Uninstall do registro) e normalização de nomes
 //! para casar com as tabelas `norm_names2`/`norm_publishers2` do índice do winget.
 
+use crate::ts;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -87,7 +88,7 @@ pub fn open_uninstall_key(k: &ArpKey) -> std::io::Result<RegKey> {
     if k.key_name.trim().is_empty() || k.key_name.contains(['\\', '/']) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "nome de chave inválido",
+            ts!("nome de chave inválido", "invalid key name"),
         ));
     }
     let (hive, view) = match (k.machine, k.wow32) {

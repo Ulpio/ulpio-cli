@@ -1,5 +1,6 @@
 //! `ulpio export`: grava a lista de pacotes gerenciados em TOML.
 
+use crate::{tr, ts};
 use std::path::PathBuf;
 
 use anyhow::Result;
@@ -22,7 +23,7 @@ pub fn export(paths: &Paths, target: Option<PathBuf>, ui: &dyn Ui) -> Result<i32
             Some(path) => {
                 return Ok(match crate::sync::write_sync(paths, ui) {
                     Some(n) => {
-                        ui.line(&format!("Lista exportada ({}) para {}", count(n, "pacotes"), path.display()));
+                        ui.line(&tr!("Lista exportada ({}) para {}", "List exported ({}) to {}", count(n, ts!("pacotes", "packages")), path.display()));
                         0
                     }
                     None => 1,
@@ -35,7 +36,7 @@ pub fn export(paths: &Paths, target: Option<PathBuf>, ui: &dyn Ui) -> Result<i32
         None => ui.line(text.trim_end()),
         Some(path) => {
             atomic_write(&path, &text)?;
-            ui.line(&format!("Lista exportada ({}) para {}", count(file.packages.len(), "pacotes"), path.display()));
+            ui.line(&tr!("Lista exportada ({}) para {}", "List exported ({}) to {}", count(file.packages.len(), ts!("pacotes", "packages")), path.display()));
         }
     }
     Ok(0)

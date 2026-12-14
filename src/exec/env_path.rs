@@ -1,5 +1,6 @@
 //! Edição do PATH do usuário (HKCU\Environment).
 
+use crate::ts;
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -25,7 +26,7 @@ pub fn path_with_dir(existing: &str, dir: &str) -> Option<String> {
 pub fn ensure_user_path_contains(dir: &Path) -> Result<bool> {
     let key = RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey_with_flags("Environment", KEY_READ | KEY_WRITE)
-        .context("abrindo HKCU\\Environment")?;
+        .context(ts!("abrindo HKCU\\Environment", "opening HKCU\\Environment"))?;
     let (existing, vtype) = existing_path(key.get_raw_value("Path"))?;
     let Some(new) = path_with_dir(&existing, &dir.to_string_lossy()) else {
         return Ok(false);
@@ -34,14 +35,14 @@ pub fn ensure_user_path_contains(dir: &Path) -> Result<bool> {
     let mut bytes: Vec<u8> = new.encode_utf16().chain(std::iter::once(0)).flat_map(|u| u.to_le_bytes()).collect();
     bytes.shrink_to_fit();
     key.set_raw_value("Path", &RegValue { bytes: bytes.into(), vtype })
-        .context("gravando PATH do usuário")?;
+        .context(ts!("gravando PATH do usuário", "writing the user PATH"))?;
     broadcast_environment_change();
     Ok(true)
 }
 
 /// `dir` está no PATH do usuário ou no deste processo (que inclui o da máquina).
 pub fn is_on_path(dir: &Path) -> Result<bool> {
-    let key = RegKey::predef(HKEY_CURRENT_USER).open_subkey("Environment").context("abrindo HKCU\\Environment")?;
+    let key = RegKey::predef(HKEY_CURRENT_USER).open_subkey("Environment").context(ts!("abrindo HKCU\\Environment", "opening HKCU\\Environment"))?;
     let (user, _) = existing_path(key.get_raw_value("Path"))?;
     let process = std::env::var("PATH").unwrap_or_default();
     let dir = dir.to_string_lossy();
@@ -78,7 +79,7 @@ fn existing_path(r: std::io::Result<RegValue<'static>>) -> Result<(String, winre
             Ok((s.trim_end_matches('\0').to_string(), v.vtype))
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((String::new(), REG_EXPAND_SZ)),
-        Err(e) => Err(e).context("lendo PATH do usuário"),
+        Err(e) => Err(e).context(ts!("lendo PATH do usuário", "reading the user PATH")),
     }
 }
 

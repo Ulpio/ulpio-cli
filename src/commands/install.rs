@@ -1,5 +1,6 @@
 //! `ulpio install`: resolve nomes, busca manifests, mostra o plano, baixa e instala.
 
+use crate::{tr, ts};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -295,15 +296,13 @@ pub(crate) async fn plan_with_dependencies(
                 Ok((job, deps)) => {
                     let mut line = match &parent {
                         Requester::Root => root_line(&input, &job),
-                        Requester::WingetFor(p) => format!(
-                            "  {} ({}){} [{}] (winget, para o fallback de {p})",
+                        Requester::WingetFor(p) => tr!("  {} ({}){} [{}] (winget, para o fallback de {p})", "  {} ({}){} [{}] (winget, for the fallback of {p})",
                             job.package_id,
                             job.version,
                             via_winget(&job),
                             if job.elevated { "admin" } else { "user" }
                         ),
-                        Requester::Dependency(p) => format!(
-                            "  {} ({}){} [{}] (dependência de {p})",
+                        Requester::Dependency(p) => tr!("  {} ({}){} [{}] (dependência de {p})", "  {} ({}){} [{}] (dependency of {p})",
                             job.package_id,
                             job.version,
                             via_winget(&job),
@@ -329,8 +328,7 @@ pub(crate) async fn plan_with_dependencies(
             for n in &nodes[start..] {
                 let planned = |id: &str| nodes.iter().any(|o| o.planned.job.package_id.eq_ignore_ascii_case(id));
                 if n.deps.iter().any(|d| !planned(&d.id)) {
-                    ui.line(&format!(
-                        "aviso: dependências de {} além de {MAX_DEP_DEPTH} níveis não foram verificadas",
+                    ui.line(&tr!("aviso: dependências de {} além de {MAX_DEP_DEPTH} níveis não foram verificadas", "warning: dependencies of {} deeper than {MAX_DEP_DEPTH} levels were not checked",
                         n.planned.job.package_id
                     ));
                 }
@@ -367,7 +365,7 @@ pub(crate) async fn plan_with_dependencies(
                 if let Some(id) = known {
                     nodes[i].planned.job.after.push(id);
                 } else if failed.contains(&key) {
-                    nodes[i].failed.get_or_insert(format!("dependência {} falhou", d.id));
+                    nodes[i].failed.get_or_insert(tr!("dependência {} falhou", "dependency {} failed", d.id));
                 } else if !dependency_satisfied(&installed, &d) {
                     // Um pacote do winget só puxa dependências do winget.
                     let dep = if nodes[i].planned.source == WINGET_SOURCE {
@@ -387,7 +385,7 @@ pub(crate) async fn plan_with_dependencies(
                             level.push((pkg.id.clone(), pkg, why));
                         }
                         None => {
-                            nodes[i].failed.get_or_insert(format!("dependência {} não encontrada no catálogo", d.id));
+                            nodes[i].failed.get_or_insert(tr!("dependência {} não encontrada no catálogo", "dependency {} not found in the catalog", d.id));
                         }
                     }
                 }
@@ -408,7 +406,7 @@ pub(crate) async fn plan_with_dependencies(
                     || nodes.iter().any(|n| n.failed.is_some() && n.planned.job.package_id.to_lowercase() == key)
             });
             if let Some(a) = bad {
-                nodes[i].failed = Some(format!("dependência {a} falhou"));
+                nodes[i].failed = Some(tr!("dependência {a} falhou", "dependency {a} failed"));
                 changed = true;
             }
         }
@@ -513,8 +511,8 @@ pub async fn install(
             if let Some(m) = db.get(&pkg.id).filter(|m| !args.force && !m.source.eq_ignore_ascii_case(pkg.source())) {
                 failures.push((
                     pkg.id.clone(),
-                    format!("instalado de {}, mas agora vem de {}", m.source, pkg.source()),
-                    Some(format!("ulpio install --force {} aceita a troca", pkg.id)),
+                    tr!("instalado de {}, mas agora vem de {}", "installed from {}, but it now comes from {}", m.source, pkg.source()),
+                    Some(tr!("ulpio install --force {} aceita a troca", "ulpio install --force {} accepts the change", pkg.id)),
                 ));
                 continue;
             }
@@ -546,9 +544,8 @@ pub async fn install(
             {
                 failures.push((
                     pkg.id.clone(),
-                    format!(
-                        "já instalado na versão {}; remova antes (ulpio remove {}) ou use --force para instalar por cima",
-                        installed.unwrap_or("desconhecida"),
+                    tr!("já instalado na versão {}; remova antes (ulpio remove {}) ou use --force para instalar por cima", "version {} is already installed; remove it first (ulpio remove {}) or use --force to install over it",
+                        installed.unwrap_or(ts!("desconhecida", "unknown")),
                         pkg.id
                     ),
                     None,
@@ -557,14 +554,13 @@ pub async fn install(
                 let m = ManagedPackage { pinned: true, auto_pinned: false, ..m.clone() };
                 db.upsert(m);
                 adopted = true;
-                skipped.push(format!(
-                    "{}: já instalado; {} nesta versão (ulpio unpin {} solta)",
+                skipped.push(tr!("{}: já instalado; {} nesta versão (ulpio unpin {} solta)", "{}: already installed; {} to this version (ulpio unpin {} releases it)",
                     pkg.id,
-                    if args.dry_run { "seria fixado" } else { "fixado" },
+                    if args.dry_run { ts!("seria fixado", "would be pinned") } else { ts!("fixado", "pinned") },
                     pkg.id
                 ));
             } else if managed {
-                skipped.push(format!("{}: já gerenciado pelo Ulpio", pkg.id));
+                skipped.push(tr!("{}: já gerenciado pelo Ulpio", "{}: already managed by Ulpio", pkg.id));
             } else {
                 let arp: Vec<&str> = pkg.arp_versions.iter().map(String::as_str).collect();
                 let old = wanted.is_none()
@@ -579,19 +575,18 @@ pub async fn install(
                     auto_pinned: auto && !hold,
                 });
                 adopted = true;
-                skipped.push(format!(
-                    "{}: já estava instalado{}; {} gerenciado pelo Ulpio{}",
+                skipped.push(tr!("{}: já estava instalado{}; {} gerenciado pelo Ulpio{}", "{}: was already installed{}; {} managed by Ulpio{}",
                     pkg.id,
                     installed.map(|v| format!(" ({v})")).unwrap_or_default(),
-                    if args.dry_run { "passaria a ser" } else { "agora é" },
-                    if old { format!(" (há versão nova: ulpio update {})", pkg.id) } else { String::new() },
+                    if args.dry_run { ts!("passaria a ser", "would be") } else { ts!("agora é", "now") },
+                    if old { tr!(" (há versão nova: ulpio update {})", " (new version available: ulpio update {})", pkg.id) } else { String::new() },
                 ));
             }
         }
     }
     if adopted && !args.dry_run {
         db.save(&paths.packages_file())
-            .with_context(|| format!("não foi possível gravar {}", paths.packages_file().display()))?;
+            .with_context(|| tr!("não foi possível gravar {}", "could not write {}", paths.packages_file().display()))?;
     }
 
     let root_line = |input: &str, job: &InstallJob| {
@@ -601,7 +596,7 @@ pub async fn install(
             job.version,
             via_winget(job),
             if job.elevated { "admin" } else { "user" },
-            if pins.contains_key(&job.package_id.to_lowercase()) { " (fixado nesta versão)" } else { "" }
+            if pins.contains_key(&job.package_id.to_lowercase()) { ts!(" (fixado nesta versão)", " (pinned to this version)") } else { "" }
         )
     };
     let planned =
@@ -613,7 +608,7 @@ pub async fn install(
         dry_run: args.dry_run,
         concurrency: Config::load(&paths.config_file())?.concurrency(),
         ignore_hash: ignore_set(args.ignore_hash.as_deref(), &planned),
-        done_verb: "instalados",
+        done_verb: ts!("instalados", "installed"),
         hint_command: Some("install"),
         previous: Default::default(),
     };
@@ -676,7 +671,7 @@ impl OnInstalled for SaveToDb {
         };
         db.upsert(rec);
         self.changed.store(true, Ordering::SeqCst);
-        db.save(&self.file).with_context(|| format!("não foi possível gravar {}", self.file.display()))
+        db.save(&self.file).with_context(|| tr!("não foi possível gravar {}", "could not write {}", self.file.display()))
     }
 }
 

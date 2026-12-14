@@ -2,6 +2,7 @@
 //! `packages.toml`. Não gerenciados (escopo `all` do update), pelo ID do catálogo: `hold` no
 //! `config.toml`, para não entrarem na lista exportada.
 
+use crate::tr;
 use anyhow::Result;
 
 use crate::catalog::index::Catalog;
@@ -24,7 +25,7 @@ pub fn pin(paths: &Paths, names: &[String], on: bool, ui: &dyn Ui) -> Result<i32
             match hold_unmanaged(paths, name, on) {
                 Ok(Some(msg)) => ui.line(&msg),
                 Ok(None) => {
-                    ui.line(&format!("  ! {name}: não é gerenciado pelo Ulpio nem um ID do catálogo"));
+                    ui.line(&tr!("  ! {name}: não é gerenciado pelo Ulpio nem um ID do catálogo", "  ! {name}: not managed by Ulpio and not a catalog ID"));
                     code = 1;
                 }
                 Err(e) => {
@@ -36,19 +37,19 @@ pub fn pin(paths: &Paths, names: &[String], on: bool, ui: &dyn Ui) -> Result<i32
         };
         if on {
             if p.pinned {
-                ui.line(&format!("  * {}: já estava fixado", p.id));
+                ui.line(&tr!("  * {}: já estava fixado", "  * {}: was already pinned", p.id));
             } else {
                 p.pinned = true;
                 changed = true;
-                ui.line(&format!("  * {}: fixado", p.id));
+                ui.line(&tr!("  * {}: fixado", "  * {}: pinned", p.id));
             }
         } else if !p.pinned && !p.auto_pinned {
-            ui.line(&format!("  * {}: já estava liberado", p.id));
+            ui.line(&tr!("  * {}: já estava liberado", "  * {}: was already unpinned", p.id));
         } else {
             p.pinned = false;
             p.auto_pinned = false;
             changed = true;
-            ui.line(&format!("  * {}: liberado para atualizar", p.id));
+            ui.line(&tr!("  * {}: liberado para atualizar", "  * {}: can be updated again", p.id));
         }
     }
     if changed {
@@ -70,17 +71,17 @@ fn hold_unmanaged(paths: &Paths, name: &str, on: bool) -> Result<Option<String>>
             return Ok(None);
         }
         cfg.save(&file)?;
-        return Ok(Some(format!("  * {name}: liberado para atualizar")));
+        return Ok(Some(tr!("  * {name}: liberado para atualizar", "  * {name}: can be updated again")));
     }
     let index = paths.index_db();
     if !index.exists() {
-        anyhow::bail!("não é gerenciado pelo Ulpio, e o catálogo ainda não foi baixado para conferir o ID; rode `ulpio repair catalog`");
+        anyhow::bail!(tr!("não é gerenciado pelo Ulpio, e o catálogo ainda não foi baixado para conferir o ID; rode `ulpio repair catalog`", "not managed by Ulpio, and the catalog has not been downloaded yet to check the ID; run `ulpio repair catalog`"));
     }
     let Some(id) = Catalog::open(&index)?.find_by_id(name)?.map(|p| p.id) else { return Ok(None) };
     if cfg.is_held(&id) {
-        return Ok(Some(format!("  * {id}: já estava fixado")));
+        return Ok(Some(tr!("  * {id}: já estava fixado", "  * {id}: was already pinned")));
     }
     cfg.hold.push(id.clone());
     cfg.save(&file)?;
-    Ok(Some(format!("  * {id}: fixado (não gerenciado: o update não o atualiza)")))
+    Ok(Some(tr!("  * {id}: fixado (não gerenciado: o update não o atualiza)", "  * {id}: pinned (not managed: update will not touch it)")))
 }
