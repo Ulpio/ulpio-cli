@@ -82,10 +82,19 @@ fn needs_shim(target: &Path) -> bool {
 /// mais `bin/<alias>.shim` com o caminho do exe real.
 fn make_shim(bin: &Path, alias: &str, link: &Path, target: &Path) -> Result<()> {
     let me = std::env::current_exe().context("localizando o ulpio.exe para o atalho")?;
-    if std::fs::hard_link(&me, link).is_err() {
-        std::fs::copy(&me, link).with_context(|| format!("criando atalho {}", link.display()))?;
-    }
+    link_exe(&me, link).with_context(|| format!("criando atalho {}", link.display()))?;
     write_shim(bin, alias, target).with_context(|| format!("criando {}.{SHIM_EXT}", alias))
+}
+
+/// Hardlink de `exe` em `link`, ou cópia se estiver em outro volume. O winget abre o ulpio por um
+/// link simbólico, e um hardlink dele seria outro link simbólico, que quebra quando o winget remove
+/// o ulpio: por isso vale o arquivo real.
+fn link_exe(exe: &Path, link: &Path) -> std::io::Result<()> {
+    let exe = exe.canonicalize()?;
+    if std::fs::hard_link(&exe, link).is_err() {
+        std::fs::copy(&exe, link)?;
+    }
+    Ok(())
 }
 
 pub fn install(paths: &Paths, job_id: &str, files: &[PortableFile], src: &Path, from_zip: bool) -> Result<()> {
@@ -412,7 +421,8 @@ pub fn owned_links(paths: &Paths, id: &str) -> Vec<PathBuf> {
     rd.flatten()
         .map(|e| e.path())
         .filter(|p| {
-            if !p.is_file() {
+            // Não `!is_file()`: um atalho que é link simbólico quebrado também é do pacote.
+            if p.is_dir() {
                 return false;
             }
             let is_shim = p.extension().is_some_and(|e| e.eq_ignore_ascii_case(SHIM_EXT));
@@ -452,4 +462,25 @@ pub fn uninstall(paths: &Paths, id: &str) -> Result<()> {
     swap(paths, id, &staging, &links, moves, None, || Ok(()))?;
     let _ = std::fs::remove_dir(&dest); // só se ficou vazia
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shim_exe_survives_the_symlink_it_was_started_from() {
+        let d = tempfile::tempdir().unwrap();
+        let (real, started, shim) = (d.path().join("real.exe"), d.path().join("ulpio.exe"), d.path().join("app.exe"));
+        std::fs::write(&real, b"ulpio").unwrap();
+        // Sem o modo de desenvolvedor, criar link simbólico exige administrador (o CI tem).
+        if std::os::windows::fs::symlink_file(&real, &started).is_err() {
+            eprintln!("sem permissão para criar link simbólico: teste pulado");
+            return;
+        }
+        link_exe(&started, &shim).unwrap();
+        std::fs::remove_file(&started).unwrap();
+        std::fs::remove_file(&real).unwrap();
+        assert_eq!(std::fs::read(&shim).unwrap(), b"ulpio");
+    }
 }

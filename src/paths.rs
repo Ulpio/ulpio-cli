@@ -1,6 +1,6 @@
 //! Caminhos de dados do Ulpio. Só calcula caminhos; criar diretórios é explícito via `ensure_dirs`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
@@ -69,6 +69,12 @@ impl Paths {
         exe.starts_with(bin).then_some(exe)
     }
 
+    /// O `ulpio.exe` em execução foi instalado pelo winget (`...\WinGet\Packages\Ulpio.Ulpio_<fonte>\`).
+    pub fn self_from_winget() -> bool {
+        // Canônico: o winget abre o ulpio por um link simbólico em outra pasta.
+        std::env::current_exe().and_then(|e| e.canonicalize()).is_ok_and(|e| is_winget_copy(&e))
+    }
+
     pub fn logs_dir(&self) -> PathBuf {
         self.root.join("logs")
     }
@@ -117,6 +123,13 @@ impl Paths {
     }
 }
 
+fn is_winget_copy(exe: &Path) -> bool {
+    let mut dirs = exe.ancestors().skip(1).filter_map(|d| Some(d.file_name()?.to_string_lossy().to_lowercase()));
+    dirs.next().is_some_and(|d| d.starts_with("ulpio.ulpio_"))
+        && dirs.next().is_some_and(|d| d == "packages")
+        && dirs.next().is_some_and(|d| d == "winget")
+}
+
 /// Valida um segmento de caminho vindo do catálogo (id, versão, extensão) antes de usá-lo em `join`.
 pub fn safe_segment(s: &str) -> Result<&str> {
     let bad = s.is_empty()
@@ -142,6 +155,19 @@ mod tests {
         }
         for bad in ["..", ".", "a/b", "a\\b", "C:", "", "x.", "x ", "a\nb"] {
             assert!(safe_segment(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn recognizes_the_copy_installed_by_winget() {
+        for yes in [
+            r"C:\Users\u\AppData\Local\Microsoft\WinGet\Packages\Ulpio.Ulpio_Microsoft.Winget.Source_8wekyb3d8bbwe\ulpio.exe",
+            r"\\?\C:\Program Files\WinGet\Packages\Ulpio.Ulpio__DefaultSource\ulpio.exe",
+        ] {
+            assert!(is_winget_copy(Path::new(yes)), "{yes}");
+        }
+        for no in [r"C:\Users\u\AppData\Local\ulpio\bin\ulpio.exe", r"C:\WinGet\Packages\Outro.App_x\ulpio.exe", r"C:\ulpio.exe"] {
+            assert!(!is_winget_copy(Path::new(no)), "{no}");
         }
     }
 
