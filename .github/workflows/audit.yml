@@ -1,0 +1,33 @@
+name: Dependências
+
+# Compara o Cargo.lock com as falhas de segurança conhecidas (https://rustsec.org). Falha se houver
+# vulnerabilidade; biblioteca sem manutenção ou retirada do crates.io só gera aviso no log.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '0 12 * * 1' # segundas, 9h de Brasília
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_AUDIT_VERSION: 0.23.0
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit-${{ env.CARGO_AUDIT_VERSION }}-${{ runner.os }}
+      - name: Instalar o cargo-audit
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: cargo install cargo-audit --version "$CARGO_AUDIT_VERSION" --locked
+      - name: Auditar
+        run: cargo audit
