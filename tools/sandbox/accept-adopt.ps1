@@ -49,7 +49,19 @@ Invoke-Ulpio list
 Check 'fora da lista' ($out -notmatch '7zip')
 Check 'continua instalado' (Test-Path 'C:\Program Files\7-Zip\7z.exe')
 
-Step '6. limpeza'
+Step '6. ingles pela configuracao'
+$env:ULPIO_LANG = $null
+Invoke-Ulpio config language en
+Check 'a resposta ja sai em ingles' ($code -eq 0 -and $out -match 'language = en')
+Invoke-Ulpio list
+Invoke-Ulpio remove 7zip.7zip --dry-run
+Check 'comandos em ingles' ($code -eq 0 -and $out -match 'to remove|package')
+Invoke-Ulpio config language xx
+Check 'idioma desconhecido e recusado' ($code -eq 1 -and $out -match 'invalid value')
+Invoke-Ulpio config language auto
+$env:ULPIO_LANG = 'pt'
+
+Step '7. limpeza'
 Invoke-Ulpio remove 7zip.7zip -y
 Check 'remove ainda desinstala' ($code -eq 0 -and -not (Test-Path 'C:\Program Files\7-Zip\7z.exe'))
 & $wingetExe uninstall --id jqlang.jq --accept-source-agreements --disable-interactivity 2>&1 | Out-Host

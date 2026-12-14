@@ -5,6 +5,7 @@
 //!
 //! Os instaladores rodam com `CREATE_NO_WINDOW` (console próprio): o Ctrl-C não chega neles.
 
+use crate::tr;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -53,10 +54,10 @@ pub async fn handle_ctrl_c() {
             std::process::exit(EXIT_INTERRUPTED);
         }
         requested = true;
-        eprintln!(
-            "\n:: cancelando: nenhuma instalação nova será iniciada; aguardando as que estão em andamento \
-             (Ctrl-C de novo para sair já)"
-        );
+        eprintln!("{}", tr!("\n:: cancelando: nenhuma instalação nova será iniciada; aguardando as que estão em andamento \
+             (Ctrl-C de novo para sair já)", "\n:: cancelling: no new installation will start; waiting for the ones in progress \
+             (Ctrl-C again to quit now)"
+        ));
         sender().send_replace(true);
     }
 }

@@ -3,6 +3,7 @@
 //! A troca vem antes dos pacotes, e quem os atualiza já é a versão nova: uma correção no `update`
 //! vale para a execução que a baixou.
 
+use crate::{tr, ts};
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 
@@ -33,7 +34,7 @@ pub fn is_ulpio(name: &str) -> bool {
 
 /// Linha dos pulados quando o próprio Ulpio é pedido como pacote.
 pub fn skipped_line() -> String {
-    format!("{PACKAGE_ID}: é o próprio Ulpio; para atualizá-lo, rode {}", update_command())
+    tr!("{PACKAGE_ID}: é o próprio Ulpio; para atualizá-lo, rode {}", "{PACKAGE_ID}: that is Ulpio itself; to update it, run {}", update_command())
 }
 
 fn update_command() -> &'static str {
@@ -76,13 +77,13 @@ pub async fn fetch_latest(client: &reqwest::Client, api: &str) -> Result<Release
         .send()
         .await
         .and_then(|r| r.error_for_status())
-        .with_context(|| format!("consultando {api}"))?
+        .with_context(|| tr!("consultando {api}", "querying {api}"))?
         .json()
         .await
-        .context("resposta inválida da API de releases")?;
+        .context(ts!("resposta inválida da API de releases", "invalid answer from the releases API"))?;
     let url_of = |name: &str| r.assets.iter().find(|a| a.name == name).map(|a| a.browser_download_url.clone());
     let (Some(exe_url), Some(sha_url)) = (url_of(EXE_ASSET), url_of(SHA_ASSET)) else {
-        bail!("release sem os arquivos ulpio.exe/ulpio.exe.sha256");
+        bail!(tr!("release sem os arquivos ulpio.exe/ulpio.exe.sha256", "release without the files ulpio.exe/ulpio.exe.sha256"));
     };
     let version = r.tag_name.strip_prefix('v').unwrap_or(&r.tag_name).to_string();
     Ok(Release { version, exe_url, sha_url })
@@ -119,31 +120,31 @@ async fn download_and_swap(client: &reqwest::Client, release: &Release, exe: &Pa
     let sha_text = String::from_utf8_lossy(&sha_text);
     let expected = sha_text.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
     if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
-        bail!("ulpio.exe.sha256 inválido");
+        bail!(tr!("ulpio.exe.sha256 inválido", "invalid ulpio.exe.sha256"));
     }
 
     let mut resp = crate::net::retry(|| async { client.get(&release.exe_url).send().await?.error_for_status() })
         .await
         .map_err(|e| crate::net::explain(&e, &release.exe_url))?;
-    let mut file = tokio::fs::File::create(new).await.with_context(|| format!("criando {}", new.display()))?;
+    let mut file = tokio::fs::File::create(new).await.with_context(|| tr!("criando {}", "creating {}", new.display()))?;
     let mut hasher = Sha256::new();
-    while let Some(chunk) = resp.chunk().await.context("baixando ulpio.exe")? {
+    while let Some(chunk) = resp.chunk().await.context(ts!("baixando ulpio.exe", "downloading ulpio.exe"))? {
         hasher.update(&chunk);
         file.write_all(&chunk).await?;
     }
     file.flush().await?;
     drop(file);
     if hex::encode(hasher.finalize()) != expected {
-        bail!("SHA256 do ulpio.exe baixado não confere");
+        bail!(tr!("SHA256 do ulpio.exe baixado não confere", "the SHA256 of the downloaded ulpio.exe does not match"));
     }
 
     // O Windows deixa renomear um .exe em execução, mas não apagá-lo: o `.old` some no próximo comando.
     let old = sibling(exe, ".old");
     let _ = std::fs::remove_file(&old);
-    std::fs::rename(exe, &old).with_context(|| format!("renomeando {}", exe.display()))?;
+    std::fs::rename(exe, &old).with_context(|| tr!("renomeando {}", "renaming {}", exe.display()))?;
     if let Err(e) = std::fs::rename(new, exe) {
         let _ = std::fs::rename(&old, exe);
-        return Err(e).with_context(|| format!("instalando {}", exe.display()));
+        return Err(e).with_context(|| tr!("instalando {}", "installing {}", exe.display()));
     }
     Ok(())
 }
@@ -176,7 +177,7 @@ pub async fn before_update(paths: &Paths, dry_run: bool, ui: &dyn Ui) -> Option<
         // Sem o prefixo `\\?\` do caminho canônico, que o processo novo herdaria como o dele.
         Ok(updated) => exe.filter(|_| updated).map(|e| paths.bin_dir().join(e.file_name().unwrap_or_default())),
         Err(e) => {
-            ui.line(&format!("aviso: não foi possível verificar/atualizar o ulpio: {e:#}"));
+            ui.line(&tr!("aviso: não foi possível verificar/atualizar o ulpio: {e:#}", "warning: could not check for or install an ulpio update: {e:#}"));
             None
         }
     }
@@ -187,19 +188,19 @@ async fn check_and_update(paths: &Paths, exe: Option<&Path>, dry_run: bool, ui: 
     let client = list_client()?;
     let release = tokio::time::timeout(CHECK_TIMEOUT, fetch_latest(&client, &releases_url()))
         .await
-        .map_err(|_| anyhow::anyhow!("tempo esgotado consultando os releases"))??;
+        .map_err(|_| anyhow::anyhow!(tr!("tempo esgotado consultando os releases", "timed out querying the releases")))??;
     let current = env!("CARGO_PKG_VERSION");
     let Some(exe) = exe.filter(|_| !dry_run) else {
         if compare(&release.version, current) == Ordering::Greater {
             // O catálogo do winget pode receber a versão dias depois do GitHub.
-            let how = if exe.is_none() { "; quando chegar ao winget: winget upgrade Ulpio.Ulpio" } else { "" };
-            ui.line(&format!(":: ulpio {current} → {} disponível{how}", release.version));
+            let how = if exe.is_none() { ts!("; quando chegar ao winget: winget upgrade Ulpio.Ulpio", "; once it reaches winget: winget upgrade Ulpio.Ulpio") } else { "" };
+            ui.line(&tr!(":: ulpio {current} → {} disponível{how}", ":: ulpio {current} → {} available{how}", release.version));
         }
         return Ok(false);
     };
     let updated = self_update(&client, &release, current, exe).await?;
     if let Some(new) = &updated {
-        ui.line(&format!(":: ulpio atualizado: {current} → {new}"));
+        ui.line(&tr!(":: ulpio atualizado: {current} → {new}", ":: ulpio updated: {current} → {new}"));
         crate::history::record(paths, ui, Action::Update, "ulpio", Some(current), Some(new));
     }
     Ok(updated.is_some())
@@ -211,7 +212,7 @@ pub fn rerun(exe: &Path) -> Result<i32> {
     let mut cmd = std::process::Command::new(exe);
     cmd.args(std::env::args_os().skip(1)).env(UPDATED_VAR, "1");
     crate::shim::run_waiting(cmd)
-        .with_context(|| format!("o ulpio foi atualizado, mas não foi possível abrir {}; rode o comando de novo", exe.display()))
+        .with_context(|| tr!("o ulpio foi atualizado, mas não foi possível abrir {}; rode o comando de novo", "ulpio was updated, but {} could not be opened; run the command again", exe.display()))
 }
 
 /// Apaga o `<exe>.old` que sobrou de uma auto-atualização e os `<exe>.old.<id>` que o

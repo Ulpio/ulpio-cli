@@ -1,6 +1,7 @@
 //! `ulpio remove`: desinstala em silêncio, um pacote por vez e com no máximo um UAC, e tira
 //! da lista os pacotes cujas entradas sumiram do registro.
 
+use crate::{tr, ts};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -88,11 +89,11 @@ pub async fn remove(
     let (own, pkgs): (Vec<String>, Vec<String>) = args.pkgs.iter().cloned().partition(|p| is_ulpio(p));
     if !own.is_empty() {
         let how = if Paths::self_from_winget() {
-            "rode winget uninstall Ulpio.Ulpio"
+            ts!("rode winget uninstall Ulpio.Ulpio", "run winget uninstall Ulpio.Ulpio")
         } else {
-            "veja como em https://github.com/Ulpio/ulpio-cli#desinstalar-o-ulpio"
+            ts!("veja como em https://github.com/Ulpio/ulpio-cli#desinstalar-o-ulpio", "see how at https://github.com/Ulpio/ulpio-cli/blob/main/README.en.md#uninstalling-ulpio")
         };
-        failures.push(("ulpio".into(), format!("o Ulpio não remove a si mesmo; {how}")));
+        failures.push(("ulpio".into(), tr!("o Ulpio não remove a si mesmo; {how}", "Ulpio does not remove itself; {how}")));
     }
     let targets = resolve_targets(&cat, &db, paths, &pkgs, chooser, &entries, &mut failures)?;
     let works = plan(&cat, &client, paths, src, sys, &entries, targets, &mut failures, &mut skipped).await?;
@@ -107,7 +108,7 @@ pub async fn remove(
                 Work::Uninstall { job, version, .. } => {
                     format!("  - {} {version} [{}]", job.package_id, if job.elevated { "admin" } else { "user" })
                 }
-                Work::Drop { id } => format!("  - {id} (instalação não encontrada: só sai da lista)"),
+                Work::Drop { id } => tr!("  - {id} (instalação não encontrada: só sai da lista)", "  - {id} (installation not found: it only leaves the list)"),
             });
         }
         report_problems(ui, &failures, &skipped);
@@ -116,8 +117,8 @@ pub async fn remove(
         if args.dry_run {
             return Ok(i32::from(!failures.is_empty()));
         }
-        if !args.yes && !ui.confirm("Continuar? [S/n]") {
-            ui.line("Cancelado.");
+        if !args.yes && !ui.confirm(ts!("Continuar? [S/n]", "Continue? [Y/n]")) {
+            ui.line(ts!("Cancelado.", "Cancelled."));
             return Ok(1);
         }
     }
@@ -132,7 +133,7 @@ pub async fn remove(
         }
         changed = true;
         if let Err(e) = db.save(&db_file) {
-            failures.push(("packages.toml".into(), format!("não foi possível gravar {}: {e:#}", db_file.display())));
+            failures.push(("packages.toml".into(), tr!("não foi possível gravar {}: {e:#}", "could not write {}: {e:#}", db_file.display())));
         }
     };
 
@@ -143,7 +144,7 @@ pub async fn remove(
         } else if sys.is_elevated() {
             Some(Ok(local.clone()))
         } else {
-            ui.line(WAITING_UAC);
+            ui.line(&WAITING_UAC);
             Some(sys.start_elevated(&paths.root).await)
         };
 
@@ -151,8 +152,8 @@ pub async fn remove(
         let (job, version, managed, entry) = match w {
             Work::Drop { id } => {
                 drop_from_list(&id, &mut failures);
-                ui.line(&format!("  - {id} removido da lista; a instalação não foi encontrada no Windows"));
-                ui.line("    se o app ainda estiver no PC, desinstale em Configurações > Aplicativos");
+                ui.line(&tr!("  - {id} removido da lista; a instalação não foi encontrada no Windows", "  - {id} removed from the list; the installation was not found in Windows"));
+                ui.line(ts!("    se o app ainda estiver no PC, desinstale em Configurações > Aplicativos", "    if the app is still on the PC, uninstall it in Settings > Apps"));
                 removed += 1;
                 continue;
             }
@@ -163,7 +164,7 @@ pub async fn remove(
             (_, false) => local.clone(),
             (Some(Ok(e)), true) => e.clone(),
             (Some(Err(e)), true) => {
-                failures.push((id, format!("[elevação] {e}")));
+                failures.push((id, tr!("[elevação] {e}", "[elevation] {e}")));
                 continue;
             }
             (None, true) => unreachable!("o executor elevado é aberto quando algum job exige admin"),
@@ -173,26 +174,25 @@ pub async fn remove(
             InstallOutcome::Success => false,
             InstallOutcome::SuccessRebootRequired => true,
             InstallOutcome::Failed { reason, .. } => {
-                failures.push((id, format!("[desinstalação] {reason}")));
+                failures.push((id, tr!("[desinstalação] {reason}", "[uninstall] {reason}")));
                 continue;
             }
         };
         if portable && let Err(e) = sys.unregister_portable(&id) {
-            failures.push((id, format!("não foi possível apagar a entrada do Windows: {e:#}")));
+            failures.push((id, tr!("não foi possível apagar a entrada do Windows: {e:#}", "could not delete the Windows entry: {e:#}")));
             continue;
         }
         if !wait_until_gone(sys, &entry, wait).await {
-            failures.push((id, "o desinstalador terminou, mas o app continua instalado".into()));
+            failures.push((id, ts!("o desinstalador terminou, mas o app continua instalado", "the uninstaller finished, but the app is still installed").into()));
             continue;
         }
         let kept = safe_segment(&id).ok().map(|s| paths.apps_dir().join(s)).filter(|d| portable && d.is_dir());
-        let suffix = if reboot { " (reinicialização necessária)" } else { "" };
-        ui.line(&format!("  - {id} removido{suffix}"));
-        let from = Some(version.as_str()).filter(|v| *v != UNKNOWN_VERSION);
+        let suffix = if reboot { ts!(" (reinicialização necessária)", " (restart required)") } else { "" };
+        ui.line(&tr!("  - {id} removido{suffix}", "  - {id} removed{suffix}"));
+        let from = Some(version.as_str()).filter(|v| *v != &*UNKNOWN_VERSION);
         crate::history::record(paths, ui, Action::Remove, &id, from, None);
         if let Some(dir) = kept {
-            ui.line(&format!(
-                "    arquivos que o app gravou continuam em {}; apague a pasta se não precisar deles",
+            ui.line(&tr!("    arquivos que o app gravou continuam em {}; apague a pasta se não precisar deles", "    files written by the app are still in {}; delete the folder if you do not need them",
                 dir.display()
             ));
         }
@@ -202,8 +202,7 @@ pub async fn remove(
         match detect_ids(&cat, &sys.installed_apps(), std::slice::from_ref(&id)).map(|mut d| d.remove(&id.to_lowercase())) {
             Ok(Some(other)) => {
                 let ver = other.version.map(|v| format!(" {v}")).unwrap_or_default();
-                ui.line(&format!(
-                    "    ainda há outra instalação: {}{ver}; rode ulpio remove {id} de novo para tirá-la",
+                ui.line(&tr!("    ainda há outra instalação: {}{ver}; rode ulpio remove {id} de novo para tirá-la", "    there is still another installation: {}{ver}; run ulpio remove {id} again to remove it",
                     other.entry.display_name
                 ));
             }
@@ -217,13 +216,12 @@ pub async fn remove(
 
     report_problems(ui, &failures[shown_failures..], if skipped_shown { &[] } else { &skipped });
     if matches!(elevated, Some(Err(ElevationError::Denied))) {
-        ui.line(ELEVATION_HINT);
+        ui.line(&ELEVATION_HINT);
     }
-    ui.line(&format!(
-        ":: Pronto: {}, {}, {} ({:.1}s)",
-        count(removed, "removidos"),
-        count(failures.len(), "falhas"),
-        count(skipped.len(), "pulados"),
+    ui.line(&tr!(":: Pronto: {}, {}, {} ({:.1}s)", ":: Done: {}, {}, {} ({:.1}s)",
+        count(removed, ts!("removidos", "removed")),
+        count(failures.len(), ts!("falhas", "failures")),
+        count(skipped.len(), ts!("pulados", "skipped")),
         started.elapsed().as_secs_f32()
     ));
     Ok(i32::from(!failures.is_empty()))
@@ -296,7 +294,7 @@ fn keep_installed_candidates(
         Ok(candidates.into_iter().filter(present).collect())
     };
     for r in res {
-        let unmanaged = |input: String| (input, "não está instalado nem é gerenciado pelo Ulpio".to_string());
+        let unmanaged = |input: String| (input, ts!("não está instalado nem é gerenciado pelo Ulpio", "is neither installed nor managed by Ulpio").to_string());
         match r {
             Resolution::NotFound { input, .. } => unknown.push(unmanaged(input)),
             Resolution::Found { input, pkg, via: via @ (Via::Moniker | Via::ExactName) } => {
@@ -370,7 +368,7 @@ async fn plan(
             if t.managed {
                 works.push(Work::Drop { id });
             } else {
-                failures.push((id, "não está instalado".into()));
+                failures.push((id, ts!("não está instalado", "is not installed").into()));
             }
             continue;
         };
@@ -419,7 +417,7 @@ async fn latest_manifest(
     src: &CatalogSource,
     id: &str,
 ) -> Result<Manifest> {
-    let pkg = cat.find_by_id(id)?.ok_or_else(|| anyhow::anyhow!("não encontrado no catálogo"))?;
+    let pkg = cat.find_by_id(id)?.ok_or_else(|| anyhow::anyhow!(tr!("não encontrado no catálogo", "not found in the catalog")))?;
     let entry = fetch_version_entry(client, paths, src, &pkg).await?;
     fetch_manifest(client, paths, src, &entry).await
 }

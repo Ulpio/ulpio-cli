@@ -189,8 +189,8 @@ async fn elevation_denied_fails_only_elevated_job() {
     assert_eq!(code, 1);
     let t = ui.text();
     assert!(t.contains("  ! GoLang.Go: [elevação] permissão de administrador negada"), "{t}");
-    assert_eq!(t.matches(ELEVATION_HINT).count(), 1, "{t}");
-    let (waiting, done) = (t.find(WAITING_UAC).expect("sem aviso do UAC"), t.find(":: Pronto: 1 instalado, 1 falha").unwrap());
+    assert_eq!(t.matches(&*ELEVATION_HINT).count(), 1, "{t}");
+    let (waiting, done) = (t.find(&*WAITING_UAC).expect("sem aviso do UAC"), t.find(":: Pronto: 1 instalado, 1 falha").unwrap());
     assert!(waiting < done, "{t}");
     let toml = std::fs::read_to_string(e.paths.packages_file()).unwrap();
     assert!(toml.contains("SQLite.SQLite") && !toml.contains("GoLang.Go"), "{toml}");
@@ -225,7 +225,7 @@ async fn no_elevation_means_no_uac_lines() {
     let code = install(&e.paths, &e.src, args(&["SQLite.SQLite"]), &NeverChooser, &ui, &sys).await.unwrap();
     let t = ui.text();
     assert_eq!(code, 0, "{t}");
-    assert!(!t.contains(WAITING_UAC) && !t.contains(ELEVATION_HINT), "{t}");
+    assert!(!t.contains(&*WAITING_UAC) && !t.contains(&*ELEVATION_HINT), "{t}");
 }
 
 #[tokio::test]

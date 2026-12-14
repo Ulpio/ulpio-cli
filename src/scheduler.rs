@@ -4,6 +4,7 @@
 //! executor local ou o elevado conforme o job. Um job com `after` só começa a instalar depois
 //! que as dependências dele (as presentes nesta execução) foram instaladas com sucesso.
 
+use crate::{tr, ts};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -30,7 +31,10 @@ impl Default for SchedulerConfig {
 }
 
 /// Motivo dos jobs que não chegaram a instalar porque o usuário apertou Ctrl-C.
-pub const CANCELLED: &str = "cancelado (Ctrl-C)";
+pub const CANCELLED: crate::lang::Text = crate::lang::Text::new(
+    "cancelado (Ctrl-C)",
+    "cancelled (Ctrl-C)",
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
@@ -59,11 +63,11 @@ enum Msg {
 
 fn download_reason(f: &DownloadFailure) -> String {
     match f {
-        DownloadFailure::Network(s) => format!("falha no download: {s}"),
+        DownloadFailure::Network(s) => tr!("falha no download: {s}", "download failed: {s}"),
         DownloadFailure::HashMismatch { expected, actual } => {
-            format!("hash SHA256 divergente (esperado {expected}, obtido {actual})")
+            tr!("hash SHA256 divergente (esperado {expected}, obtido {actual})", "SHA256 hash mismatch (expected {expected}, got {actual})")
         }
-        DownloadFailure::InvalidPath(s) => format!("caminho inválido para o download: {s}"),
+        DownloadFailure::InvalidPath(s) => tr!("caminho inválido para o download: {s}", "invalid download path: {s}"),
     }
 }
 
@@ -164,7 +168,7 @@ impl State<'_> {
             Deps::Waiting => self.parked.push((idx, path, hash_ignored)),
             Deps::Failed(dep) => {
                 let id = self.jobs[idx].package_id.clone();
-                let r = JobResult::Failed { id, stage: Stage::Install, reason: format!("dependência {dep} falhou") };
+                let r = JobResult::Failed { id, stage: Stage::Install, reason: tr!("dependência {dep} falhou", "dependency {dep} failed") };
                 self.finish(idx, r);
             }
         }
@@ -208,7 +212,7 @@ impl State<'_> {
                 JobResult::Failed { id, stage: Stage::Elevation, reason: reason.clone() }
             } else {
                 let dep = blocked_dep(&self.jobs, &blocked, idx).cloned().unwrap_or_default();
-                JobResult::Failed { id, stage: Stage::Install, reason: format!("dependência {dep} falhou") }
+                JobResult::Failed { id, stage: Stage::Install, reason: tr!("dependência {dep} falhou", "dependency {dep} failed") }
             };
             self.finish(idx, r);
         }
@@ -280,7 +284,7 @@ impl State<'_> {
             let inner = tokio::spawn(async move { exec.execute(job, path, !hash_ignored).await });
             let outcome = inner.await.unwrap_or_else(|e| InstallOutcome::Failed {
                 code: None,
-                reason: format!("falha interna na instalação: {e}"),
+                reason: tr!("falha interna na instalação: {e}", "internal failure during the installation: {e}"),
             });
             drop(permit);
             drop(exclusive_permit);
@@ -387,13 +391,13 @@ pub async fn run_cancellable(
                     JobResult::Failed {
                         id: j.package_id,
                         stage: Stage::Install,
-                        reason: format!("dependência {dep} não foi concluída"),
+                        reason: tr!("dependência {dep} não foi concluída", "dependency {dep} was not completed"),
                     }
                 } else {
                     JobResult::Failed {
                         id: j.package_id,
                         stage: Stage::Download,
-                        reason: "o download não foi concluído".into(),
+                        reason: ts!("o download não foi concluído", "the download was not completed").into(),
                     }
                 }
             })

@@ -1,5 +1,6 @@
 //! Binário `ulpio`: ponto de entrada fino que usa a biblioteca `ulpio`.
 
+use ulpio::tr;
 use ulpio::catalog::CatalogSource;
 use ulpio::cli::{Cli, Command};
 use ulpio::commands::install::{RealSystem, install};
@@ -17,12 +18,13 @@ fn main() {
     if let Some(code) = ulpio::shim::run_if_shim() {
         std::process::exit(code);
     }
+    ulpio::lang::init();
     let just_updated = ulpio::selfupdate::take_updated_mark();
     let cli = Cli::parse_or_exit();
     let code = match run(cli, just_updated) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("erro: {e:#}");
+            eprintln!("{}", tr!("erro: {e:#}", "error: {e:#}"));
             1
         }
     };
@@ -44,7 +46,7 @@ fn run(cli: Cli, just_updated: bool) -> anyhow::Result<i32> {
     let _lock = if changes_state(&command) {
         rt.spawn(ulpio::cancel::handle_ctrl_c());
         let paths = Paths::from_env()?;
-        let lock = ulpio::lock::acquire(&paths, || eprintln!(":: aguardando outro ulpio terminar..."))?;
+        let lock = ulpio::lock::acquire(&paths, || eprintln!("{}", tr!(":: aguardando outro ulpio terminar...", ":: waiting for another ulpio to finish...")))?;
         // Antes de tudo: até as migrações e recuperações abaixo ficam para a versão nova.
         if updates_ulpio(&command, just_updated)
             && let Some(exe) = rt.block_on(ulpio::selfupdate::before_update(&paths, false, &RealUi::new()))
@@ -61,7 +63,9 @@ fn run(cli: Cli, just_updated: bool) -> anyhow::Result<i32> {
         None
     };
     match command {
-        Command::Elevated { pipe, root } => {
+        Command::Elevated { pipe, root, lang } => {
+            // O helper pode rodar com a conta de outro administrador: vale o idioma de quem o abriu.
+            ulpio::lang::set(lang);
             rt.block_on(ulpio::elevate::run_elevated_helper(&pipe, root))?;
             Ok(0)
         }

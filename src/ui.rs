@@ -1,6 +1,7 @@
 //! Saída no terminal. Toda a saída do `install` passa pelo trait `Ui`; os testes usam uma
 //! implementação em memória.
 
+use crate::{tr, ts};
 use std::collections::HashMap;
 use std::io::{BufRead, IsTerminal, Write};
 use std::sync::Mutex;
@@ -23,8 +24,8 @@ pub fn count(n: usize, plural: &str) -> String {
 /// Linha do plano: "2 pacotes, 1 exige admin (1 UAC)".
 pub fn plan_total(packages: usize, admin: usize, already_elevated: bool) -> String {
     let uac = if admin > 0 && !already_elevated { " (1 UAC)" } else { "" };
-    let verb = if admin == 1 { "exige" } else { "exigem" };
-    format!(":: {}, {admin} {verb} admin{uac}", count(packages, "pacotes"))
+    let verb = if admin == 1 { ts!("exige", "needs") } else { ts!("exigem", "need") };
+    format!(":: {}, {admin} {verb} admin{uac}", count(packages, ts!("pacotes", "packages")))
 }
 
 pub trait Ui: ProgressSink {
@@ -111,7 +112,7 @@ impl ProgressSink for RealUi {
     fn install_started(&self, id: &str) {
         let mut t = self.totals.lock().unwrap();
         t.started += 1;
-        let msg = format!("Instalando {}/{}: {id}", t.started, t.total);
+        let msg = tr!("Instalando {}/{}: {id}", "Installing {}/{}: {id}", t.started, t.total);
         drop(t);
         if self.install.is_hidden() {
             self.install.set_draw_target(indicatif::ProgressDrawTarget::stderr());
@@ -145,7 +146,7 @@ impl Ui for RealUi {
             };
             if n == 0 {
                 println!();
-                println!("entrada encerrada; use -y para confirmar automaticamente");
+                println!("{}", tr!("entrada encerrada; use -y para confirmar automaticamente", "end of input; use -y to confirm automatically"));
             }
             answer_is_yes(n, &buf)
         })

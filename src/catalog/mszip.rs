@@ -14,13 +14,13 @@ const WINDOW: usize = 32 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum MszipError {
-    #[error("assinatura MSZIP inválida")]
+    #[error("{}", crate::ts!("assinatura MSZIP inválida", "invalid MSZIP signature"))]
     BadMagic,
-    #[error("bloco MSZIP inválido")]
+    #[error("{}", crate::ts!("bloco MSZIP inválido", "invalid MSZIP block"))]
     BadBlock,
-    #[error("dados MSZIP truncados")]
+    #[error("{}", crate::ts!("dados MSZIP truncados", "truncated MSZIP data"))]
     Truncated,
-    #[error("tamanho descomprimido não confere com o cabeçalho")]
+    #[error("{}", crate::ts!("tamanho descomprimido não confere com o cabeçalho", "the uncompressed size does not match the header"))]
     SizeMismatch,
 }
 

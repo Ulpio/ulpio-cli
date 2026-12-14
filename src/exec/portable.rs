@@ -1,6 +1,7 @@
 //! Instalação de apps portáteis: cópia/extração para `apps/{id}` e, em `bin/`, hardlinks (exe
 //! sozinho na pasta) ou atalhos [`crate::shim`] (exe com DLLs/arquivos ao lado).
 
+use crate::{tr, ts};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -19,7 +20,7 @@ fn rel_to_path(base: &Path, rel: &str) -> Result<PathBuf> {
         any = true;
     }
     if !any {
-        bail!("caminho relativo vazio");
+        bail!(tr!("caminho relativo vazio", "empty relative path"));
     }
     Ok(p)
 }
@@ -59,14 +60,14 @@ fn shim_into(shim: &Path, dest: &Path) -> bool {
 fn check_alias_free(link: &Path, alias: &str, owned: &[(u32, u64)], dest: &Path) -> Result<()> {
     let shim = link.with_extension(SHIM_EXT);
     if shim.exists() {
-        return if shim_into(&shim, dest) { Ok(()) } else { bail!("o comando '{alias}' já pertence a outro programa") };
+        return if shim_into(&shim, dest) { Ok(()) } else { bail!(tr!("o comando '{alias}' já pertence a outro programa", "the command '{alias}' already belongs to another program")) };
     }
     if !link.exists() {
         return Ok(());
     }
     match file_identity(link) {
         Some(id) if owned.contains(&id) => Ok(()),
-        _ => bail!("o comando '{alias}' já pertence a outro programa"),
+        _ => bail!(tr!("o comando '{alias}' já pertence a outro programa", "the command '{alias}' already belongs to another program")),
     }
 }
 
@@ -81,9 +82,9 @@ fn needs_shim(target: &Path) -> bool {
 /// `bin/<alias>.exe` como atalho: o próprio ulpio (hardlink; cópia se estiver em outro volume)
 /// mais `bin/<alias>.shim` com o caminho do exe real.
 fn make_shim(bin: &Path, alias: &str, link: &Path, target: &Path) -> Result<()> {
-    let me = std::env::current_exe().context("localizando o ulpio.exe para o atalho")?;
-    link_exe(&me, link).with_context(|| format!("criando atalho {}", link.display()))?;
-    write_shim(bin, alias, target).with_context(|| format!("criando {}.{SHIM_EXT}", alias))
+    let me = std::env::current_exe().context(ts!("localizando o ulpio.exe para o atalho", "locating ulpio.exe for the shortcut"))?;
+    link_exe(&me, link).with_context(|| tr!("criando atalho {}", "creating shortcut {}", link.display()))?;
+    write_shim(bin, alias, target).with_context(|| tr!("criando {}.{SHIM_EXT}", "creating {}.{SHIM_EXT}", alias))
 }
 
 /// Hardlink de `exe` em `link`, ou cópia se estiver em outro volume. O winget abre o ulpio por um
@@ -105,10 +106,10 @@ pub fn install(paths: &Paths, job_id: &str, files: &[PortableFile], src: &Path, 
     for f in files {
         let alias = safe_segment(&f.alias)?;
         if alias.eq_ignore_ascii_case("ulpio") {
-            bail!("o comando 'ulpio' é reservado e não pode ser usado como alias");
+            bail!(tr!("o comando 'ulpio' é reservado e não pode ser usado como alias", "the command 'ulpio' is reserved and cannot be used as an alias"));
         }
         let target = if from_zip {
-            let rel = f.rel_path.as_deref().context("caminho do executável dentro do zip não informado")?;
+            let rel = f.rel_path.as_deref().context(ts!("caminho do executável dentro do zip não informado", "the path of the executable inside the zip was not given"))?;
             rel_to_path(&dest, rel)?
         } else {
             dest.join(format!("{alias}.exe"))
@@ -141,13 +142,13 @@ pub fn install(paths: &Paths, job_id: &str, files: &[PortableFile], src: &Path, 
         } else {
             for (alias, _) in &targets {
                 let t = staging.join(format!("{alias}.exe"));
-                std::fs::copy(src, &t).with_context(|| format!("copiando para {}", t.display()))?;
+                std::fs::copy(src, &t).with_context(|| tr!("copiando para {}", "copying to {}", t.display()))?;
             }
         }
         for (_, target) in &targets {
             let rel = target.strip_prefix(&dest).expect("alvo dentro do diretório do app");
             if !staging.join(rel).is_file() {
-                bail!("arquivo não encontrado após a instalação: {}", target.display());
+                bail!(tr!("arquivo não encontrado após a instalação: {}", "file not found after the installation: {}", target.display()));
             }
         }
         // O que o app gravou na própria pasta acompanha a versão nova.
@@ -175,7 +176,7 @@ pub fn install(paths: &Paths, job_id: &str, files: &[PortableFile], src: &Path, 
         for ((alias, target), alone) in targets.iter().zip(&kinds) {
             let link = paths.bin_dir().join(format!("{alias}.exe"));
             if *alone {
-                std::fs::hard_link(target, &link).with_context(|| format!("criando link {}", link.display()))?;
+                std::fs::hard_link(target, &link).with_context(|| tr!("criando link {}", "creating link {}", link.display()))?;
             } else {
                 make_shim(&paths.bin_dir(), alias, &link, target)?;
             }
@@ -237,13 +238,13 @@ fn swap(
     let result = (|| -> Result<()> {
         crate::state::atomic_write(&file, &serde_json::to_string(&journal)?)?;
         for (name, to) in &journal.aside {
-            std::fs::rename(bin.join(name), bin.join(to)).with_context(|| format!("substituindo o comando {name}"))?;
+            std::fs::rename(bin.join(name), bin.join(to)).with_context(|| tr!("substituindo o comando {name}", "replacing the command {name}"))?;
         }
         if let Some(old) = &old {
             std::fs::rename(&dest, old)
-                .with_context(|| format!("substituindo {} (algum arquivo dele está em uso?)", dest.display()))?;
+                .with_context(|| tr!("substituindo {} (algum arquivo dele está em uso?)", "replacing {} (is one of its files in use?)", dest.display()))?;
         }
-        std::fs::rename(staging, &dest).with_context(|| format!("instalando em {}", dest.display()))?;
+        std::fs::rename(staging, &dest).with_context(|| tr!("instalando em {}", "installing to {}", dest.display()))?;
         swapped = true;
         if let Some(old) = &old {
             for rel in &journal.moves {
@@ -278,7 +279,7 @@ fn commit(paths: &Paths, id: &str, j: &Journal) -> Result<()> {
         portable_files::forget_record(paths, id);
     }
     let file = journal_file(paths, id);
-    std::fs::remove_file(&file).with_context(|| format!("apagando {}", file.display()))?;
+    std::fs::remove_file(&file).with_context(|| tr!("apagando {}", "deleting {}", file.display()))?;
     // O que ainda estiver em uso sai na próxima instalação.
     if let Some(old) = &j.old {
         let _ = std::fs::remove_dir_all(paths.apps_dir().join(old));
@@ -293,16 +294,16 @@ fn commit(paths: &Paths, id: &str, j: &Journal) -> Result<()> {
 fn roll_back(paths: &Paths, id: &str, j: &Journal) -> Result<()> {
     let (apps, bin) = (paths.apps_dir(), paths.bin_dir());
     if let Some(old) = j.old.as_ref().map(|o| apps.join(o)).filter(|o| o.exists()) {
-        std::fs::rename(&old, apps.join(id)).with_context(|| format!("devolvendo a versão anterior de {id}"))?;
+        std::fs::rename(&old, apps.join(id)).with_context(|| tr!("devolvendo a versão anterior de {id}", "restoring the previous version of {id}"))?;
     }
     for (name, to) in &j.aside {
         let (link, to) = (bin.join(name), bin.join(to));
         if to.exists() && !link.exists() {
-            std::fs::rename(&to, &link).with_context(|| format!("devolvendo o comando {name}"))?;
+            std::fs::rename(&to, &link).with_context(|| tr!("devolvendo o comando {name}", "restoring the command {name}"))?;
         }
     }
     let file = journal_file(paths, id);
-    std::fs::remove_file(&file).with_context(|| format!("apagando {}", file.display()))
+    std::fs::remove_file(&file).with_context(|| tr!("apagando {}", "deleting {}", file.display()))
 }
 
 /// Comandos antigos tirados de `bin\` durante uma troca (sem extensão `.exe`: não são comandos).
@@ -350,7 +351,7 @@ fn recover(paths: &Paths, id: &str) -> Result<()> {
     if !dest.exists()
         && let Some(old) = leftovers(&apps, id, ".old-").first()
     {
-        std::fs::rename(old, &dest).with_context(|| format!("devolvendo a versão anterior de {id}"))?;
+        std::fs::rename(old, &dest).with_context(|| tr!("devolvendo a versão anterior de {id}", "restoring the previous version of {id}"))?;
     }
     Ok(())
 }
@@ -363,7 +364,7 @@ pub fn recover_all(paths: &Paths) {
         if let Some(id) = name.strip_suffix(&format!(".{JOURNAL_EXT}"))
             && let Err(e) = recover(paths, id)
         {
-            eprintln!("aviso: a troca de versão de {id} foi interrompida e não pôde ser concluída: {e:#}");
+            eprintln!("{}", tr!("aviso: a troca de versão de {id} foi interrompida e não pôde ser concluída: {e:#}", "warning: the version change of {id} was interrupted and could not be completed: {e:#}"));
         }
     }
 }
@@ -387,11 +388,11 @@ fn remove_leftovers(apps: &Path, bin: &Path, id: &str) {
 }
 
 fn extract_zip(src: &Path, dest: &Path) -> Result<()> {
-    let mut zip = zip::ZipArchive::new(std::fs::File::open(src)?).context("abrindo zip")?;
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(src)?).context(ts!("abrindo zip", "opening the zip"))?;
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i)?;
         let Some(rel) = entry.enclosed_name() else {
-            bail!("entrada de zip com caminho inseguro: {:?}", entry.name());
+            bail!(tr!("entrada de zip com caminho inseguro: {:?}", "zip entry with an unsafe path: {:?}", entry.name()));
         };
         let out = dest.join(rel);
         if entry.is_dir() {

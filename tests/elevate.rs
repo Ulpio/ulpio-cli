@@ -175,7 +175,7 @@ fn helper_params_round_trip_root_with_spaces() {
     let params = helper_params(name, &root).unwrap();
     assert_eq!(
         split_cmdline(&format!("ulpio.exe {params}")),
-        vec!["ulpio.exe", "__elevated", "--pipe", name, "--root", root.to_str().unwrap()]
+        vec!["ulpio.exe", "__elevated", "--pipe", name, "--root", root.to_str().unwrap(), "--lang", "pt"]
     );
 }
 

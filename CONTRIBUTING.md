@@ -1,7 +1,7 @@
 # Contribuir
 
 1. Abra uma issue antes de uma mudança grande.
-2. Escreva um teste que falha sem a sua mudança. Os testes dos comandos usam um Windows de mentira (`tests/common/fake.rs`): nada é instalado no seu PC.
+2. Escreva um teste que falha sem a sua mudança. Os testes dos comandos usam um Windows de mentira (`tests/common/fake.rs`): nada é instalado no seu PC. Toda mensagem precisa do texto em português e em inglês, lado a lado: `tr!("{n} pacotes", "{n} packages")`; a ajuda em inglês fica em `HELP_EN` (`src/cli.rs`).
 3. Antes do pull request:
 
    ```powershell

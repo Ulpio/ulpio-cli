@@ -1,5 +1,7 @@
 # Ulpio
 
+Português | [English](README.en.md)
+
 Ulpio é um gerenciador de pacotes de linha de comando para Windows, escrito em Rust e construído sobre o catálogo do winget. Ele permite instalar, atualizar e remover programas a partir de um único comando, mantendo um registro local do que foi instalado. O design completo está em [docs/superpowers/specs/2026-11-30-ulpio-design.md](docs/superpowers/specs/2026-11-30-ulpio-design.md).
 
 ## Instalação
@@ -13,6 +15,8 @@ irm https://github.com/Ulpio/ulpio-cli/releases/latest/download/install.ps1 | ie
 O script baixa o `ulpio.exe` da última release, confere o SHA256, instala em `%LOCALAPPDATA%\ulpio\bin` e acrescenta essa pasta ao `Path` do usuário. Depois, abra um novo terminal e use, por exemplo, `ulpio install git vscode`. Para atualizar o Ulpio e seus pacotes, rode `ulpio update`.
 
 Se o PC já está montado, `ulpio adopt` mostra os programas que o catálogo reconhece e, se você confirmar, passa a gerenciá-los: eles entram no `ulpio update` e na lista que `ulpio export` salva para outro PC.
+
+O Ulpio fala português se o seu Windows estiver em português, e inglês nos demais casos. Para escolher, rode `ulpio config language pt` (ou `en`; `auto` volta a seguir o Windows).
 
 ## Comandos
 
@@ -34,7 +38,7 @@ Se o PC já está montado, `ulpio adopt` mostra os programas que o catálogo rec
 | `ulpio pin <pacotes...>` / `ulpio unpin <pacotes...>` | Impede (ou volta a permitir) que o `update` mexa no pacote; com `update-scope all`, também aceita o ID de um app que o Ulpio não gerencia |
 | `ulpio export [arquivo]` | Exporta a lista de pacotes (TOML); `-` imprime na tela; sem arquivo, usa o sync-path |
 | `ulpio restore [arquivo\|url]` | Instala o que falta de uma lista exportada; sem valor, usa o sync-path |
-| `ulpio config [chave] [valor]` | Mostra ou altera configurações: `update-scope` (`ulpio`/`all`), `downloads`, `sync-path` |
+| `ulpio config [chave] [valor]` | Mostra ou altera configurações: `update-scope` (`ulpio`/`all`), `downloads`, `sync-path`, `language` (`auto`/`pt`/`en`) |
 | `ulpio clean [--dry-run]` | Apaga os instaladores baixados e os logs (os com mais de 30 dias saem sozinhos) |
 | `ulpio repair winget [--force]` | Instala (ou, com `--force`, reinstala) o winget (App Installer) pelo próprio Ulpio |
 | `ulpio repair catalog` | Baixa o índice do catálogo agora (ex.: depois de ficar sem rede; um índice corrompido também é baixado de novo sozinho) |

@@ -8,15 +8,15 @@ use crate::installed::ArpEntry;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SelectError {
-    #[error("tipo de instalador não suportado: {0}")]
+    #[error("{msg}: {0}", msg = crate::ts!("tipo de instalador não suportado", "unsupported installer type"))]
     Unsupported(String),
-    #[error("instalador exe sem switch silencioso (Silent) no manifest")]
+    #[error("{}", crate::ts!("instalador exe sem switch silencioso (Silent) no manifest", "exe installer without a silent switch (Silent) in the manifest"))]
     NoSilentSwitch,
-    #[error("nenhum instalador compatível com {arch}{}", fmt_reasons(.reasons))]
+    #[error("{msg} {arch}{}", fmt_reasons(.reasons), msg = crate::ts!("nenhum instalador compatível com", "no installer compatible with"))]
     NoInstaller { arch: String, reasons: Vec<String> },
-    #[error("nenhum instalador para o escopo {0}")]
+    #[error("{msg} {0}", msg = crate::ts!("nenhum instalador para o escopo", "no installer for the scope"))]
     NoInstallerForScope(String),
-    #[error("sem instalador compatível com a instalação atual ({0})")]
+    #[error("{msg} ({0})", msg = crate::ts!("sem instalador compatível com a instalação atual", "no installer compatible with the current installation"))]
     NoInstallerForTech(String),
 }
 

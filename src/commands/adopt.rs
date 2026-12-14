@@ -1,6 +1,7 @@
 //! `ulpio adopt`: passa a gerenciar programas que já estão no PC, sem instalar nada.
 //! `ulpio forget`: o inverso; tira da lista sem desinstalar.
 
+use crate::{tr, ts};
 use std::collections::HashSet;
 
 use anyhow::{Context, Result};
@@ -123,12 +124,12 @@ pub async fn adopt(
             failures.extend(unresolved);
             for (input, pkg) in resolved {
                 if db.get(&pkg.id).is_some() {
-                    skipped.push(format!("{}: já gerenciado pelo Ulpio", pkg.id));
+                    skipped.push(tr!("{}: já gerenciado pelo Ulpio", "{}: already managed by Ulpio", pkg.id));
                 } else if let Some(found) = present.remove(&pkg.id.to_lowercase()).filter(|_| pkg.tap.is_none()) {
                     let alias = (!input.eq_ignore_ascii_case(&pkg.id)).then_some(input);
                     candidates.push(Candidate { pkg, found, alias });
                 } else {
-                    let why = "não foi reconhecido entre os programas que o Ulpio pode gerenciar neste PC";
+                    let why = ts!("não foi reconhecido entre os programas que o Ulpio pode gerenciar neste PC", "was not recognized among the programs Ulpio can manage on this PC");
                     failures.push((pkg.id, why.into()));
                 }
             }
@@ -153,11 +154,11 @@ pub async fn adopt(
     let id_w = candidates.iter().map(|c| c.pkg.id.chars().count()).max().unwrap_or(0);
     for (c, auto) in candidates.iter().zip(&auto) {
         let pin = match (cfg.is_held(&c.pkg.id), auto) {
-            (true, _) => "  (fixado)",
-            (false, true) => "  (fixado: se atualiza sozinho)",
+            (true, _) => ts!("  (fixado)", "  (pinned)"),
+            (false, true) => ts!("  (fixado: se atualiza sozinho)", "  (pinned: updates itself)"),
             _ => "",
         };
-        ui.line(&format!("  {:<id_w$}  {}{pin}", c.pkg.id, c.found.version.as_deref().unwrap_or(UNKNOWN_VERSION)));
+        ui.line(&format!("  {:<id_w$}  {}{pin}", c.pkg.id, c.found.version.as_deref().unwrap_or(&UNKNOWN_VERSION)));
     }
     for s in &skipped {
         ui.line(&format!("  = {s}"));
@@ -166,22 +167,26 @@ pub async fn adopt(
         ui.line(&format!("  ! {name}: {why}"));
     }
     if components > 0 {
-        let (n, left) = (count(components, "componentes"), if components == 1 { "ficou" } else { "ficaram" });
-        ui.line(&format!("  = {n} do Windows e de outros programas {left} de fora; para incluir um: ulpio adopt <pacote>"));
+        let left = if components == 1 { "ficou" } else { "ficaram" };
+        ui.line(&tr!(
+            "  = {} do Windows e de outros programas {left} de fora; para incluir um: ulpio adopt <pacote>",
+            "  = {} of Windows and of other programs left out; to include one: ulpio adopt <package>",
+            count(components, ts!("componentes", "components"))
+        ));
     }
     let code = i32::from(!failures.is_empty());
     if candidates.is_empty() {
-        ui.line(":: Nenhum programa novo para gerenciar");
+        ui.line(ts!(":: Nenhum programa novo para gerenciar", ":: No new programs to manage"));
         return Ok(code);
     }
-    let total = count(candidates.len(), "programas");
+    let total = count(candidates.len(), ts!("programas", "programs"));
     if args.dry_run {
-        ui.line(&format!(":: {total} a gerenciar; nada foi gravado"));
+        ui.line(&tr!(":: {total} a gerenciar; nada foi gravado", ":: {total} to manage; nothing was saved"));
         return Ok(code);
     }
-    ui.line(&format!(":: {total} a gerenciar: entram na lista do Ulpio e no ulpio update; nada é instalado agora"));
-    if !args.yes && !ui.confirm("Continuar? [S/n]") {
-        ui.line("Cancelado.");
+    ui.line(&tr!(":: {total} a gerenciar: entram na lista do Ulpio e no ulpio update; nada é instalado agora", ":: {total} to manage: they join Ulpio's list and ulpio update; nothing is installed now"));
+    if !args.yes && !ui.confirm(ts!("Continuar? [S/n]", "Continue? [Y/n]")) {
+        ui.line(ts!("Cancelado.", "Cancelled."));
         return Ok(1);
     }
 
@@ -197,7 +202,7 @@ pub async fn adopt(
             id: c.pkg.id,
         });
     }
-    db.save(&file).with_context(|| format!("não foi possível gravar {}", file.display()))?;
+    db.save(&file).with_context(|| tr!("não foi possível gravar {}", "could not write {}", file.display()))?;
     // O pin de um não gerenciado fica no config.toml; agora ele está na lista.
     let held = cfg.hold.len();
     cfg.hold.retain(|h| !ids.contains(&h.to_lowercase()));
@@ -205,7 +210,7 @@ pub async fn adopt(
         cfg.save(&cfg_file)?;
     }
     crate::sync::write_sync(paths, ui);
-    ui.line(&format!(":: Pronto: {total} na lista; ulpio forget <pacote> desfaz"));
+    ui.line(&tr!(":: Pronto: {total} na lista; ulpio forget <pacote> desfaz", ":: Done: {total} added to the list; ulpio forget <package> undoes it"));
     Ok(code)
 }
 
@@ -222,10 +227,10 @@ pub fn forget(paths: &Paths, names: &[String], ui: &dyn Ui) -> Result<i32> {
         match pos {
             Some(i) => {
                 let p = db.packages.remove(i);
-                ui.line(&format!("  - {}: fora da lista; continua instalado", p.id));
+                ui.line(&tr!("  - {}: fora da lista; continua instalado", "  - {}: off the list; still installed", p.id));
             }
             None => {
-                ui.line(&format!("  ! {name}: não é gerenciado pelo Ulpio"));
+                ui.line(&tr!("  ! {name}: não é gerenciado pelo Ulpio", "  ! {name}: not managed by Ulpio"));
                 code = 1;
             }
         }

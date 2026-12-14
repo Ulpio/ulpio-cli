@@ -92,9 +92,9 @@ fn args_tail_keeps_the_raw_arguments() {
 #[test]
 fn run_shim_passes_arguments_and_exit_code() {
     let cmd = Path::new(r"C:\Windows\System32\cmd.exe");
-    assert_eq!(run_shim(cmd, "/c exit 7"), 7);
-    assert_eq!(run_shim(cmd, "/c exit 0"), 0);
-    assert_eq!(run_shim(Path::new(r"C:\nao\existe.exe"), ""), 1);
+    assert_eq!(run_shim(cmd, "/c exit 7").unwrap(), 7);
+    assert_eq!(run_shim(cmd, "/c exit 0").unwrap(), 0);
+    assert!(run_shim(Path::new(r"C:\nao\existe.exe"), "").is_err());
 }
 
 /// Reinstalar com um zip ruim (download corrompido, exe faltando) não pode apagar a versão boa.

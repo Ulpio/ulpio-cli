@@ -1,6 +1,7 @@
 //! GETs com novas tentativas: uma falha de rede de um instante (DNS, conexão derrubada, HTTP 5xx)
 //! não derruba o comando. Um erro definitivo (404, certificado) volta na hora.
 
+use crate::tr;
 use std::future::Future;
 use std::time::Duration;
 
@@ -63,7 +64,7 @@ pub async fn get_bytes_up_to(client: &reqwest::Client, url: &str, max: usize) ->
     .await
     .map_err(|e| explain(&e, url))?;
     if body.len() > max {
-        return Err(anyhow!("{url} é maior que {} MB", max / (1024 * 1024)));
+        return Err(anyhow!(tr!("{url} é maior que {} MB", "{url} is larger than {} MB", max / (1024 * 1024))));
     }
     Ok(body)
 }
@@ -71,7 +72,7 @@ pub async fn get_bytes_up_to(client: &reqwest::Client, url: &str, max: usize) ->
 /// Erro de rede em uma frase: o host e a causa mais funda, sem a cadeia do reqwest.
 pub fn explain(e: &reqwest::Error, url: &str) -> anyhow::Error {
     if let Some(s) = e.status() {
-        return anyhow!("{url} respondeu HTTP {}", s.as_u16());
+        return anyhow!(tr!("{url} respondeu HTTP {}", "{url} answered HTTP {}", s.as_u16()));
     }
     let host = reqwest::Url::parse(url).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_else(|| url.into());
     let mut cause: &dyn std::error::Error = e;
@@ -79,10 +80,10 @@ pub fn explain(e: &reqwest::Error, url: &str) -> anyhow::Error {
         cause = s;
     }
     if e.is_connect() {
-        anyhow!("sem conexão com {host}; confira a internet ({cause})")
+        anyhow!(tr!("sem conexão com {host}; confira a internet ({cause})", "no connection to {host}; check your internet ({cause})"))
     } else if e.is_timeout() {
-        anyhow!("{host} demorou demais para responder")
+        anyhow!(tr!("{host} demorou demais para responder", "{host} took too long to answer"))
     } else {
-        anyhow!("falha ao baixar {url}: {cause}")
+        anyhow!(tr!("falha ao baixar {url}: {cause}", "could not download {url}: {cause}"))
     }
 }

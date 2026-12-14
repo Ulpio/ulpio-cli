@@ -1,5 +1,6 @@
 //! `ulpio search`: procura pacotes no catálogo e marca os que já são gerenciados.
 
+use crate::{tr, ts};
 use anyhow::Result;
 
 use crate::catalog::CatalogSource;
@@ -88,7 +89,7 @@ pub async fn search(paths: &Paths, src: &CatalogSource, args: SearchArgs, locale
     }
     if found.is_empty() {
         let similar = cat.suggest(&term, MAX_SUGGESTIONS)?;
-        ui.line(&format!("Nada encontrado para '{term}'{}", did_you_mean(&similar)));
+        ui.line(&tr!("Nada encontrado para '{term}'{}", "Nothing found for '{term}'{}", did_you_mean(&similar)));
         return Ok(1);
     }
     let id_w = found.iter().map(|p| p.id.chars().count()).max().unwrap_or(0);
@@ -99,15 +100,15 @@ pub async fn search(paths: &Paths, src: &CatalogSource, args: SearchArgs, locale
             line.push_str(&format!(" [{tap}]"));
         }
         if db.get(&p.id).is_some() {
-            line.push_str(" [gerenciado]");
+            line.push_str(ts!(" [gerenciado]", " [managed]"));
         }
         ui.line(&line);
     }
     if cut {
-        ui.line(&format!(":: mais de {SEARCH_LIMIT} resultados; refine a busca ou use --all"));
+        ui.line(&tr!(":: mais de {SEARCH_LIMIT} resultados; refine a busca ou use --all", ":: more than {SEARCH_LIMIT} results; refine the search or use --all"));
     }
     if folded > 0 {
-        ui.line(&format!(":: mais {} para outros idiomas; --all mostra", count(folded, "pacotes")));
+        ui.line(&tr!(":: mais {} para outros idiomas; --all mostra", ":: {} for other languages not shown; --all shows them", count(folded, ts!("pacotes", "packages"))));
     }
     Ok(0)
 }

@@ -8,6 +8,7 @@ pub mod portable_files;
 pub mod uninstall;
 pub mod winget;
 
+use crate::{tr, ts};
 use std::fs::File;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -169,20 +170,20 @@ fn run_installer_logged(
                 Ok(code) => outcome_of(code as i32, success_codes),
                 Err(crate::elevate::ElevationError::Denied) => InstallOutcome::Failed {
                     code: None,
-                    reason: "o instalador exige administrador e a permissão foi negada".into(),
+                    reason: ts!("o instalador exige administrador e a permissão foi negada", "the installer needs administrator rights and permission was denied").into(),
                 },
-                Err(e) => InstallOutcome::Failed { code: None, reason: format!("o instalador exige administrador: {e}") },
+                Err(e) => InstallOutcome::Failed { code: None, reason: tr!("o instalador exige administrador: {e}", "the installer needs administrator rights: {e}") },
             };
         }
         Err(e) => {
             return InstallOutcome::Failed {
                 code: None,
-                reason: format!("não foi possível executar o instalador: {e}"),
+                reason: tr!("não foi possível executar o instalador: {e}", "could not run the installer: {e}"),
             };
         }
     };
     let Some(raw) = status.code() else {
-        return InstallOutcome::Failed { code: None, reason: "instalador encerrado sem código de saída".into() };
+        return InstallOutcome::Failed { code: None, reason: ts!("instalador encerrado sem código de saída", "the installer ended without an exit code").into() };
     };
     outcome_of(raw, success_codes)
 }
@@ -196,7 +197,7 @@ fn outcome_of(raw: i32, success_codes: &[i64]) -> InstallOutcome {
     // O manifest pode trazer códigos negativos (i32); compara os dois lados como u32.
     let listed = success_codes.iter().any(|c| *c as u32 == raw as u32);
     if !reboot && !listed && code != 0 {
-        return InstallOutcome::Failed { code: Some(code), reason: format!("instalador retornou código {code}") };
+        return InstallOutcome::Failed { code: Some(code), reason: tr!("instalador retornou código {code}", "the installer returned code {code}") };
     }
     if reboot {
         InstallOutcome::SuccessRebootRequired

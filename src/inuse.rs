@@ -1,5 +1,6 @@
 //! Detecção de "em uso": um app com processo rodando a partir do seu diretório de instalação.
 
+use crate::{tr, ts};
 use std::path::{Component, Path, PathBuf};
 
 use crate::installed::ArpEntry;
@@ -131,11 +132,12 @@ pub fn in_use_reason(processes: &[PathBuf]) -> Option<String> {
     if names.len() > NAMED_PROCESSES {
         let rest = names.len() - NAMED_PROCESSES;
         names.truncate(NAMED_PROCESSES);
-        names.push(format!("mais {rest}"));
+        names.push(tr!("mais {rest}", "{rest} more"));
     }
+    let them = if names.len() > 1 { "them" } else { "it" };
     let last = names.pop()?;
-    let list = if names.is_empty() { last } else { format!("{} e {last}", names.join(", ")) };
-    Some(format!("em uso por {list}; feche e repita o comando"))
+    let list = if names.is_empty() { last } else { format!("{} {} {last}", names.join(", "), ts!("e", "and")) };
+    Some(tr!("em uso por {list}; feche e repita o comando", "in use by {list}; close {them} and run the command again"))
 }
 
 /// Executáveis dos processos em execução (os que não puderem ser abertos são ignorados).

@@ -3,6 +3,7 @@
 # ($ErrorActionPreference e variaveis). So ASCII: o PowerShell 5.1 le o script sem charset.
 & {
     $ErrorActionPreference = 'Stop'
+    $pt = (Get-UICulture).TwoLetterISOLanguageName -eq 'pt'
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
     $base = $env:ULPIO_INSTALL_BASE
@@ -29,7 +30,7 @@
 
         $expected = ((Get-Content -Raw $shaTmp).Trim() -split '\s+')[0].ToLowerInvariant()
         $actual = (Get-FileHash -Algorithm SHA256 $exeTmp).Hash.ToLowerInvariant()
-        if ($expected -ne $actual) { throw 'SHA256 do ulpio.exe nao confere' }
+        if ($expected -ne $actual) { throw $(if ($pt) { 'SHA256 do ulpio.exe nao confere' } else { 'The SHA256 of ulpio.exe does not match' }) }
 
         New-Item -ItemType Directory -Force -Path $dest | Out-Null
         $target = Join-Path $dest 'ulpio.exe'
@@ -86,6 +87,6 @@
     }
 
     $version = & (Join-Path $dest 'ulpio.exe') --version
-    Write-Host "$version instalado em $dest"
-    Write-Host 'Exemplo: ulpio install git vscode'
+    Write-Host $(if ($pt) { "$version instalado em $dest" } else { "$version installed to $dest" })
+    Write-Host $(if ($pt) { 'Exemplo: ulpio install git vscode' } else { 'Example: ulpio install git vscode' })
 }

@@ -1,5 +1,6 @@
 //! Caminhos de dados do Ulpio. Só calcula caminhos; criar diretórios é explícito via `ensure_dirs`.
 
+use crate::{tr, ts};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -19,7 +20,7 @@ impl Paths {
             return Ok(Paths::with_root(home));
         }
         let local = std::env::var_os("LOCALAPPDATA")
-            .context("LOCALAPPDATA não definida e ULPIO_HOME ausente")?;
+            .context(ts!("LOCALAPPDATA não definida e ULPIO_HOME ausente", "LOCALAPPDATA is not set and neither is ULPIO_HOME"))?;
         Ok(Paths::with_root(PathBuf::from(local).join("ulpio")))
     }
 
@@ -117,7 +118,7 @@ impl Paths {
             self.logs_dir(),
         ] {
             std::fs::create_dir_all(&dir)
-                .with_context(|| format!("criando {}", dir.display()))?;
+                .with_context(|| tr!("criando {}", "creating {}", dir.display()))?;
         }
         Ok(())
     }
@@ -139,7 +140,7 @@ pub fn safe_segment(s: &str) -> Result<&str> {
         || s.ends_with(' ')
         || s.chars().any(|c| matches!(c, '/' | '\\' | ':') || c.is_control());
     if bad {
-        anyhow::bail!("Valor inválido para uso em caminho: {s:?}");
+        anyhow::bail!(tr!("Valor inválido para uso em caminho: {s:?}", "Invalid value for use in a path: {s:?}"));
     }
     Ok(s)
 }

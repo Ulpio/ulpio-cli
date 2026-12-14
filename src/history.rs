@@ -2,6 +2,7 @@
 //! `history.jsonl`. É só um registro: nada é decidido por ele (a verdade sobre as versões continua
 //! sendo o Windows).
 
+use crate::tr;
 use std::io::Write;
 
 use anyhow::{Context, Result};
@@ -45,14 +46,14 @@ fn append(paths: &Paths, e: &Entry) -> Result<()> {
         .append(true)
         .open(&path)
         .and_then(|mut f| f.write_all(line.as_bytes()))
-        .with_context(|| format!("gravando {}", path.display()))
+        .with_context(|| tr!("gravando {}", "writing {}", path.display()))
 }
 
 /// Registra uma alteração que já aconteceu: se não der para gravar, é só um aviso.
 pub fn record(paths: &Paths, ui: &dyn Ui, action: Action, id: &str, from: Option<&str>, to: Option<&str>) {
     let e = Entry { time: now(), action, id: id.into(), from: from.map(Into::into), to: to.map(Into::into) };
     if let Err(e) = append(paths, &e) {
-        ui.line(&format!("aviso: {id} não entrou no histórico: {e:#}"));
+        ui.line(&tr!("aviso: {id} não entrou no histórico: {e:#}", "warning: {id} was not added to the history: {e:#}"));
     }
 }
 

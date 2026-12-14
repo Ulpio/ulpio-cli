@@ -48,6 +48,7 @@ async fn run_exe(e: &Env, exe: PathBuf, args: &[&str]) -> (Output, String) {
     cmd.args(args)
         .env("ULPIO_HOME", e.paths.bin_dir().parent().unwrap())
         .env("ULPIO_CDN", e.srv.uri())
+        .env("ULPIO_LANG", "pt")
         .env("ULPIO_RELEASES_URL", format!("{}/latest", e.srv.uri()))
         .stdin(std::process::Stdio::null());
     let out = tokio::task::spawn_blocking(move || cmd.output().unwrap()).await.unwrap();

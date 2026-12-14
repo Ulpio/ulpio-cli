@@ -1,5 +1,6 @@
 //! Pacotes MSIX/AppX do usuário: inventário (via `PackageManager`) e conversão para `ArpEntry`.
 
+use crate::{tr, ts};
 use std::path::{Path, PathBuf};
 
 use windows::ApplicationModel::{Package, PackageSignatureKind};
@@ -114,7 +115,7 @@ pub fn file_uri(file: &Path) -> String {
 /// Texto do erro e HRESULT em hexadecimal.
 fn describe(error_text: &str, code: windows::core::HRESULT) -> String {
     let text = error_text.trim();
-    let text = if text.is_empty() { "falha na implantação do pacote" } else { text };
+    let text = if text.is_empty() { ts!("falha na implantação do pacote", "package deployment failed") } else { text };
     format!("{text} (0x{:08X})", code.0 as u32)
 }
 
@@ -125,7 +126,7 @@ fn finish(r: windows::core::Result<DeploymentResult>) -> Result<(), String> {
             // Sem o código não há como saber se a implantação deu certo: conta como falha.
             let code = match res.ExtendedErrorCode() {
                 Ok(c) => c,
-                Err(e) => return Err(describe("não foi possível ler o resultado da implantação", e.code())),
+                Err(e) => return Err(describe(ts!("não foi possível ler o resultado da implantação", "could not read the deployment result"), e.code())),
             };
             if code.is_ok() {
                 Ok(())
@@ -140,25 +141,25 @@ fn finish(r: windows::core::Result<DeploymentResult>) -> Result<(), String> {
 /// `rel` casa com `\` trocado por `/` e sem diferenciar maiúsculas; o caminho nunca sai de `dest_dir`.
 pub fn extract_nested(zip: &Path, rel: &str, dest_dir: &Path) -> Result<PathBuf, String> {
     let norm = |s: &str| s.replace('\\', "/").to_ascii_lowercase();
-    let invalid = || format!("caminho inválido no zip: {rel}");
+    let invalid = || tr!("caminho inválido no zip: {rel}", "invalid path in the zip: {rel}");
     let want = norm(rel);
     if want.split('/').any(|c| c == "..") {
         return Err(invalid());
     }
-    let file = std::fs::File::open(zip).map_err(|e| format!("abrindo {}: {e}", zip.display()))?;
-    let mut archive = ::zip::ZipArchive::new(file).map_err(|e| format!("zip inválido: {e}"))?;
+    let file = std::fs::File::open(zip).map_err(|e| tr!("abrindo {}: {e}", "opening {}: {e}", zip.display()))?;
+    let mut archive = ::zip::ZipArchive::new(file).map_err(|e| tr!("zip inválido: {e}", "invalid zip: {e}"))?;
     let idx = (0..archive.len())
         .find(|&i| archive.by_index_raw(i).is_ok_and(|e| !e.is_dir() && e.name().is_ok_and(|n| norm(&n) == want)))
-        .ok_or_else(|| format!("arquivo {rel} não encontrado no zip"))?;
-    let mut entry = archive.by_index(idx).map_err(|e| format!("lendo {rel} do zip: {e}"))?;
+        .ok_or_else(|| tr!("arquivo {rel} não encontrado no zip", "file {rel} not found in the zip"))?;
+    let mut entry = archive.by_index(idx).map_err(|e| tr!("lendo {rel} do zip: {e}", "reading {rel} from the zip: {e}"))?;
     let name = entry
         .enclosed_name()
         .and_then(|p| p.file_name().map(|n| n.to_owned()))
         .ok_or_else(invalid)?;
-    std::fs::create_dir_all(dest_dir).map_err(|e| format!("criando {}: {e}", dest_dir.display()))?;
+    std::fs::create_dir_all(dest_dir).map_err(|e| tr!("criando {}: {e}", "creating {}: {e}", dest_dir.display()))?;
     let out = dest_dir.join(name);
-    let mut f = std::fs::File::create(&out).map_err(|e| format!("criando {}: {e}", out.display()))?;
-    std::io::copy(&mut entry, &mut f).map_err(|e| format!("extraindo {rel}: {e}"))?;
+    let mut f = std::fs::File::create(&out).map_err(|e| tr!("criando {}: {e}", "creating {}: {e}", out.display()))?;
+    std::io::copy(&mut entry, &mut f).map_err(|e| tr!("extraindo {rel}: {e}", "extracting {rel}: {e}"))?;
     Ok(out)
 }
 

@@ -1,5 +1,6 @@
 //! Biblioteca do Ulpio: gerenciador de pacotes para Windows baseado no catálogo do winget.
 
+pub mod lang;
 pub mod paths;
 pub mod net;
 pub mod yaml;

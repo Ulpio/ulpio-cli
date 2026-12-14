@@ -2,6 +2,7 @@
 //! O zip baixado é validado e compilado para `catalog\taps\<usuário>+<repositório>.json`, que o
 //! [`Catalog`](crate::catalog::index::Catalog) consulta depois do índice do winget.
 
+use crate::{tr, ts};
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -81,9 +82,9 @@ fn client() -> Result<reqwest::Client> {
     let policy = reqwest::redirect::Policy::custom(|attempt| {
         let local = attempt.previous().first().is_some_and(|u| u.scheme() == "http");
         if !(attempt.url().scheme() == "https" || (local && allowed_url(attempt.url().as_str()))) {
-            attempt.error("redirecionamento para um endereço que não é https")
+            attempt.error(ts!("redirecionamento para um endereço que não é https", "redirect to an address that is not https"))
         } else if attempt.previous().len() >= 10 {
-            attempt.error("redirecionamentos demais")
+            attempt.error(ts!("redirecionamentos demais", "too many redirects"))
         } else {
             attempt.follow()
         }
@@ -138,12 +139,12 @@ pub fn delete(paths: &Paths, name: &str) -> Result<bool> {
     match std::fs::remove_file(&file) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e).with_context(|| format!("apagando {}", file.display())),
+        Err(e) => Err(e).with_context(|| tr!("apagando {}", "deleting {}", file.display())),
     }
 }
 
 fn recipes_of(paths: &Paths, tap: &str, id: &str) -> Result<Vec<Recipe>> {
-    let t = load(paths, tap).with_context(|| format!("a tap {tap} não está adicionada"))?;
+    let t = load(paths, tap).with_context(|| tr!("a tap {tap} não está adicionada", "the tap {tap} is not added"))?;
     Ok(t.recipes.into_iter().filter(|r| r.id.eq_ignore_ascii_case(id)).collect())
 }
 
@@ -152,7 +153,7 @@ pub fn manifest_of(paths: &Paths, tap: &str, id: &str, version: &str) -> Result<
     let recipes = recipes_of(paths, tap, id)?;
     match recipes.iter().find(|r| r.version.eq_ignore_ascii_case(version)) {
         Some(r) => Ok(r.yaml.clone()),
-        None => bail!("a versão {version} não existe na tap {tap}; tem: {}", newest_first(&recipes).join(", ")),
+        None => bail!(tr!("a versão {version} não existe na tap {tap}; tem: {}", "version {version} is not in the tap {tap}; available: {}", newest_first(&recipes).join(", "))),
     }
 }
 
@@ -216,37 +217,37 @@ fn valid_id(id: &str) -> bool {
 /// Valida uma receita. O erro diz a quem publica o que corrigir.
 pub fn parse_recipe(yaml: &str) -> Result<Recipe> {
     let m = parse_manifest(yaml)?;
-    let x: Extra = crate::yaml::from_str(yaml).context("manifest inválido")?;
+    let x: Extra = crate::yaml::from_str(yaml).context(ts!("manifest inválido", "invalid manifest"))?;
     if let Some(t) = x.manifest_type.as_deref().filter(|t| !t.eq_ignore_ascii_case("singleton")) {
-        bail!("ManifestType {t}: use um manifest singleton, com tudo num arquivo só");
+        bail!(tr!("ManifestType {t}: use um manifest singleton, com tudo num arquivo só", "ManifestType {t}: use a singleton manifest, with everything in one file"));
     }
     let id = m.package_identifier.clone();
     if !valid_id(&id) {
-        bail!("PackageIdentifier inválido: {id:?} (use Editor.Pacote)");
+        bail!(tr!("PackageIdentifier inválido: {id:?} (use Editor.Pacote)", "invalid PackageIdentifier: {id:?} (use Publisher.Package)"));
     }
     let version = m.package_version.clone();
     if safe_segment(&version).is_err() {
-        bail!("PackageVersion inválido: {version:?}");
+        bail!(tr!("PackageVersion inválido: {version:?}", "invalid PackageVersion: {version:?}"));
     }
-    let Some(name) = x.package_name.clone().filter(|n| !n.trim().is_empty()) else { bail!("falta PackageName") };
+    let Some(name) = x.package_name.clone().filter(|n| !n.trim().is_empty()) else { bail!(tr!("falta PackageName", "PackageName is missing")) };
     let shown = [Some(&name), x.publisher.as_ref(), x.moniker.as_ref()];
     if shown.into_iter().flatten().any(|s| s.chars().any(is_hidden)) {
-        bail!("PackageName, Publisher e Moniker não podem ter caracteres invisíveis ou de controle");
+        bail!(tr!("PackageName, Publisher e Moniker não podem ter caracteres invisíveis ou de controle", "PackageName, Publisher and Moniker cannot have invisible or control characters"));
     }
     let extra: &[ExtraInstaller] = x.installers.as_deref().unwrap_or_default();
     for url in extra.iter().filter_map(|i| i.installer_url.as_deref()) {
         if !allowed_url(url) {
-            bail!("InstallerUrl precisa ser https: {url}");
+            bail!(tr!("InstallerUrl precisa ser https: {url}", "InstallerUrl must be https: {url}"));
         }
     }
     let installers = m.effective_installers();
     if installers.is_empty() {
-        bail!("nenhum instalador utilizável ({})", m.skipped_installers().join("; "));
+        bail!(tr!("nenhum instalador utilizável ({})", "no usable installer ({})", m.skipped_installers().join("; ")));
     }
     // O winget não conhece o ID: sem fallback, ao menos um instalador tem de ser suportado.
     let errors: Vec<String> = installers.iter().filter_map(|i| build_job(&m, i).err()).map(|e| e.to_string()).collect();
     if errors.len() == installers.len() {
-        bail!("nenhum instalador suportado: {}", errors[0]);
+        bail!(tr!("nenhum instalador suportado: {}", "no supported installer: {}", errors[0]));
     }
 
     let publisher = x.publisher.clone().unwrap_or_default();
@@ -289,7 +290,7 @@ fn add(file: String, yaml: Result<String>, out: &mut Compiled) {
     let same = |a: &Recipe, b: &Recipe| a.id.eq_ignore_ascii_case(&b.id) && a.version.eq_ignore_ascii_case(&b.version);
     match yaml.and_then(|y| parse_recipe(&y)) {
         Ok(r) if out.0.iter().any(|o| same(o, &r)) => {
-            out.1.push((file, format!("{} {} já está em outro arquivo", r.id, r.version)));
+            out.1.push((file, tr!("{} {} já está em outro arquivo", "{} {} is already in another file", r.id, r.version)));
         }
         Ok(r) => out.0.push(r),
         Err(e) => out.1.push((file, visible(&format!("{e:#}")))),
@@ -298,9 +299,9 @@ fn add(file: String, yaml: Result<String>, out: &mut Compiled) {
 
 fn read_limited(r: impl Read) -> Result<String> {
     let mut s = String::new();
-    r.take(MAX_RECIPE + 1).read_to_string(&mut s).context("não é um texto UTF-8")?;
+    r.take(MAX_RECIPE + 1).read_to_string(&mut s).context(ts!("não é um texto UTF-8", "is not UTF-8 text"))?;
     if s.len() as u64 > MAX_RECIPE {
-        bail!("maior que 1 MB");
+        bail!(tr!("maior que 1 MB", "larger than 1 MB"));
     }
     Ok(s)
 }
@@ -315,11 +316,11 @@ fn is_recipe(name: &str) -> bool {
 }
 
 pub fn compile_zip(bytes: &[u8]) -> Result<Compiled> {
-    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).context("a tap não é um ZIP válido")?;
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).context(ts!("a tap não é um ZIP válido", "the tap is not a valid ZIP"))?;
     let mut names: Vec<String> = zip.file_names().flatten().filter(|n| is_recipe(n)).map(|n| n.into_owned()).collect();
     names.sort();
     if names.len() > MAX_RECIPES {
-        bail!("a tap tem mais de {MAX_RECIPES} receitas");
+        bail!(tr!("a tap tem mais de {MAX_RECIPES} receitas", "the tap has more than {MAX_RECIPES} recipes"));
     }
     let mut out = Compiled::default();
     for n in names {
@@ -344,7 +345,7 @@ pub fn compile_dir(dir: &Path) -> Result<Compiled> {
     }
     let root = dir.join("packages");
     let mut files = Vec::new();
-    walk(&root, &mut files).with_context(|| format!("lendo {}", root.display()))?;
+    walk(&root, &mut files).with_context(|| tr!("lendo {}", "reading {}", root.display()))?;
     files.sort();
     let mut out = Compiled::default();
     for f in files {
@@ -358,13 +359,13 @@ pub fn compile_dir(dir: &Path) -> Result<Compiled> {
 
 pub async fn download(url: &str) -> Result<Compiled> {
     if !allowed_url(url) {
-        bail!("a tap precisa ser https: {url}");
+        bail!(tr!("a tap precisa ser https: {url}", "the tap must be https: {url}"));
     }
     let (recipes, bad) = compile_zip(&crate::net::get_bytes_up_to(&client()?, url, MAX_ZIP).await?)?;
     if recipes.is_empty() {
         match bad.first() {
-            Some((f, why)) => bail!("nenhuma receita válida; {f}: {why}"),
-            None => bail!("nenhuma receita em packages/"),
+            Some((f, why)) => bail!(tr!("nenhuma receita válida; {f}: {why}", "no valid recipe; {f}: {why}")),
+            None => bail!(tr!("nenhuma receita em packages/", "no recipes in packages/")),
         }
     }
     Ok((recipes, bad))
@@ -392,7 +393,7 @@ pub async fn refresh(paths: &Paths, max_age: Duration) {
                 let _ = std::fs::remove_file(&failed);
             }
             Err(e) => {
-                eprintln!("aviso: não foi possível atualizar a tap {} ({e:#}); usando a cópia local", tap.name);
+                eprintln!("{}", tr!("aviso: não foi possível atualizar a tap {} ({e:#}); usando a cópia local", "warning: could not update the tap {} ({e:#}); using the local copy", tap.name));
                 let _ = std::fs::write(&failed, b"");
             }
         }
