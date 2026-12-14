@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 
 PackageIdentifier: Ulpio.Ulpio
-PackageVersion: 0.8.1
+PackageVersion: 0.8.2
 PackageLocale: en-US
 Publisher: Ulpio Netto
 PublisherUrl: https://github.com/Ulpio
@@ -10,7 +10,7 @@ Author: Ulpio Netto
 PackageName: Ulpio
 PackageUrl: https://github.com/Ulpio/ulpio-cli
 License: PolyForm-Noncommercial-1.0.0
-LicenseUrl: https://github.com/Ulpio/ulpio-cli/blob/v0.8.1/LICENSE.md
+LicenseUrl: https://github.com/Ulpio/ulpio-cli/blob/v0.8.2/LICENSE.md
 Copyright: Copyright 2026 Ulpio Netto
 ShortDescription: Command-line package manager for Windows built on the winget catalog.
 Description: |-
@@ -22,6 +22,6 @@ Tags:
 - command-line
 - package-manager
 - winget
-ReleaseNotesUrl: https://github.com/Ulpio/ulpio-cli/releases/tag/v0.8.1
+ReleaseNotesUrl: https://github.com/Ulpio/ulpio-cli/releases/tag/v0.8.2
 ManifestType: defaultLocale
 ManifestVersion: 1.28.0

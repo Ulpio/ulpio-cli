@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.28.0.schema.json
 
 PackageIdentifier: Ulpio.Ulpio
-PackageVersion: 0.8.1
+PackageVersion: 0.8.2
 PackageLocale: pt-BR
 ShortDescription: Gerenciador de pacotes de linha de comando para Windows, sobre o catálogo do winget.
 Description: |-
