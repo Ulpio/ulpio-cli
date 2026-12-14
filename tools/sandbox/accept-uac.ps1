@@ -48,7 +48,22 @@ Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-N
 $prompt = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System').ConsentPromptBehaviorAdmin
 Check 'prompt do UAC ligado' ($prompt -eq 5)
 Remove-Item "$root\cache\*" -Recurse -Force -ErrorAction SilentlyContinue
+# Quanto tempo o consent.exe (a janela do UAC) ficou aberto: separa "alguem clicou" de "a janela nem apareceu".
+$watch = Start-Job {
+  $open = $null
+  while ($true) {
+    $on = [bool](Get-Process consent -ErrorAction SilentlyContinue)
+    if ($on -and -not $open) { $open = Get-Date; "consent.exe abriu $($open.ToString('HH:mm:ss.f'))" }
+    if (-not $on -and $open) { "consent.exe fechou depois de {0:n1}s" -f ((Get-Date) - $open).TotalSeconds; $open = $null }
+    Start-Sleep -Milliseconds 100
+  }
+}
+Start-Sleep -Seconds 3
 Invoke-Ulpio install git jq -y
+Start-Sleep -Seconds 1
+Stop-Job $watch
+Receive-Job $watch | ForEach-Object { "  $_" } | Out-Host
+Remove-Job $watch -Force
 Check 'exit 1' ($code -eq 1)
 Check 'avisa que espera a permissao' ($out -match 'aguardando a permiss.o de administrador')
 Check 'Git: permissao negada' ($out -match '! .*Git\.Git: \[eleva..o\] permiss.o de administrador negada')
