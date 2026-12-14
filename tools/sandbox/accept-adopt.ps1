@@ -22,6 +22,7 @@ Check 'sugere o adopt' ($code -eq 0 -and $out -match 'ulpio adopt')
 Step '2. adopt'
 Invoke-Ulpio adopt --dry-run
 Check 'dry-run mostra o 7-Zip e nao o jq' ($code -eq 0 -and $out -match '7zip\.7zip +24\.09' -and $out -notmatch 'jqlang')
+Check 'partes do Windows ficam de fora' ($out -notmatch 'Microsoft\.(Edge|AppInstaller)' -and $out -match 'de fora')
 Check 'dry-run nao grava' (-not (Test-Path "$root\packages.toml"))
 Invoke-Ulpio adopt -y
 Check 'exit 0' ($code -eq 0)
