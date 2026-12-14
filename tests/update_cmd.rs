@@ -517,7 +517,7 @@ async fn portable_running_through_alias_is_skipped() {
     let code = update(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap();
     let t = ui.text();
     assert_eq!(code, 0, "{t}");
-    assert!(t.contains("= SQLite.SQLite: em uso"), "{t}");
+    assert!(t.contains("= SQLite.SQLite: em uso por SQLITE3.EXE; feche e repita o comando"), "{t}");
 }
 
 /// Instalação MSI (`WindowsInstaller`=1) + manifest com nullsoft e MSI: o update usa o MSI

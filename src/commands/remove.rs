@@ -21,7 +21,7 @@ use crate::exec::portable::owned_links;
 use crate::exec::uninstall::{UninstallAction, UninstallJob, needs_installer_type, plan_uninstall};
 use crate::history::Action;
 use crate::installed::{ArpEntry, ArpKey};
-use crate::inuse::app_in_use;
+use crate::inuse::{app_processes, in_use_reason};
 use crate::paths::{Paths, safe_segment};
 use crate::resolve::{Chooser, Resolution, Via, resolve_all, settle};
 use crate::select::{Tech, host_arch, select_installer_for};
@@ -389,8 +389,8 @@ async fn plan(
             }
         };
         let running = running.get_or_insert_with(|| sys.running_executables());
-        if in_use(paths, &id, &d.entry, &action, default_loc.as_deref(), running) {
-            skipped.push(format!("{id}: em uso"));
+        if let Some(why) = in_use(paths, &id, &d.entry, &action, default_loc.as_deref(), running) {
+            skipped.push(format!("{id}: {why}"));
             continue;
         }
         let elevated = d.entry.scope == Scope::Machine
@@ -433,13 +433,13 @@ fn in_use(
     action: &UninstallAction,
     default_loc: Option<&str>,
     running: &[PathBuf],
-) -> bool {
+) -> Option<String> {
     let (dir, links) = if *action == UninstallAction::Portable {
         (safe_segment(id).ok().map(|s| paths.apps_dir().join(s)), owned_links(paths, id))
     } else {
         (None, Vec::new())
     };
-    app_in_use(entry, default_loc, dir.as_deref(), &links, running)
+    in_use_reason(&app_processes(entry, default_loc, dir.as_deref(), &links, running))
 }
 
 /// Consulta o registro a cada 500 ms até a entrada desinstalada sumir (ou `wait` passar). Só

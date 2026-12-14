@@ -95,19 +95,47 @@ pub fn is_running(exe: &Path, running: &[PathBuf]) -> bool {
 /// Detecção de "em uso" comum a `update` e `remove`: processo rodando do diretório do app,
 /// do diretório padrão do manifest (`default_loc`, pode ter `%VAR%`) ou, para portáteis, de
 /// `apps\<id>` (`portable_dir`) ou de um alias em `bin\` (hard link: o processo aparece com o
-/// caminho do link).
-pub fn app_in_use(
+/// caminho do link). Devolve os processos encontrados; vazio se o app está fechado.
+pub fn app_processes(
     entry: &ArpEntry,
     default_loc: Option<&str>,
     portable_dir: Option<&Path>,
     links: &[PathBuf],
     running: &[PathBuf],
-) -> bool {
-    app_dir(entry).is_some_and(|d| is_in_use(&d, running))
-        // MSI sem InstallLocation/DisplayIcon: o manifest informa o diretório padrão.
-        || default_loc.and_then(expand_install_location).is_some_and(|d| is_in_use(&d, running))
-        || portable_dir.is_some_and(|d| is_in_use(d, running))
-        || links.iter().any(|l| is_running(l, running))
+) -> Vec<PathBuf> {
+    // MSI sem InstallLocation/DisplayIcon: o manifest informa o diretório padrão.
+    let dirs = [app_dir(entry), default_loc.and_then(expand_install_location), portable_dir.map(Path::to_path_buf)];
+    running
+        .iter()
+        .filter(|r| {
+            let one = std::slice::from_ref(*r);
+            dirs.iter().flatten().any(|d| is_in_use(d, one)) || links.iter().any(|l| is_running(l, one))
+        })
+        .cloned()
+        .collect()
+}
+
+/// Quantos processos diferentes a mensagem cita pelo nome.
+const NAMED_PROCESSES: usize = 3;
+
+/// Motivo do pulo, com o que fechar: "em uso por git.exe e bash.exe; feche e repita o comando".
+/// `None` se o app está fechado.
+pub fn in_use_reason(processes: &[PathBuf]) -> Option<String> {
+    let mut names: Vec<String> = Vec::new();
+    for p in processes {
+        let name = p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned();
+        if !names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+            names.push(name);
+        }
+    }
+    if names.len() > NAMED_PROCESSES {
+        let rest = names.len() - NAMED_PROCESSES;
+        names.truncate(NAMED_PROCESSES);
+        names.push(format!("mais {rest}"));
+    }
+    let last = names.pop()?;
+    let list = if names.is_empty() { last } else { format!("{} e {last}", names.join(", ")) };
+    Some(format!("em uso por {list}; feche e repita o comando"))
 }
 
 /// Executáveis dos processos em execução (os que não puderem ser abertos são ignorados).
