@@ -137,7 +137,9 @@ async fn update_follows_the_tap() {
     let e = env().await;
     let url = publish(&e, "t.zip", &[("a", recipe(&e, ID, "2.0", ""))]).await;
     add(&e, TAP, &url).await;
-    install(&e.paths, &e.src, install_args(ID), &NeverChooser, &MemUi::yes(), &FakeSys::new(false)).await.unwrap();
+    let ui = MemUi::yes();
+    let code = install(&e.paths, &e.src, install_args(ID), &NeverChooser, &ui, &FakeSys::new(false)).await.unwrap();
+    assert_eq!(code, 0, "{}", ui.text());
     let mut sys = FakeSys::new(false);
     sys.installed = vec![installed(ID, "1.0")];
     let ui = MemUi::yes();

@@ -124,7 +124,7 @@ impl Executor for FakeExec {
         self.jobs.lock().unwrap().push(job.clone());
         self.calls.lock().unwrap().push(job.package_id);
         if let Some((file, text)) = &self.wait_for {
-            let deadline = Instant::now() + Duration::from_secs(2);
+            let deadline = Instant::now() + Duration::from_secs(30); // só esgota se algo quebrou
             while !std::fs::read_to_string(file).is_ok_and(|s| s.contains(text.as_str())) {
                 if Instant::now() > deadline {
                     return InstallOutcome::Failed { code: None, reason: format!("{} sem {text}", file.display()) };
@@ -337,9 +337,11 @@ pub fn mszip(data: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Sempre os mesmos bytes: com a hora atual dentro, o hash mudaria entre uma chamada e outra.
 pub fn portable_zip() -> Vec<u8> {
     let mut zw = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    zw.start_file("sqlite3.exe", zip::write::SimpleFileOptions::default()).unwrap();
+    let opts = zip::write::SimpleFileOptions::default().last_modified_time(zip::DateTime::default());
+    zw.start_file("sqlite3.exe", opts).unwrap();
     zw.write_all(b"MZ fake portable").unwrap();
     zw.finish().unwrap().into_inner()
 }
