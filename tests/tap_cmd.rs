@@ -14,7 +14,7 @@ use ulpio::catalog::manifest::Scope;
 use ulpio::commands::info::info;
 use ulpio::commands::install::{InstallArgs, install};
 use ulpio::commands::restore::{RestoreArgs, restore};
-use ulpio::commands::search::search;
+use ulpio::commands::search::{SearchArgs, search};
 use ulpio::commands::tap::{TapCommand, tap};
 use ulpio::commands::update::{UpdateArgs, update};
 use ulpio::config::{Config, UpdateScope};
@@ -113,7 +113,7 @@ async fn install_search_and_info_from_a_tap() {
     add(&e, TAP, &url).await;
 
     let ui = MemUi::default();
-    search(&e.paths, &e.src, &["martelo".into()], false, &ui).await.unwrap();
+    search(&e.paths, &e.src, SearchArgs { terms: vec!["martelo".into()], ..Default::default() }, "pt-BR", &ui).await.unwrap();
     assert_eq!(ui.text(), format!("{ID}  1.10  Ferramenta [{TAP}]"));
 
     let (ui, sys) = (MemUi::yes(), FakeSys::new(false));

@@ -416,13 +416,18 @@ fn family(id: &str) -> (&str, &str) {
 /// `Mozilla.Firefox.af`, de nome "Mozilla Firefox (af)": o último trecho do ID é um idioma, repetido
 /// no nome.
 fn is_translation(p: &CatalogPackage) -> bool {
-    let mut segs = p.id.split('.');
-    let Some(last) = segs.next_back() else { return false };
+    translation(p).is_some()
+}
+
+/// O pacote principal e o idioma de uma tradução: `Mozilla.Firefox.af` -> (`Mozilla.Firefox`, `af`).
+pub fn translation(p: &CatalogPackage) -> Option<(&str, &str)> {
+    let (base, last) = p.id.rsplit_once('.')?;
     let lang = last.split('-').next().unwrap_or(last);
-    segs.count() >= 2
+    (base.contains('.')
         && matches!(lang.len(), 2 | 3)
         && lang.bytes().all(|b| b.is_ascii_lowercase())
-        && p.name.contains(&format!("({last})"))
+        && p.name.contains(&format!("({last})")))
+    .then_some((base, last))
 }
 
 /// Distância de edição em que trocar duas letras vizinhas de lugar conta como um erro só.

@@ -34,7 +34,7 @@ pub trait Ui: ProgressSink {
     fn confirm(&self, prompt: &str) -> bool;
     /// Pergunta `[s/N]`; só "s"/"sim"/"y" confirma; vazio ou fim de entrada é não.
     fn confirm_default_no(&self, prompt: &str) -> bool;
-    /// `true` se o stdin é um terminal (dá para fazer perguntas).
+    /// `true` se a entrada e a saída são um terminal (dá para fazer perguntas).
     fn interactive(&self) -> bool;
     /// Anuncia quantos pacotes serão instalados (para "Instalando k/N").
     fn begin_installs(&self, total: usize);
@@ -167,7 +167,8 @@ impl Ui for RealUi {
     }
 
     fn interactive(&self) -> bool {
-        std::io::stdin().is_terminal()
+        // Com a saída num arquivo ou pipe, ninguém vê a pergunta.
+        std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
     }
 
     fn begin_installs(&self, total: usize) {

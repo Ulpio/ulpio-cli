@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use fake::{Env, FakeSys, MemUi, Pkg, add_ulpio, env, go, mount, portable_zip, sqlite};
 use ulpio::catalog::manifest::Scope;
-use ulpio::commands::adopt::{AdoptArgs, adopt, forget};
+use ulpio::commands::adopt::{AdoptArgs, adopt, forget, is_component};
 use ulpio::commands::install::{InstallArgs, install};
 use ulpio::commands::list::{NOTHING_MANAGED, outdated};
 use ulpio::commands::restore::{RestoreArgs, restore};
@@ -238,4 +238,28 @@ async fn empty_list_is_not_reported_as_up_to_date() {
     let ui = MemUi::yes();
     outdated(&e.paths, &e.src, true, &ui, &sys).await.unwrap();
     assert_eq!(ui.text(), "[]");
+}
+
+#[tokio::test]
+async fn components_only_enter_by_name() {
+    for id in ["Microsoft.VCRedist.2015+.x64", "Microsoft.Edge", "microsoft.dotnet.desktopruntime.6", "Microsoft.VCLibs.14"] {
+        assert!(is_component(id), "{id}");
+    }
+    for id in ["Microsoft.Edge.Beta", "Microsoft.DotNet.SDK.10", "Microsoft.WindowsTerminal", "Microsoft.VisualStudioCode"] {
+        assert!(!is_component(id), "{id}");
+    }
+    let e = setup().await;
+    mount(&e, &no_download(sqlite(portable_zip()))).await;
+    mount(&e, &no_download(go())).await;
+    let conn = rusqlite::Connection::open(e.paths.index_db()).unwrap();
+    conn.execute("UPDATE packages SET id = 'Microsoft.VCRedist.2015+.x64' WHERE id = 'GoLang.Go'", []).unwrap();
+    drop(conn);
+    let sys = sys_with(vec![entry("sqlite-code", "3.40.0", Scope::User), entry("go-code", "14.52", Scope::Machine)]);
+    let ui = MemUi::default();
+    assert_eq!(adopt(&e.paths, &e.src, args(&[]), &NeverChooser, &ui, &sys).await.unwrap(), 0, "{}", ui.text());
+    assert_eq!(ids(&e), ["SQLite.SQLite"], "{}", ui.text());
+    assert!(ui.text().contains("1 componente do Windows e de outros programas ficou de fora"), "{}", ui.text());
+    let ui = MemUi::default();
+    adopt(&e.paths, &e.src, args(&["Microsoft.VCRedist.2015+.x64"]), &NeverChooser, &ui, &sys).await.unwrap();
+    assert_eq!(ids(&e).len(), 2, "{}", ui.text());
 }

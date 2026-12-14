@@ -34,6 +34,35 @@ pub struct AdoptArgs {
     pub dry_run: bool,
 }
 
+/// Partes do Windows e bibliotecas que outros programas instalam (VC++, runtimes do .NET, WebView2):
+/// ninguém as escolheu, e em outro PC elas vêm como dependência. Só entram se forem citadas.
+pub fn is_component(id: &str) -> bool {
+    const EXACT: [&str; 10] = [
+        "microsoft.appinstaller",
+        "microsoft.edge",
+        "microsoft.edgewebview2runtime",
+        "microsoft.gameinput",
+        "microsoft.onedrive",
+        "microsoft.vstor",
+        "microsoft.windowsinstallationassistant",
+        "microsoft.xnaredist",
+        "creativetechnology.openal",
+        "nvidia.physx",
+    ];
+    const FAMILIES: [&str; 8] = [
+        "microsoft.dotnet.aspnetcore.",
+        "microsoft.dotnet.desktopruntime.",
+        "microsoft.dotnet.hostingbundle.",
+        "microsoft.dotnet.runtime.",
+        "microsoft.ui.xaml.",
+        "microsoft.vclibs.",
+        "microsoft.vcredist.",
+        "microsoft.windowsappruntime.",
+    ];
+    let id = id.to_lowercase();
+    EXACT.contains(&id.as_str()) || FAMILIES.iter().any(|f| id.starts_with(f))
+}
+
 struct Candidate {
     pkg: CatalogPackage,
     found: Detected,
@@ -59,6 +88,7 @@ pub async fn adopt(
     let mut failures: Vec<(String, String)> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
     let mut candidates: Vec<Candidate> = Vec::new();
+    let mut components = 0;
     {
         let cat = Catalog::open(&index)?;
         // Só o que tem um dono certo no catálogo; os portáteis do winget e os apps de taps ficam de fora.
@@ -70,6 +100,10 @@ pub async fn adopt(
             for found in all {
                 match cat.find_by_id(&found.id)? {
                     Some(pkg) if pkg.tap.is_none() && db.get(&pkg.id).is_none() && !is_ulpio(&pkg.id) => {
+                        if is_component(&pkg.id) {
+                            components += 1;
+                            continue;
+                        }
                         candidates.push(Candidate { pkg, found, alias: None });
                     }
                     _ => {}
@@ -130,6 +164,10 @@ pub async fn adopt(
     }
     for (name, why) in &failures {
         ui.line(&format!("  ! {name}: {why}"));
+    }
+    if components > 0 {
+        let (n, left) = (count(components, "componentes"), if components == 1 { "ficou" } else { "ficaram" });
+        ui.line(&format!("  = {n} do Windows e de outros programas {left} de fora; para incluir um: ulpio adopt <pacote>"));
     }
     let code = i32::from(!failures.is_empty());
     if candidates.is_empty() {
