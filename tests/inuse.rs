@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use ulpio::catalog::manifest::Scope;
-use ulpio::inuse::{app_dir, is_in_use};
+use ulpio::inuse::{app_dir, in_use_reason, is_in_use};
 use ulpio::installed::ArpEntry;
 
 fn entry(location: Option<&str>, icon: Option<&str>) -> ArpEntry {
@@ -77,4 +77,17 @@ fn expand_install_location_expands_env_vars() {
 fn expand_install_location_rejects_generic_and_unknown() {
     assert_eq!(ulpio::inuse::expand_install_location("%ProgramFiles%"), None);
     assert_eq!(ulpio::inuse::expand_install_location(r"%NOPE_X%"), None);
+}
+
+#[test]
+fn reason_names_what_to_close() {
+    let why = |names: &[&str]| in_use_reason(&names.iter().map(|n| format!(r"C:\Apps\X\{n}").into()).collect::<Vec<_>>());
+    assert_eq!(why(&[]), None);
+    // O mesmo programa com vários processos aparece uma vez.
+    assert_eq!(why(&["App.exe", "app.exe", "App.exe"]).unwrap(), "em uso por App.exe; feche e repita o comando");
+    assert_eq!(why(&["a.exe", "b.exe"]).unwrap(), "em uso por a.exe e b.exe; feche e repita o comando");
+    assert_eq!(
+        why(&["a.exe", "b.exe", "c.exe", "d.exe", "e.exe"]).unwrap(),
+        "em uso por a.exe, b.exe, c.exe e mais 2; feche e repita o comando"
+    );
 }

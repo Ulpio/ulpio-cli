@@ -204,7 +204,7 @@ async fn in_use_is_skipped() {
     let code = remove(&e.paths, &e.src, args(&["Git.Git"]), &NeverChooser, &ui, &sys, WAIT).await.unwrap();
     let t = ui.text();
     assert_eq!(code, 0, "{t}");
-    assert!(t.contains("  = Git.Git: em uso"), "{t}");
+    assert!(t.contains("  = Git.Git: em uso por git.exe; feche e repita o comando"), "{t}");
     assert!(t.contains(":: Pronto: 0 removidos, 0 falhas, 1 pulado"), "{t}");
     assert_eq!(sys.start_calls.load(Ordering::SeqCst), 0);
     assert!(sys.exec.uninstalls.lock().unwrap().is_empty());

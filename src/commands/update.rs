@@ -19,7 +19,7 @@ use crate::config::{Config, UpdateScope};
 use crate::detect::{arp_for, detect_all, detect_ids, is_winget_portable, legacy_portable, winget_portable_reason};
 use crate::exec::winget::{INVALID_ARGS, not_found_reason};
 use crate::installed::ArpEntry;
-use crate::inuse::app_in_use;
+use crate::inuse::{app_processes, in_use_reason};
 use crate::paths::{Paths, safe_segment};
 use crate::resolve::{Chooser, resolve_all, settle};
 use crate::select::{
@@ -223,8 +223,8 @@ pub async fn update(
             continue;
         }
         let running = running.get_or_insert_with(|| sys.running_executables());
-        if in_use(paths, &o.entry, &job, default_loc.as_deref(), running) {
-            skipped.push(format!("{id}: em uso"));
+        if let Some(why) = in_use(paths, &o.entry, &job, default_loc.as_deref(), running) {
+            skipped.push(format!("{id}: {why}"));
             continue;
         }
         // O update não grava pins: a marca "(auto-pin)" do resumo não se aplica.
@@ -431,7 +431,7 @@ fn cheap_checks(
 
 /// Algum processo roda do diretório do app ou, para portáteis, de `apps\<id>` ou de um
 /// alias em `bin\` (hard link: o processo aparece com o caminho do link).
-fn in_use(paths: &Paths, entry: &ArpEntry, job: &InstallJob, default_loc: Option<&str>, running: &[PathBuf]) -> bool {
+fn in_use(paths: &Paths, entry: &ArpEntry, job: &InstallJob, default_loc: Option<&str>, running: &[PathBuf]) -> Option<String> {
     let (dir, links) = match &job.action {
         JobAction::Portable { files, .. } => (
             safe_segment(&job.package_id).ok().map(|id| paths.apps_dir().join(id)),
@@ -439,7 +439,7 @@ fn in_use(paths: &Paths, entry: &ArpEntry, job: &InstallJob, default_loc: Option
         ),
         _ => (None, Vec::new()),
     };
-    app_in_use(entry, default_loc, dir.as_deref(), &links, running)
+    in_use_reason(&app_processes(entry, default_loc, dir.as_deref(), &links, running))
 }
 
 pub(crate) async fn latest_manifest(
