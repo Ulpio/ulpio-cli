@@ -20,7 +20,7 @@ Quase tudo foi testado no Windows Sandbox e num PC só.
 
 - [ ] Windows 10.
 - [ ] Windows em inglês, com uso de verdade, além dos testes do CI.
-- [ ] De 3 a 5 pessoas usando no dia a dia, com os problemas registrados nas [issues](https://github.com/Ulpio/ulpio-cli/issues).
+- [ ] De 3 a 5 pessoas usando no dia a dia, seguindo o [roteiro](testers.md), com os problemas registrados nas [issues](https://github.com/Ulpio/ulpio-cli/issues).
 
 ### 4. Formatos estáveis
 

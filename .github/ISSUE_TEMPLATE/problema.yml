@@ -1,0 +1,44 @@
+name: Problema / Problem
+description: Algo não funcionou como deveria / Something did not work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Esta página é **pública**: tire dados pessoais do que você colar, como seu nome em `C:\Users\...`.
+        *This page is **public**: remove personal data from what you paste, such as your name in `C:\Users\...`.*
+  - type: textarea
+    id: what
+    attributes:
+      label: O que aconteceu? / What happened?
+      description: O que você esperava e o que viu / What you expected and what you saw
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Comando e saída / Command and output
+      description: O comando que você rodou e tudo o que apareceu / The command you ran and everything it printed
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Versão do Ulpio / Ulpio version
+      description: "`ulpio --version`"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows
+      description: "`winver`"
+      placeholder: Windows 11 25H2
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: "`ulpio doctor`"
+      render: text

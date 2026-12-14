@@ -1,0 +1,41 @@
+name: Relato de teste / Test report
+description: Como foi o roteiro para testadores / How the testers guide went
+title: "Teste: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Roteiro: [português](https://github.com/Ulpio/ulpio-cli/blob/main/docs/testers.md) | [English](https://github.com/Ulpio/ulpio-cli/blob/main/docs/testers.en.md)
+
+        Esta página é **pública**: tire dados pessoais do que você colar, como seu nome em `C:\Users\...`.
+        *This page is **public**: remove personal data from what you paste, such as your name in `C:\Users\...`.*
+  - type: input
+    id: windows
+    attributes:
+      label: Windows
+      description: Versão (`winver`) e idioma / Version (`winver`) and language
+      placeholder: Windows 10 22H2, português
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Versão do Ulpio / Ulpio version
+      description: "`ulpio --version`"
+    validations:
+      required: true
+  - type: checkboxes
+    id: steps
+    attributes:
+      label: O que funcionou? / What worked?
+      description: Marque só o que deu o resultado esperado / Check only what gave the expected result
+      options:
+        - label: 1. Instalar o Ulpio / Install Ulpio
+        - label: 2. Instalar, atualizar e remover o jq / Install, update and remove jq
+        - label: 3. Reconhecer os programas do PC / Recognize the programs on the PC
+        - label: 4. Um programa à sua escolha / A program of your choice
+  - type: textarea
+    id: problems
+    attributes:
+      label: O que deu errado ou confundiu? / What went wrong or was confusing?
+      description: Inclua o comando e a saída / Include the command and its output
