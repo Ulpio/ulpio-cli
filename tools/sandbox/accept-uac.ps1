@@ -1,6 +1,6 @@
 # UAC de verdade: o accept-all liga o UAC no Sandbox (la ele vem desligado), reinicia e roda isto
 # sem elevacao. O UAC fica em "elevar sem perguntar", entao ninguem precisa clicar.
-# O passo 4 liga o prompt e nao responde: o Windows recusa sozinho depois de uns 2 minutos.
+# O passo 4 liga o prompt e nao responde: o Windows recusa sozinho (levou menos de 1 minuto).
 # Saida em C:\out\accept-uac.txt
 . C:\ulpio\lib.ps1
 Start-Accept 'accept-uac'
@@ -37,11 +37,11 @@ Check 'Git saiu' (-not (Test-Path "$hklmUninstall\Git_is1"))
 Check 'jq saiu' (-not (Test-Path "$bin\jq.exe"))
 
 Step '4. UAC recusado (o prompt expira sem resposta)'
-# Ainda da para elevar sem prompt: liga o prompt, fora da area de trabalho segura.
+# Ainda da para elevar sem prompt: liga o prompt na area de trabalho segura (o padrao do Windows); fora dela ele nao expira.
 $set = @'
 $p = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
 Set-ItemProperty $p ConsentPromptBehaviorAdmin 5 -Type DWord
-Set-ItemProperty $p PromptOnSecureDesktop 0 -Type DWord
+Set-ItemProperty $p PromptOnSecureDesktop 1 -Type DWord
 '@
 $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($set))
 Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile', '-EncodedCommand', $enc
