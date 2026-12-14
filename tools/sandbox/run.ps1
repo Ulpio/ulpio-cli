@@ -23,6 +23,7 @@ New-Item -ItemType Directory -Force $bin, $out | Out-Null
 Copy-Item $exe $bin -Force
 Copy-Item "$PSScriptRoot\*.ps1" $bin -Force
 Copy-Item "$PSScriptRoot\..\install.ps1" $bin -Force
+Copy-Item "$repo\packaging\winget" $bin -Recurse -Force
 if (-not (Test-Path (Join-Path $bin $Script))) { throw "script $Script nao existe em tools\sandbox" }
 
 $done = Join-Path $out 'run.done'

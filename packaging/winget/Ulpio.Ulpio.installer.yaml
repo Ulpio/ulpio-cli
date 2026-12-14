@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
+
+PackageIdentifier: Ulpio.Ulpio
+PackageVersion: 0.8.1
+InstallerType: portable
+Commands:
+- ulpio
+ReleaseDate: 2026-12-14
+Installers:
+- Architecture: x64
+  InstallerUrl: https://github.com/Ulpio/ulpio-cli/releases/download/v0.8.1/ulpio.exe
+  InstallerSha256: 7D8F3377A2673C5EB7540D11BD31EED9210DAF360B0B12E48D6B977343FD744E
+ManifestType: installer
+ManifestVersion: 1.28.0
